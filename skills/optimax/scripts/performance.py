@@ -301,21 +301,29 @@ def _receipt_commands(platforms, session, run_id, windows=None, launched=None):
     """The receipt.py command of each platform, as the Stop, prepare and template texts spell it (the dispatch
     guard prints the same forms). An id that starts with a dash goes in the `--flag=value` form, so it is never
     read as another option. The Codex command ends with `--since` one day before `launched` (the run's launch
-    row timestamp), or with the placeholder naming that form when the launch is not known."""
+    row timestamp), or with the placeholder naming that form when the launch is not known. A session
+    `receipt.py` refuses (a legacy id) is never printed: Claude takes `--agent-id` alone, which globs
+    every session, and Codex leaves `--parent-thread` for the parent's thread id."""
     windows = sys.platform == "win32" if windows is None else windows
     script = activation._shell_path(Path(__file__).resolve().with_name("receipt.py"),
                                     "<skill scripts dir>/receipt.py", windows=windows)
+    legacy = isinstance(session, str) and bool(session) and not _dispatch_compatible(session)
     session = (activation._shell_path(session, "<session>", windows=windows)
                if isinstance(session, str) and session else "<session>")
     marker = run_id[:12] if isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{12,}", run_id) else "<run_id first 12>"
     joint = "=" if session.startswith("-") or session.startswith('"-') else " "
-    claude = "--agent-id <agentId> --session-id%s%s" % (joint, session)
-    if isinstance(run_id, str) and RUN_ID.fullmatch(run_id):
-        run_flag = "--run-id=" if run_id.startswith("-") else "--run-id "
-        claude = "--session-id%s%s %s%s" % (joint, session, run_flag, run_id)
+    if legacy:
+        claude = "--agent-id <agentId>"
+        codex_session, codex_joint = "<parent thread id>", " "
+    else:
+        claude = "--agent-id <agentId> --session-id%s%s" % (joint, session)
+        if isinstance(run_id, str) and RUN_ID.fullmatch(run_id):
+            run_flag = "--run-id=" if run_id.startswith("-") else "--run-id "
+            claude = "--session-id%s%s %s%s" % (joint, session, run_flag, run_id)
+        codex_session, codex_joint = session, joint
     commands = {"claude": "python3 -I -B %s claude %s" % (script, claude),
                 "codex": "python3 -I -B %s codex --parent-thread%s%s --task-name /root/ox_%s --since %s"
-                         % (script, joint, session, marker, _since_text(launched))}
+                         % (script, codex_joint, codex_session, marker, _since_text(launched))}
     return [commands[platform] for platform in platforms]
 
 
@@ -3102,10 +3110,12 @@ class Engine:
         launched = state["launched"].get(run_id) if run and state is not None else None
         parent = run["session"] if run else session
         commands = " or ".join(_receipt_commands(platforms, parent, run_id if run else None, launched=launched))
+        fallback = ("; if no receipt can be found, report requested-only attribution and use `abandon`"
+                    if isinstance(parent, str) and parent and not _dispatch_compatible(parent) else "")
         if len(receipt) == len(needed):
-            return ValueError("assess needs %s from the helper's receipt: %s" % (_names(needed), commands))
-        return ValueError("assess needs %s; %s come%s from the helper's receipt: %s" % (
-            _names(needed), _names(receipt), "s" if len(receipt) == 1 else "", commands))
+            return ValueError("assess needs %s from the helper's receipt: %s%s" % (_names(needed), commands, fallback))
+        return ValueError("assess needs %s; %s come%s from the helper's receipt: %s%s" % (
+            _names(needed), _names(receipt), "s" if len(receipt) == 1 else "", commands, fallback))
 
     @staticmethod
     def _abandon_target(run, agent_id, task_name, no_helper_id):
