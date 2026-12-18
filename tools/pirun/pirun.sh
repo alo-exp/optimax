@@ -603,12 +603,18 @@ for line in lines:
 ' "$1" "$2" 2>/dev/null
 }
 
+lock_release_mine() {  # lock_release_mine DIR: remove DIR only when its pid file holds this run pid ($$)
+  [ "$(cat "$1/pid" 2>/dev/null)" = $$ ] && rm -rf "$1"
+}
 finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
   [ -n "$DONE" ] && return
   local _rep=$REPORT; [ -n "$REPORTRIED" ] && _rep=; REPORTRIED=1
   : > "$OUT.child"
+  [ -n "${PSF:-}" ] && lock_release_mine "$PSF.lock"
+  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/hardcap.lock"
+  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/starts.lock"
   slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$_rep"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
-  [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
+  lock_release_mine "$OUT.lock"
 }
 sig_replay() { SIGQ=; if [ -n "$SIGP" ]; then set -- $SIGP; SIGP=; onsig "$1" "$2"; fi; }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
@@ -622,6 +628,9 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
     kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
   fi
+  [ -n "${PSF:-}" ] && lock_release_mine "$PSF.lock"
+  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/hardcap.lock"
+  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/starts.lock"
   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
 trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
