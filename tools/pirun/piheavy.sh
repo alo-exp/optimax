@@ -82,6 +82,24 @@ reap() { # reap DIR: decide maybe-stale from DIR/pid, then under guard DIR/.reap
   rmdir "$_g" 2>/dev/null
   return 0
 }
+CHILD=
+SLOT=
+free_slot() { [ -n "$SLOT" ] && [ "$(cat "$SLOT/pid" 2>/dev/null)" = $$ ] && rm -rf "$SLOT"; }
+onsig() {
+  local _c=${CHILD:-$!} _cr=0 _i=0
+  if [ -n "$_c" ]; then
+    case $_c in *[!0-9]*) _c=;; esac
+  fi
+  if [ -n "$_c" ]; then
+    kill -"$1" "$_c" 2>/dev/null
+    while kill -0 "$_c" 2>/dev/null && [ "$_i" -lt 50 ]; do sleep 0.2; _i=$((_i+1)); done
+    kill -9 "$_c" 2>/dev/null
+    wait "$_c" 2>/dev/null; _cr=$?
+  fi
+  free_slot
+  exit $((128+$2))
+}
+trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
 HDIR=${PIHEAVYDIR:-$HOME/.local/state/pirun/heavy}
 mkdir -p "$HDIR" 2>/dev/null && [ -d "$HDIR" ] && [ -w "$HDIR" ] || exec "$@"
 SLOT= WAITED=0 MAXW=${PIHEAVYWAIT:-600}
@@ -100,10 +118,6 @@ while [ -z "$SLOT" ]; do
   sleep "$PIWAIT_STEP"; WAITED=$((WAITED+PIWAIT_STEP))
 done
 export PIHEAVY_HELD=1
-CHILD=
-onsig() { [ -n "$CHILD" ] && kill -"$1" "$CHILD" 2>/dev/null; exit $((128+$2)); }
-trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
-free_slot() { [ -n "$SLOT" ] && [ "$(cat "$SLOT/pid" 2>/dev/null)" = $$ ] && rm -rf "$SLOT"; }
 if [ -n "$PIHEAVYREAL" ]; then "$PIHEAVYREAL" "${@:2}" & else "$@" & fi
 CHILD=$!
 wait $CHILD; rc=$?
