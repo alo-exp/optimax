@@ -154,7 +154,7 @@ A hold is logged to `PREFIX.model` as `try K ended on <code>; hold until <ISO> (
 
 Resume is on by default (`PIRESUME` default 1). Each try runs with `--session-dir AGENT_DIR/pirun-sessions/<name>-<cksum of PREFIX>`. `PISESSROOT` overrides the root. The agent dir is writable in every lane sandbox. The run dir often is not.
 
-A try that failed (not a timeout) after an assistant turn is continued with `--continue` and a short "you were interrupted" prompt. It resumes at most `PIMAXRESUME` (default 2) times. Otherwise the brief is rerun fresh. That happens if the git worktree in `--cwd` changed since the try ended. The old session is kept as `<session dir>.try<k>`.
+A try that failed (not a timeout) after an assistant turn is continued with `--continue` and a short "you were interrupted" prompt only when the try is retried (`--retry-on`) or held (`--hold-on`). It resumes at most `PIMAXRESUME` (default 2) times. Otherwise the brief is rerun fresh. That happens if the git worktree in `--cwd` changed since the try ended. The old session is kept as `<session dir>.try<k>`.
 
 A resumed try that fails with a 4xx (not 429) is logged `resume-rejected`. It is rerun fresh without using a try. `PIRESUME=0` restores `--no-session`.
 

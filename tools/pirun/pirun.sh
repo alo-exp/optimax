@@ -67,7 +67,8 @@
 #   first on the lane's PATH unless PIHEAVYPATH=0, so test and build steps queue while thinking goes on in parallel.
 # Resume (PIRESUME default 1): each try runs with --session-dir AGENT_DIR/pirun-sessions/<name>-<cksum of PREFIX>
 #   (PISESSROOT overrides the root; the agent dir is writable in every lane sandbox, the run dir often is not). A try that failed (not a timeout)
-#   after an assistant turn is continued with --continue and a short "you were interrupted" prompt, at most
+#   after an assistant turn is continued with --continue and a short "you were interrupted" prompt only when the try is
+#   retried (--retry-on) or held (--hold-on), at most
 #   PIMAXRESUME (default 2) times; otherwise, or if the git worktree in --cwd changed since the try ended, the brief
 #   is rerun fresh (the old session kept as <session dir>.try<k>). A resumed try that fails with a 4xx (not 429)
 #   is logged resume-rejected and rerun fresh without using a try. PIRESUME=0 restores --no-session.
