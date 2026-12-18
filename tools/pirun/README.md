@@ -28,7 +28,7 @@ pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --
 | `--backoff SECS` | First wait before a retry. Default is 120. It doubles each retry. |
 | `--pi BIN` | Pi binary. Default is `$PIBIN`, else `pi` on PATH. |
 | `--hold-on ERE` | Hold a try when its final lines match this pattern. See Holds. |
-| `--hold SECS` | Hold length when no reset time is known. Default is 300. |
+| `--hold SECS` | Hold length when no reset time is known. Must be at least 1. Default is 300. |
 | `--hold-pad SECS` | Extra seconds after a stated reset time. Default is 15. |
 | `--max-hold SECS` | Total hold budget for this run. Default is 7200. |
 | `-- EXTRA...` | Extra flags passed through to pi. |

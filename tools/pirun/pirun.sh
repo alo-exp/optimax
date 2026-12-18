@@ -3,7 +3,7 @@
 #
 # usage: pirun --out PREFIX --timeout SECS (>= 1) --sandbox PROFILE --cwd DIR --agent-dir DIR --model SPEC --thinking LEVEL
 #              --prompt TEXT [--report EXTRACT.py] [--retry-on ERE [--tries N] [--backoff SECS]] [--pi BIN]
-#              [--hold-on ERE [--hold SECS] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]  # PISLOTGRACE (default 5): a slot with no pid is reclaimed only once older than that.
+#              [--hold-on ERE [--hold SECS (>= 1)] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]  # PISLOTGRACE (default 5): a slot with no pid is reclaimed only once older than that.
 #
 # It takes a Pi slot, then runs, from DIR; the prompt is sent on pi's stdin:
 #   timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --no-session
@@ -27,7 +27,7 @@
 # Holds are bounded by --max-hold SECS (default 7200) total holding time for this run. If the try's final_error
 # says "resets at <ISO-8601 UTC>", hold until then plus --hold-pad SECS (default 15); if that is beyond the hold
 # budget left, end at once with exit 75, reason quota-exhausted. With no reset time, hold --hold SECS (default
-# 300) capped by the budget left; if the budget is used up, end with exit 75, reason capacity-exhausted.
+# 300, at least 1) capped by the budget left; if the budget is used up, end with exit 75, reason capacity-exhausted.
 # --hold-on wins over --retry-on when both match. The Pi slot is free while holding.
 # Holds are shared by every run in the same pool: PIHOLDS (default ~/.local/state/pirun/holds) holds one file
 # per pool (see Admission) with the epoch the hold ends; writers only move it later, atomically
@@ -284,6 +284,7 @@ for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a require
 for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
 for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
 [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
+[ "$HOLD" -ge 1 ] || usage "--hold must be at least 1"
 [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
 SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
 EXTRA=("$@")
