@@ -250,6 +250,80 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
     return {"<family>": "<model id>"}, None, "<low|medium|high|design>"
 
 
+_ADVISOR_TEMPLATE_LEVELS = ("medium", "high", "super_high")
+
+
+def _prepareable_advisor_levels(host, models, steps, policy_version):
+    """The advice levels that `prepare` accepts with exactly these models and steps on
+    `host` under `policy_version`, in that order: every step is an index into the
+    Advisor ladder, the families at those steps are keys of `models` with nonempty
+    string ids, and the largest step reaches the level's floor (ADVICE_FLOORS).
+    An empty list when the printed models or steps are malformed or no level qualifies."""
+    if host not in ("claude", "codex") or not isinstance(models, dict):
+        return []
+    if not isinstance(steps, list) or not steps or any(type(step) is not int for step in steps):
+        return []
+    if len(set(steps)) != len(steps):
+        return []
+    ladder = track_ladder(policy_version, host, "advisor")
+    if any(step < 0 or step >= len(ladder) for step in steps):
+        return []
+    if any(ladder[step][0] not in models for step in steps):
+        return []
+    if any(not isinstance(models[ladder[step][0]], str) or not models[ladder[step][0]].strip()
+           for step in steps):
+        return []
+    # `prepare` also requires every listed family's model id to be a nonempty string,
+    # validated for all model values, not only those at a listed step.
+    if any(not isinstance(value, str) or not value.strip() for value in models.values()):
+        return []
+    return [level for level in _ADVISOR_TEMPLATE_LEVELS if max(steps) >= ADVICE_FLOORS[level]]
+
+
+def advisor_template(runs, platform=None, policy_version=POLICY_VERSION):
+    """The Advisor template's (models, available_steps, advice_level placeholder,
+    complexity placeholder) for one platform.
+
+    `runs` are this platform's Advisor runs, oldest first, each a mapping with
+    `models`, `available_steps` and `policy_version` keys; `platform` selects the
+    runs on that platform (already filtered runs pass None). Exactly the Advisor
+    mirror of `executor_template`, so the two rules cannot drift:
+
+    1. If a current-policy Advisor run exists, the newest one's models and steps with
+       exactly the advice levels (medium, high, super_high) those models and steps
+       can prepare as printed, and `complexity` restricted to {low, medium} plus each
+       of {high, super_high} that is an offered level (complexity maps to the advice
+       floor). Steps are not None. If no level qualifies, fall through to case 2.
+    2. Otherwise the latest run's models, but only when they cover the full
+       current-policy (`policy_version`) Advisor ladder, with placeholder steps
+       (None) and all three levels (and all four complexities).
+    3. If the latest models do not cover the full Advisor ladder (or there is no
+       run, or the latest models are not a dict), placeholder models with all
+       three levels, all four complexities and placeholder steps.
+
+    `available_steps` is None exactly in cases 2 and 3, where the caller prints its
+    own placeholder steps. Models are returned as stored (not copied or reordered)."""
+    advisor_runs = [run for run in runs if platform is None or run.get("platform") == platform]
+    for run in reversed(advisor_runs):
+        if run.get("policy_version") != policy_version:
+            continue
+        models, steps = run.get("models"), run.get("available_steps")
+        host = platform if platform is not None else run.get("platform")
+        levels = _prepareable_advisor_levels(host, models, steps, policy_version)
+        if levels:
+            complexities = ["low", "medium"] + [level for level in ("high", "super_high") if level in levels]
+            return models, steps, "<%s>" % "|".join(levels), "<%s>" % "|".join(complexities)
+        break
+    latest = advisor_runs[-1] if advisor_runs else None
+    models = latest.get("models") if latest is not None else None
+    host = platform if platform is not None else (latest.get("platform") if latest is not None else None)
+    if isinstance(models, dict) and host in ("claude", "codex"):
+        ladder = track_ladder(policy_version, host, "advisor")
+        if {family for family, _effort in ladder} <= models.keys():
+            return models, None, "<medium|high|super_high>", "<low|medium|high|super_high>"
+    return {"<family>": "<model id>"}, None, "<medium|high|super_high>", "<low|medium|high|super_high>"
+
+
 # Retired v4 Claude step -> v5 step: the rung nearest at or above its quality.
 V4_TO_V5_STEPS = {
     ("claude", "executor"): {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6},

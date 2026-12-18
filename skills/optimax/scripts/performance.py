@@ -145,7 +145,7 @@ print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, executor_template, track_ladder,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, track_ladder,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -154,7 +154,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, executor_template, track_ladder,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, track_ladder,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -1921,18 +1921,15 @@ class Engine:
 
         unknown_steps = "[<supported rung indices>]"
 
-        def known(role):
-            models = '{"<family>":"<model id>"}'
-            for run in reversed(runs):
-                if run["platform"] != platform or run["role"] != role:
-                    continue
-                if models == '{"<family>":"<model id>"}':
-                    models = _json(run["models"])
-                # prepare always adopts to current; its ordinary Executor template
-                # cannot use models or indices from a Design run or an older policy.
-                if run["policy_version"] == POLICY_VERSION and run["tier"] != "design":
-                    return _json(run["models"]), _json(run["available_steps"])
-            return models, unknown_steps
+        def known_advisor():
+            # Runs are oldest first, as stored; the shared ladder helper applies the one
+            # Advisor-template rule (newest current Advisor run, else the latest run's
+            # models only when they cover the full Advisor ladder, else placeholders),
+            # so an older run's models are never prefilled for a level they cannot fill.
+            advisor_runs = [run for run in runs if run["platform"] == platform and run["role"] == "advisor"]
+            models, steps, levels, complexities = advisor_template(advisor_runs, platform, POLICY_VERSION)
+            return (_json(models), (_json(steps) if steps is not None else unknown_steps),
+                    levels, complexities)
 
         def known_executor():
             # Runs are oldest first, as stored; the shared ladder helper applies the one
@@ -1970,10 +1967,10 @@ class Engine:
         models, steps, tiers = known_executor()
         executor_fields = [("platform", label), ("role", '"executor"'), ("tier", json.dumps(tiers)),
                            ("models", models), ("available_steps", steps)]
-        models, steps = known("advisor")
-        advisor_fields = [("platform", label), ("role", '"advisor"'), ("advice_level", '"<medium|high|super_high>"'),
+        models, steps, levels, complexities = known_advisor()
+        advisor_fields = [("platform", label), ("role", '"advisor"'), ("advice_level", json.dumps(levels)),
                           ("purpose", '"<planning|design|execution>"'),
-                          ("complexity", '"<low|medium|high|super_high>"'), ("needed", "<true|false>"),
+                          ("complexity", json.dumps(complexities)), ("needed", "<true|false>"),
                           ("models", models), ("available_steps", steps)]
         assess_fields = [("run_id", '"<run_id>"'), ("score", "<integer 0-5>"),
                          ("effective_model_id", '"<model id from the receipt>"'),

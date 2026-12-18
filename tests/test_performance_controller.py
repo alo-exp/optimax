@@ -2191,16 +2191,15 @@ class TemplateTests(ControllerCase):
         self.assertNotIn('"complexity":"<low|medium|high|super_high>"', text)
         self.assertIn(json.dumps(models, sort_keys=True, separators=(",", ":")), text)
         self.assertIn('"available_steps":[0]', text)
-        offered = json.loads(text)["advice_level"].strip("<>").split("|")
+        offered = text.split('"advice_level":"<')[1].split('>"')[0].split("|")
         self.assertEqual(offered, ["medium"])
-        complexities = json.loads(text)["complexity"].strip("<>").split("|")
+        complexities = text.split('"complexity":"<')[1].split('>"')[0].split("|")
         self.assertEqual(complexities, ["low", "medium"])
         for level in offered:
-            filled = json.loads(text)
-            filled["advice_level"] = level
-            filled["purpose"] = "planning"
-            filled["complexity"] = "low"
-            filled["needed"] = True
+            filled = json.loads(text.replace('"<planning|design|execution>"', '"planning"')
+                                .replace('"<low|medium>"', '"low"')
+                                .replace('"<medium>"', '"%s"' % level)
+                                .replace("<true|false>", "true"))
             result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
             self.assertEqual(result["advice_level"], level)
 
