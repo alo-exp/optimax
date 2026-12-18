@@ -2661,6 +2661,18 @@ t_doc_past_reset_holds_one() {
   return 0
 }
 
+t_usage_parse_error_inherited_queued() {
+  local rc err1 err2
+  err1=$(QUEUED=1 runp --bogus x --prompt finish 2>&1 >/dev/null); rc=$?
+  local rc1=$rc
+  err2=$(QUEUED=1 "$PIRUN" --bogus x 2>&1 >/dev/null); rc=$?
+  local rc2=$rc
+  check "queued inherited: runp rc 2" '[ $rc1 = 2 ]' ""
+  check "queued inherited: runp stderr no command not found" '! printf "%s" "$err1" | grep -q "command not found"' ""
+  check "queued inherited: direct rc 2" '[ $rc2 = 2 ]' ""
+  check "queued inherited: direct stderr no command not found" '! printf "%s" "$err2" | grep -q "command not found"' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
