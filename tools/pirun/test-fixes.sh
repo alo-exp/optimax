@@ -2629,6 +2629,38 @@ t_doc_hold_at_least_one() {
   return 0
 }
 
+t_hold_timing_past_reset_counts_hold() {
+  local bg rc exited started ended_s elapsed reason held holds
+  cat > "$C/pastpi.sh" <<'EOPAST'
+#!/bin/bash
+printf '%s\n' '{"type":"auto_retry_end","success":false,"finalError":"429: quota exhausted. Your usage window resets at 2020-01-01T00:00:00Z."}'
+exit 1
+EOPAST
+  chmod +x "$C/pastpi.sh"
+  started=$(date +%s)
+  runp --pi "$C/pastpi.sh" --hold-on 429 --hold-pad 0 --hold 1 --max-hold 3 --tries 3 --timeout 60 --prompt x > "$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 100; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  ended_s=$(date +%s); elapsed=$((ended_s-started))
+  reason=$(field "$C/out" reason); held=$(field "$C/out" held_secs); holds=$(field "$C/out" holds)
+  check "past reset: exited within 20s" '[ "$exited" = 1 ] && [ $elapsed -le 20 ]' "$C/out"
+  check "past reset: rc 75" '[ $rc = 75 ]' "$C/out"
+  check "past reset: reason quota/capacity-exhausted" '[ "$reason" = quota-exhausted ] || [ "$reason" = capacity-exhausted ]' "$C/out"
+  check "past reset: held_secs at least 1" '[ -n "$held" ] && [ "$held" -ge 1 ]' "$C/out"
+  check "past reset: holds at most 4" '[ -n "$holds" ] && [ "$holds" -le 4 ]' "$C/out"
+}
+
+t_doc_past_reset_holds_one() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh
+  check "doc past reset: README says past reset holds 1" 'grep -qiE "reset.*already past|already past.*1 s|past.*holds 1" "$readme" || grep -qi "already past" "$readme"' ""
+  check "doc past reset: pirun header says past reset holds 1" 'grep -qiE "reset.*already past|already past.*1 s|past.*holds 1" "$pirun" || grep -qi "already past" "$pirun"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
