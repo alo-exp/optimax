@@ -1600,6 +1600,20 @@ class ChangelogRound5DocTests(DocTestCase):
         text = self.newest()
         self.assertDocHasAll(text, ("`wire` now also withdraws a fresh `repair_tool_config` when a blocked rules block was its only repair work",), "the newest CHANGELOG section")
 
+
+class ChangelogRound6DocTests(DocTestCase):
+    """0.7.6 round 6: each user-visible fix is a plain sentence in its own CHANGELOG bullet."""
+
+    def bullet(self, start):
+        lines = [line for line in ChangelogDocTests().section().splitlines() if line.startswith("- " + start)]
+        self.assertEqual(len(lines), 1, f"expected exactly one bullet starting with {start!r}, found {len(lines)}")
+        return normal(lines[0])
+
+    def test_b1_prepare_example_and_executor_template_offer_only_preparable_tiers(self):
+        text = self.bullet("The guard's printed `prepare` example and the `status` Executor template")
+        self.assertDocHasAll(text, ("they offer only the tiers their printed models and steps can prepare",), "the CHANGELOG bullet")
+        self.assertDocLacks(text, "or an older-policy run.", "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
