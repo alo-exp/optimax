@@ -121,6 +121,20 @@ t_harness_newcase_clears_ambient_settings() {
   check "newcase clears: no dir under caller PISESSROOT" '[ -z "$leftdirs" ]' ""
   if [ -n "$innerdir" ]; then case $innerdir/ in "$C"/*) rm -rf "${innerdir:?}";; esac; fi
 }
+t_harness_pirun_top_clears_ambient_settings() {
+  local top before missing=""
+  top=$(awk '/^[[:space:]]*cat > \$T\/fakepi\.sh/{exit} {print}' "$HERE/test-pirun.sh")
+  before=$(printf '%s\n' "$top" | awk '/^export PISLOTS=/{exit} {print}')
+  for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
+    case " $before " in *" $v "*) :;; *) missing="$missing $v";; esac
+  done
+  if [ -n "$missing" ]; then echo "pirun top: unset before export PISLOTS names missing:$missing"; fi
+  check "pirun top: unset names every LIST name except PIHARDCAP" '[ -z "$missing" ]' ""
+  check "pirun top: export PISLOTS line present" 'printf "%s\n" "$top" | grep -q "^export PISLOTS="' ""
+  check "pirun top: PIHARDCAP=2 still set on export line" 'grep -q "PIHARDCAP=2" "$HERE/test-pirun.sh"' ""
+  check "pirun top: unset does not name PIHEAVYDIR PISTATE PISLOTS PIHOLDS" '! printf "%s\n" "$before" | grep "^[[:space:]]*unset" | grep -Eq "(PIHEAVYDIR|PISTATE|PISLOTS|PIHOLDS)"' ""
+}
+
 # rec FILE N: print record N (1-based) of a --end---separated log ($FAKELOG.stdin.all / .args.all)
 rec() { awk -v n="$2" 'BEGIN { r=1 } /^--end--$/ { r++; next } r==n' "$1"; }
 
