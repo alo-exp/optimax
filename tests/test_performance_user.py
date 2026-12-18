@@ -426,10 +426,15 @@ class DashSessionCommandTests(unittest.TestCase):
     as another option."""
 
     def test_ready_command(self):
-        text = performance._ready_command("/tmp/p", "-abc", "claude")("me")
-        self.assertIn(" --session=-abc on --user me", text)
-        self.assertNotIn("--session -abc", text)
-        self.assertIn(" --session abc on --user me", performance._ready_command("/tmp/p", "abc", "claude")("me"))
+        for windows in (False, True):
+            with self.subTest(windows=windows):
+                with patch.object(activation, "_WINDOWS", windows), \
+                        patch.object(_hostcase, "is_windows", return_value=windows):
+                    text = performance._ready_command("/tmp/p", "-abc", "claude")("me")
+                    self.assertIn(" --session=-abc on --user me", text)
+                    self.assertNotIn("--session -abc", text)
+                    self.assertIn(" --session abc on --user me",
+                                  performance._ready_command("/tmp/p", "abc", "claude")("me"))
 
     def check_printed_commands_parse_with_performance_py(self):
         with tempfile.TemporaryDirectory() as directory:
