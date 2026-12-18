@@ -170,6 +170,22 @@ def report(p, extract):
     except OSError as e:
         return ("%s: %s" % (type(e).__name__, e))[:300]
     return None
+def _still_owner(p, pid):
+    # True when .stop (or PREFIX.lock/pid) still names pid or nobody: a late
+    # writer must not overwrite records of a rerun. Re-read before each write.
+    try:
+        with open(p + ".stop") as f: r = json.load(f)
+    except (OSError, ValueError):
+        r = {}
+    _rp = r.get("pid") if isinstance(r, dict) else None
+    if _rp is not None:
+        try: return int(_rp) == int(pid)
+        except (TypeError, ValueError): return False
+    try:
+        with open(p + ".lock/pid") as _f: _lp = _f.read().strip()
+        if _lp.isdigit(): return int(_lp) == int(pid)
+    except OSError: pass
+    return True
 def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
     le, ls, fe = scan(p)
     if reason == "launch-failed" and not fe:
@@ -203,7 +219,9 @@ if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
 elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
     signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN)
     pid, started, rc, reason, sig, tries, holds, held, extract = sys.argv[3:12]
-    _rerr = report(p, extract); ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
+    _rerr = report(p, extract)
+    if not _still_owner(p, pid): sys.exit()
+    ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
 elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for pirun to go, finish its records if it was killed
     pid, started, extract = int(sys.argv[3]), sys.argv[4], sys.argv[5]
     if os.fork(): os._exit(0)
@@ -260,7 +278,10 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             if _held:
                 try: os.rmdir(_g)
                 except OSError: pass
-    _rerr = report(p, extract); ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
+    _rerr = report(p, extract)
+    if not _still_owner(p, pid): sys.exit()
+    ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
+    if not _still_owner(p, pid): sys.exit()
     put(p + ".exit", "137\n")
 '
 STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
