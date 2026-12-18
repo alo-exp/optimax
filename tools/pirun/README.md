@@ -1,41 +1,186 @@
 # pirun
 
-`pirun` is the one launcher for headless Pi runs. A harness launcher sets up what is its own (the model, the profile, the sandbox profile and the prompt) and hands the run itself to `pirun`, so fixes to the run step land in one place.
+`pirun` is the one launcher for headless Pi runs. A harness launcher sets up its own model, sandbox profile and prompt. It then hands the run to `pirun`. Fixes to the run step land in one place.
+
+## Usage
 
 ```
 pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --model SPEC --thinking LEVEL
       --prompt TEXT [--report EXTRACT.py] [--retry-on ERE [--tries N] [--backoff SECS]] [--pi BIN]
-      [-- EXTRA PI FLAGS...]
+      [--hold-on ERE [--hold SECS] [--hold-pad SECS] [--max-hold SECS]] [-- EXTRA PI FLAGS...]
 ```
 
-It takes a Pi slot, then runs `pi -p EXTRA... --mode json --agent-dir DIR --no-session --model SPEC --thinking LEVEL TEXT` from `DIR`, under `timeout` and `sandbox-exec`, with stdin from `/dev/null`.
+`-h` and `--help` print the usage text and exit with code 2.
+
+| Option | Meaning |
+| --- | --- |
+| `--out PREFIX` | Prefix for every output file. |
+| `--timeout SECS` | Kill the run after this many seconds. Must be at least 1 (`>= 1`). |
+| `--sandbox PROFILE` | Sandbox profile file passed to `sandbox-exec`. |
+| `--cwd DIR` | Work directory for the run. |
+| `--agent-dir DIR` | Pi agent directory. |
+| `--model SPEC` | Model spec passed to pi. |
+| `--thinking LEVEL` | Thinking level passed to pi. |
+| `--prompt TEXT` | The prompt text. It is sent on pi's stdin. Pi trims it, so leading and trailing whitespace does not reach the model. |
+| `--report EXTRACT.py` | Run this script on the events file to make the report. |
+| `--retry-on ERE` | Retry a try when its final lines match this pattern. |
+| `--tries N` | Number of tries for `--retry-on`. Default is 4. |
+| `--backoff SECS` | First wait before a retry. Default is 120. It doubles each retry. |
+| `--pi BIN` | Pi binary. Default is `$PIBIN`, else `pi` on PATH. |
+| `--hold-on ERE` | Hold a try when its final lines match this pattern. See Holds. |
+| `--hold SECS` | Hold length when no reset time is known. Must be at least 1. Default is 300. |
+| `--hold-pad SECS` | Extra seconds after a stated reset time. Default is 15. |
+| `--max-hold SECS` | Total hold budget for this run. Default is 7200. |
+| `-- EXTRA...` | Extra flags passed through to pi. |
+
+`pirun` then runs, from the working directory, with the prompt sent on pi's stdin:
+
+```
+timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --no-session
+        --model SPEC --thinking LEVEL   (prompt on stdin)
+```
+
+`PIREPORTTO` (default 300) bounds the `--report` extract: past the limit the extract and its children are killed with its process group.
+
+Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--offline` and `--no-context-files` unless already passed. `--freehand` in the extra flags is not put on argv. It is passed to pi as `PI_FREEHAND=1` in the environment instead.
 
 ## What it writes
 
 | File | Contents |
 | --- | --- |
-| `PREFIX.events.jsonl`, `PREFIX.stderr` | pi's output |
-| `PREFIX.model` | one `slot ...` line per try, appended after the launcher's own header line |
-| `PREFIX.try<k>.events.jsonl` | the events of a try that was retried |
-| `PREFIX.report.md` | the `--report` script's output, also after a kill |
-| `PREFIX.stop` | JSON record of when and why the run ended |
-| `PREFIX.exit` | the exit code, written last |
+| `PREFIX.events.jsonl` | pi's stdout. |
+| `PREFIX.stderr` | pi's stderr. |
+| `PREFIX.model` | One `slot ...` line per try. The launcher writes its header line first. |
+| `PREFIX.try<k>.events.jsonl` | Events of a try that was retried or held. |
+| `PREFIX.report.md` | Output of the `--report` script. It is written even after a kill. |
+| `PREFIX.stop` | JSON record. See below. |
+| `PREFIX.exit` | The exit code. It is written last. Its presence means the rest is in place. |
+| `PREFIX.lock` | Lock directory. One `pirun` runs per `--out`. |
+| `PREFIX.child`, if present | A file `pirun` writes with pirun's pid and pi's pid, written when pi starts and emptied when it ends. The watcher uses it if the running `.stop` record has no child yet. |
 
-`.exit` and `.stop` are written on every ending: a finished run, a timeout, a launch failure, TERM, INT or HUP (pi's process group is stopped, then killed after 10 s), and SIGKILL of `pirun` itself, which a small detached watcher covers.
+`.exit` and `.stop` are written on every ending. `TERM` `INT` `HUP` `QUIT` `USR1` `USR2` `ALRM` `PIPE` are trapped. A signal other than INT that was ignored when pirun started stays ignored (for example HUP under nohup). For any of these signals, pirun sends `TERM` to pi's process group, then pi is killed after 10 seconds if it has not stopped. When pi ends, pirun also sends `TERM` to anything pi left running in its process group, and `KILL` 2 seconds later. `pirun` handles `INT` even when it was started with `INT` ignored (for example from `&`): it re-execs once with `INT` reset. A detached watcher writes `.exit` and `.stop` if `pirun` itself is killed with `SIGKILL`. It also stops pi in that case: it sends `TERM` to pi and kills it after 10 seconds, the same grace as above.
 
-The `.stop` reasons are `finished`, `cut-off-length`, `cut-off-aborted`, `model-error`, `error`, `timeout`, `launch-failed` and `killed` (with the signal). The record also has the start and end times, the number of tries, the last event type, the last assistant `stopReason` and any OmniRoute `finalError`.
+`.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written.
 
-## Slots and retries
+The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`.
 
-At most `PICAP` runs (default 4) share one slot directory, `PISLOTS` (default `~/.local/state/pirun/slots`). The lock format is the same as `pislot.sh`, so older launchers and `pirun` can share one directory. A slot whose owner is gone is reclaimed.
+## Stop reasons
 
-With `--retry-on '"finalError":"503'`, a try whose events match is retried after a backoff (default 4 tries, 120 s, doubling). The slot is freed during the backoff.
+| Reason | Meaning | Exit |
+| --- | --- | --- |
+| `finished` | Pi finished. The assistant stopped normally. | 0 |
+| `cut-off-length` | Assistant stopped on `length`. | pi's exit code |
+| `cut-off-aborted` | Assistant stopped on `aborted`. | pi's exit code |
+| `model-error` | Assistant stopped on `error`. | pi's exit code |
+| `error` | Pi failed with no model stop reason above. | pi's exit code |
+| `timeout` | The timeout fired: 124 or 137 once the bound is reached (elapsed at least the timeout). | 124, or 137 if killed at the bound |
+| `launch-failed` | Pi never started: 65, 71, 125, 126 or 127 with no events written. The same codes after pi wrote events are `error`. | 65, 71, 125, 126 or 127 |
+| `killed` | A signal ended the run: 128 plus a signal number (129 to 159). The signal name is in `signal`. Other codes give `error`. | 128 plus the signal number, or 137 for `SIGKILL` |
+| `quota-exhausted` | A quota reset is beyond the hold budget. | 75 |
+| `capacity-exhausted` | The hold budget is used up. | 75 |
+
+## Exit codes
+
+`pirun` exits with the run's exit code. The codes are:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Finished. |
+| 2 | Usage error. A required option is missing, an option is unknown, or a number is not a whole number. |
+| 75 | Hold budget exhausted (`quota-exhausted` or `capacity-exhausted`). The piheavy queue also uses 75. |
+| 65 | Launch failed (`sandbox-exec` bad profile), with no events written. |
+| 71 | Launch failed (`sandbox-exec` nested or denied), with no events written. |
+| 124 | Timeout. |
+| 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created, or a lock that cannot be taken at all because its dir cannot be made), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
+| 126 | Launch failed (the command exists but cannot run). |
+| 127 | Pi not found. This is also `launch-failed`. |
+| 137 | Killed with `SIGKILL`, or killed at the timeout bound. |
+
+Other codes pass through from pi. A signal gives 128 plus the signal number.
+
+## Slots and pools
+
+Admission is per model pool, decided by the CPU gate. `PICAP` is ignored. `pirun` logs once in `PREFIX.model` when `PICAP` is set.
+
+An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together, checked under one Mac-wide lock. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
+
+Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `muse-code/muse-ember*`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
+
+Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOOLSTART` (default 3) runs at once. It gains 1 per `PIPOOLSTEP` (default 300) seconds while it has a running lane and no recent error. The most is `PIPOOLMAX` (default 12). A `--retry-on` error halves the limit, to at least 1. A hold freezes growth. A pool unused for `PIPOOLIDLE` (default 3600) seconds starts again at `PIPOOLSTART`. A wait for room logs `pool wait <pool> cap=<n>` in `PREFIX.model`. When the pool's lock cannot be taken after an error, the limit is not changed and `pool state not updated: cannot take lock <dir> <time>` is logged in `PREFIX.model`; the run goes on.
+
+Slots are lock directories `PISLOTS/s<n>` with `n` from 1 up, so `s1`, `s2`, and so on. Each holds the owner's pid and pool. They are polled every `PIWAIT` (default 20) seconds. A slot whose owner is gone is reclaimed. The default `PISLOTS` is `~/.local/state/pirun/slots`.
+
+`PISLOTGRACE` (default 5) is the grace in seconds before a stale slot is reclaimed: a slot with no pid is reclaimed only once older than `PISLOTGRACE` seconds, and a slot whose pid is gone is reclaimed at once.
+
+A reclaim takes a `.reap.<name>` guard dir next to the dir it removes (`$(dirname DIR)/.reap.$(basename DIR)`), re-checks the owner under the guard (it re-reads `DIR/pid` under the guard), and removes the guard when done. If the guard is held, the pass gives up and counts the dir as live.
+
+A slot whose pid cannot be signalled for lack of permission (EPERM, "Operation not permitted") is treated as live; only "No such process" (ESRCH) means the owner is gone.
+
+`pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name.
+
+### CPU gate
+
+The CPU gate is Mac-wide. State is in `PISTATE` (default `~/.local/state/pirun`). Busy percent of all cores is sampled every `PICPUSTEP` (default 15) seconds. It is averaged over `PICPUWIN` (default 180) seconds. Samples go to `PISTATE/cpu.samples`.
+
+New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. A wait logs `cpu hold busy=<avg>%` once in `PREFIX.model`. It uses no try. A running lane is never stopped by any gate.
+
+On macOS the sample uses `top`. On Linux it uses `/proc/stat`. Tests can set `PICPUCMD` to a command that prints the percent.
+
+## Holds and `--max-hold`
+
+`--hold-on ERE` is like `--retry-on`, but a matching try is a hold, not a retry. It does not use up `--tries`. `--hold-on` wins over `--retry-on` when both match. The Pi slot is free while holding.
+
+Holds are bounded by `--max-hold SECS` (default 7200) total holding time for this run.
+
+If the try's `finalError` says `resets at <ISO-8601 UTC>`, hold until then plus `--hold-pad SECS` (default 15). If that is beyond the hold budget left, end at once with exit 75 and reason `quota-exhausted`. With no reset time, hold `--hold SECS` (default 300), capped by the budget left. If the budget is used up, end with exit 75 and reason `capacity-exhausted`.
+
+A quota hold probes every `--hold` seconds even when the stated reset is later. A success clears the pool hold. A reset time already past holds 1 s.
+
+Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). Before every try a run waits out its pool's hold. That wait counts against `--max-hold`.
+
+With no `--hold-on`, `PIHOLDDEFAULT` (default 1) holds on a 429 with `resets at`, and on a 503 `all targets were skipped`. Set `PIHOLDDEFAULT=0` to turn this off.
+
+Only how a failed try ended is matched. That is `finalError`, or an assistant `message_end` with `stopReason` `error`. Tool output is never matched. A retry that later succeeded is never matched.
+
+A hold is logged to `PREFIX.model` as `try K ended on <code>; hold until <ISO> (quota|capacity) <now>`. `<code>` is the leading 3 digits of the try's `final_error`, or `a hold` if it has none. A pool wait is logged as `pool hold until <ISO>; waiting <now>`. A hold or pool wait that would pass `--max-hold` ends the run with exit 75. It is `quota-exhausted` when the try's reset time is too far away. Otherwise it is `capacity-exhausted`. `SIGTERM`, `SIGINT` or `SIGHUP` during a hold ends the run at once.
+
+`.stop` gains `holds` (count) and `held_secs` (total time held).
+
+## Retries
+
+`--retry-on ERE`: when the final lines of a try match the pattern and tries are left, the try's events are kept as `PREFIX.try<k>.events.jsonl`. `pirun` retries after a backoff. The default is 4 tries and 120 seconds, doubling. The slot is freed during the backoff.
+
+## Resume
+
+Resume is on by default (`PIRESUME` default 1). Each try runs with `--session-dir AGENT_DIR/pirun-sessions/<name>-<cksum of PREFIX>`. `PISESSROOT` overrides the root. The agent dir is writable in every lane sandbox. The run dir often is not.
+
+A try that failed (not a timeout) after an assistant turn is continued with `--continue` and a short "you were interrupted" prompt only when the try is retried (`--retry-on`) or held (`--hold-on`). It resumes at most `PIMAXRESUME` (default 2) times. Otherwise the brief is rerun fresh. That happens if the git worktree in `--cwd` changed since the try ended. The old session is kept as `<session dir>.try<k>`.
+
+A resumed try that fails with a 4xx (not 429) is logged `resume-rejected`. It is rerun fresh without using a try. `PIRESUME=0` restores `--no-session`.
+
+One `pirun` per `--out`. A second one exits 125 at once. It uses `PREFIX.lock` and touches none of the first one's files.
+
+## PATH shim and `piheavy.sh`
+
+`PIHEAVY` is the heavy-command semaphore size. The default is `clamp(floor(PINCPU/4),1,3)`. It is enforced by `piheavy.sh`.
+
+`pirun` puts its `shim/` dir first on the lane's PATH, unless `PIHEAVYPATH=0`. The shim dir has `python3`, `pytest`, `npm`, `go` and `cargo` links to `piheavy.sh`. Test and build steps then queue while thinking goes on in parallel.
+
+A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -m unittest`, `pytest`, `npm test`, `go test` and `cargo test`. Heavy slots come from `PIHEAVYDIR` (default `~/.local/state/pirun/heavy`). Lock dirs are `h<n>` holding the owner's pid. The wait is bounded by `PIHEAVYWAIT` (default 600) seconds. Then it exits 75.
+
+The shim polls every `PIWAIT` seconds, at least 1.
+
+A usage failure with `--out` writes `.stop` with reason `launch-failed` and `.exit` 2 (usage failure exit 2). A reused `--out` starts with no earlier `.exit`, `.stop`, report or events: pirun clears those per-run outputs after taking the lock, keeping `.model`.
+
+Relative `PISLOTS`, `PISTATE`, `PIHOLDS`, `PISESSROOT` and `PIHEAVYDIR` are taken from the caller's directory (the directory `pirun` was started in), not from `--cwd`. `PICPUCMD` runs in `--cwd`.
 
 ## Install and test
 
 ```bash
 ln -sfn "$PWD/tools/pirun/pirun.sh" ~/.local/bin/pirun
 tools/pirun/test-pirun.sh
+tools/pirun/test-fixes.sh
+tools/pirun/test-workflow.sh
 ```
 
-The test uses a fake `pi` and takes about 30 seconds.
+The tests use a fake pi. They take private slot and state dirs under `/private/tmp`. They never use real lanes.

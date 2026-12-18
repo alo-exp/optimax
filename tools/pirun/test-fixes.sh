@@ -1,0 +1,3296 @@
+#!/bin/bash
+# test-fixes.sh: focused regression cases for pirun.sh, one function per case (t_<id>_<behaviour>).
+# Usage: test-fixes.sh [-k GLOB] [-l]
+#   -k GLOB   run only cases whose name matches GLOB
+#   -l        list case names, run none
+# Each case runs in its own subshell with its own newcase (see testlib.sh).
+# Prints "pass=N fail=M"; exits non-zero on any failure, or if -k matched nothing.
+# Timing cases carry _timing_ in their name. Light only: use a fake pi, never real pi.
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+. "$HERE/testlib.sh"
+
+t_harness_guard_aborts_on_real_state() {
+  local out rc
+  PISTATE=$HOME/.local/state/piruntest-$RANDOM
+  out=$({ guard; } 2>&1); rc=$?
+  check "guard aborts, exit 99" '[ $rc = 99 ]' ""
+  check "guard names PISTATE" 'case $out in *"isolation guard: PISTATE"*) true;; *) false;; esac' ""
+  check "guard touched nothing under HOME" '[ ! -e "$PISTATE" ]' ""
+}
+
+t_harness_guard_passes_case_dir() {
+  local rc
+  guard; rc=$?
+  check "guard passes case dir" '[ $rc = 0 ]' ""
+}
+
+t_harness_smoke_finish() {
+  local rc
+  runp --prompt finish; rc=$?
+  check "smoke finish: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "smoke finish: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+}
+
+t_harness_fake_stdin_prompt() {
+  local rc left f
+  printf 'a b finish\n' | "$C/fakepi.sh" -p --mode json > "$C/c1.stdout" 2> "$C/c1.stderr"; rc=$?
+  printf 'a b finish\n' > "$C/c1.expected-stdin"
+  printf 'a b finish\n--end--\n' > "$C/c1.expected-tail"
+  printf '%s\n' -p --mode json > "$C/c1.expected-args"
+  if [ -f "$FAKELOG.stdin.all" ]; then tail -2 "$FAKELOG.stdin.all" > "$C/c1.actual-tail" 2>/dev/null; else : > "$C/c1.actual-tail"; fi
+  left=
+  for f in "$FAKELOG".stdin.[0-9]*; do [ -e "$f" ] && left=$f; done
+  check "fake stdin: rc 0" '[ $rc = 0 ]' ""
+  check "fake stdin: stopReason stop message_end" 'grep -q "\"type\":\"message_end\"" "$C/c1.stdout" && grep -q "\"stopReason\":\"stop\"" "$C/c1.stdout"' ""
+  check "fake stdin: FAKELOG.stdin exact" 'cmp -s "$C/c1.expected-stdin" "$FAKELOG.stdin"' ""
+  check "fake stdin: FAKELOG.stdin.all ends with line and --end--" 'cmp -s "$C/c1.expected-tail" "$C/c1.actual-tail"' ""
+  check "fake stdin: FAKELOG.args exact" 'cmp -s "$C/c1.expected-args" "$FAKELOG.args"' ""
+  check "fake stdin: no per-pid stdin file left" '[ -z "$left" ]' ""
+}
+
+t_harness_fake_argv_prompt() {
+  local rc
+  "$C/fakepi.sh" -p --mode json length < /dev/null > "$C/c2.stdout" 2> "$C/c2.stderr"; rc=$?
+  check "fake argv: rc 0" '[ $rc = 0 ]' ""
+  check "fake argv: stopReason length" 'grep -q "\"stopReason\":\"length\"" "$C/c2.stdout"' ""
+  check "fake argv: FAKELOG.stdin exists empty" '[ -f "$FAKELOG.stdin" ] && [ ! -s "$FAKELOG.stdin" ]' ""
+  check "fake argv: FAKELOG.args ends with length" '[ -f "$FAKELOG.args" ] && [ "$(tail -1 "$FAKELOG.args")" = length ]' ""
+}
+
+t_harness_fake_parse_at_dash() {
+  local rca rcb erra errb outa outb
+  "$C/fakepi.sh" -p --mode json @x < /dev/null > "$C/c3a.stdout" 2> "$C/c3a.stderr"; rca=$?
+  "$C/fakepi.sh" -p --mode json -x < /dev/null > "$C/c3b.stdout" 2> "$C/c3b.stderr"; rcb=$?
+  erra=$(cat "$C/c3a.stderr"); errb=$(cat "$C/c3b.stderr")
+  outa=$(cat "$C/c3a.stdout"); outb=$(cat "$C/c3b.stdout")
+  check "fake parse: @x rc 1" '[ $rca = 1 ]' ""
+  check "fake parse: @x stdout empty" '[ -z "$outa" ]' ""
+  check "fake parse: @x stderr file not found" '[ "$erra" = "file not found: @x" ]' ""
+  check "fake parse: -x rc 1" '[ $rcb = 1 ]' ""
+  check "fake parse: -x stdout empty" '[ -z "$outb" ]' ""
+  check "fake parse: -x stderr Unknown option" '[ "$errb" = "Unknown option: -x" ]' ""
+}
+
+t_harness_fake_resume_whole_prompt() {
+  local rc1 rc2
+  printf 'finish\n' > "$FAKECOUNT.mode"
+  printf 'You were interrupted. go on length\n' | "$C/fakepi.sh" --continue > "$C/c4a.stdout" 2> "$C/c4a.stderr"; rc1=$?
+  printf '* $(touch %s/PWNED) finish\n' "$C" | "$C/fakepi.sh" -p --mode json > "$C/c4b.stdout" 2> "$C/c4b.stderr"; rc2=$?
+  check "fake resume: rc 0" '[ $rc1 = 0 ] && [ $rc2 = 0 ]' ""
+  check "fake resume: stopReason stop from mode file" 'grep -q "\"stopReason\":\"stop\"" "$C/c4a.stdout"' ""
+  check "fake resume: stopReason stop for glob prompt" 'grep -q "\"stopReason\":\"stop\"" "$C/c4b.stdout"' ""
+  check "fake resume: glob prompt did not execute" '[ ! -e "$C/PWNED" ]' ""
+}
+
+
+t_harness_newcase_clears_ambient_settings() {
+  local callerroot stillfile innerfile innerdir runlog runrc rc rrc leftdirs d v val
+  callerroot=$C/callerroot
+  mkdir -p "$callerroot"
+  stillfile=$C/still-set.txt
+  innerfile=$C/inner-case.txt
+  runlog=$C/inner-run.log
+  runrc=$C/inner-run.rc
+  (
+    export PIRESUME=0 PISESSROOT="$callerroot" PI_FREEHAND=1 QUEUED=1 PIHARDCAP=1
+    export PICPUHI=99 PICPULO=1 PIHOLDDEFAULT=0 PILEAN=0 PIMAXRESUME=9
+    export PIHEAVY=9 PIHEAVYCMDS=zz-no-match PIHEAVYPATH=1 PIHEAVYREAL=/bin/true PIHEAVYWAIT=9 PIHEAVY_HELD=1
+    export PIREPORTTO=9 PISLOTGRACE=9 PIPOOLMAX=9 PIPOOLSTEP=9 PIPOOLIDLE=9 PIBIN=zz-no-pi PIRUN_REEXEC=0
+    . "$HERE/testlib.sh"
+    newcase
+    trap - EXIT
+    printf '%s\n' "$C" > "$innerfile"
+    : > "$stillfile"
+    for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PIHARDCAP PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
+      val=
+      eval "val=\${$v+set}"
+      [ -n "$val" ] && printf '%s\n' "$v" >> "$stillfile"
+    done
+    runp --prompt finish > "$runlog" 2>&1
+    printf '%s\n' "$?" > "$runrc"
+  )
+  rc=$?
+  rrc=$(cat "$runrc" 2>/dev/null)
+  innerdir=$(cat "$innerfile" 2>/dev/null)
+  leftdirs=
+  for d in "$callerroot"/*; do [ -d "$d" ] && leftdirs="$leftdirs ${d##*/}"; done
+  if [ -s "$stillfile" ]; then echo "newcase clears: still set: $(tr '\n' ' ' < "$stillfile")"; fi
+  if [ -n "$leftdirs" ]; then echo "newcase clears: callerroot gained:$leftdirs"; fi
+  check "newcase clears: inner subshell and runp finish ok" '[ $rc = 0 ] && [ "$rrc" = 0 ]' ""
+  check "newcase clears: no name in THE LIST still set" '[ ! -s "$stillfile" ]' ""
+  check "newcase clears: no dir under caller PISESSROOT" '[ -z "$leftdirs" ]' ""
+  if [ -n "$innerdir" ]; then case $innerdir/ in "$C"/*) rm -rf "${innerdir:?}";; esac; fi
+}
+t_harness_pirun_top_clears_ambient_settings() {
+  local top before missing=""
+  top=$(awk '/^[[:space:]]*cat > \$T\/fakepi\.sh/{exit} {print}' "$HERE/test-pirun.sh")
+  before=$(printf '%s\n' "$top" | awk '/^export PISLOTS=/{exit} {print}')
+  for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
+    case " $before " in *" $v "*) :;; *) missing="$missing $v";; esac
+  done
+  if [ -n "$missing" ]; then echo "pirun top: unset before export PISLOTS names missing:$missing"; fi
+  check "pirun top: unset names every LIST name except PIHARDCAP" '[ -z "$missing" ]' ""
+  check "pirun top: export PISLOTS line present" 'printf "%s\n" "$top" | grep -q "^export PISLOTS="' ""
+  check "pirun top: PIHARDCAP=2 still set on export line" 'grep -q "PIHARDCAP=2" "$HERE/test-pirun.sh"' ""
+  check "pirun top: unset does not name PIHEAVYDIR PISTATE PISLOTS PIHOLDS" '! printf "%s\n" "$before" | grep "^[[:space:]]*unset" | grep -Eq "(PIHEAVYDIR|PISTATE|PISLOTS|PIHOLDS)"' ""
+}
+
+t_harness_slowpid_trap_before_pid() {
+  local line before after
+  line=$(grep 'slowpid)' "$HERE/testlib.sh" | head -1)
+  before=$(printf '%s' "$line" | awk '{ i=index($0,"trap"); print substr($0,1,i-1) }')
+  after=$(printf '%s' "$line" | awk '{ i=index($0,"trap"); print substr($0,i) }')
+  check "slowpid: trap appears before pid write" '! printf "%s" "$before" | grep -q "FAKECOUNT.pid" && printf "%s" "$after" | grep -q "trap"' ""
+  check "slowpid: pid write appears after trap" 'printf "%s" "$after" | grep -q "FAKECOUNT.pid"' ""
+}
+
+# rec FILE N: print record N (1-based) of a --end---separated log ($FAKELOG.stdin.all / .args.all)
+rec() { awk -v n="$2" 'BEGIN { r=1 } /^--end--$/ { r++; next } r==n' "$1"; }
+
+t_prompt_at_leading_finishes() {
+  local rc
+  printf '@x finish\n' > "$C/expected-stdin"
+  runp --prompt '@x finish'; rc=$?
+  check "prompt @: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "prompt @: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "prompt @: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "prompt @: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "prompt @: FAKELOG.stdin exact" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+}
+
+t_prompt_dash_leading_finishes() {
+  local rc
+  printf '%s\n' '- [ ] finish' > "$C/expected-stdin"
+  runp --prompt '- [ ] finish'; rc=$?
+  check "prompt dash: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "prompt dash: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "prompt dash: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "prompt dash: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "prompt dash: FAKELOG.stdin exact" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+  check "prompt dash: no args line is the prompt or starts with dash-space" '[ -f "$FAKELOG.args" ] && ! grep -qxF -- "- [ ] finish" "$FAKELOG.args" && ! grep -qE "^- " "$FAKELOG.args"' "$C/out"
+}
+
+t_prompt_empty_no_positional() {
+  # retrospective guard (after cycle 1 green): empty prompt -> one newline on stdin, argv ends at --thinking high
+  local rc
+  printf '\n' > "$C/expected-stdin"
+  runp --prompt ''; rc=$?
+  check "prompt empty: FAKELOG.stdin exactly one newline" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+  check "prompt empty: FAKELOG.args last line high" '[ -f "$FAKELOG.args" ] && [ "$(tail -1 "$FAKELOG.args")" = high ]' "$C/out"
+  check "prompt empty: exit matches pre-green empty-prompt run (0/finished on RED-1 scratch)" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+}
+
+t_doc_prompt_on_stdin() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh prow
+  prow=$(grep -F -- '--prompt TEXT' "$readme" 2>/dev/null | sed -n '/^|/p' | head -1)
+  check "doc stdin: README prompt row says sent on pi stdin" 'printf "%s" "$prow" | grep -qF "sent on pi'\''s stdin"' ""
+  check "doc stdin: README prompt row says pi trims it" 'printf "%s" "$prow" | grep -q "trims"' ""
+  check "doc stdin: README no last argument to pi" '! grep -q "last argument to pi" "$readme"' ""
+  check "doc stdin: README no --thinking LEVEL TEXT" '! grep -qE -- "--thinking LEVEL TEXT" "$readme"' ""
+  check "doc stdin: pirun.sh no --thinking LEVEL TEXT" '! grep -qE -- "--thinking LEVEL TEXT" "$pirun"' ""
+  check "doc stdin: README no stdin from /dev/null" '! grep -qF "stdin from \`/dev/null\`" "$readme"' ""
+  check "doc stdin: pirun.sh no with stdin /dev/null" '! grep -qF "with stdin /dev/null" "$pirun"' ""
+  check "doc stdin: pirun.sh header says sent on pi stdin" 'grep -qF "sent on pi'\''s stdin" "$pirun"' ""
+}
+
+t_doc_lock_unmakeable() {
+  local readme=$HERE/README.md erow apara
+  erow=$(grep -F -- '| 125 |' "$readme" 2>/dev/null | head -1)
+  apara=$(grep -F -- 'Each pool has an AIMD-t limit' "$readme" 2>/dev/null | head -1)
+  check "doc lock: README 125 row mentions lock" 'printf "%s" "$erow" | grep -qF "lock"' ""
+  check "doc lock: README AIMD-t paragraph logs pool state not updated" 'printf "%s" "$apara" | grep -qF "pool state not updated: cannot take lock"' ""
+  check "doc lock: README 125 row keeps another pirun uses this --out" 'printf "%s" "$erow" | grep -qF "another \`pirun\` already uses this \`--out\`"' ""
+}
+
+t_stdin_timing_prompt_then_eof() {
+  local sp bg rc i seen ppid
+  printf 'finish\n' > "$C/expected-stdin"
+  mkfifo "$C/in"
+  sleep 60 > "$C/in" 2>/dev/null & sp=$!; echo "$sp" >> "$C/pids"
+  if _sandbox_ok; then
+    "$PIRUN" --out "$C/out" --timeout 20 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish < "$C/in" > "$C/run.log" 2>&1 & bg=$!
+  else
+    PATH="$_libdir/testbin:$PATH" "$PIRUN" --out "$C/out" --timeout 20 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish < "$C/in" > "$C/run.log" 2>&1 & bg=$!
+  fi
+  echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 75 ]; do if [ -e "$C/out.exit" ]; then seen=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ $seen = 0 ]; then
+    ppid=$(field $C/out pid); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+    kill -TERM "$bg" 2>/dev/null
+    i=0; while [ $i -lt 50 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  check "stdin timing: .exit seen within 15s bound" '[ "$seen" = 1 ]' "$C/out"
+  check "stdin timing: exit 0" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "stdin timing: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "stdin timing: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "stdin timing: FAKELOG.stdin exact finish" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+}
+
+t_prompt_metachars_intact() {
+  local rc prompt
+  prompt=$(printf 'a  b\nc\td $(touch %s/PWNED) `touch %s/PWNED2` * "q" %s back\\slash finish' "$C" "$C" "'s'")
+  printf '%s\n' "$prompt" > "$C/expected-stdin"
+  runp --prompt "$prompt"; rc=$?
+  check "metachars: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "metachars: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "metachars: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  check "metachars: FAKELOG.stdin byte-exact" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/out"
+  check "metachars: PWNED not created" '[ ! -e "$C/PWNED" ]' "$C/out"
+  check "metachars: PWNED2 not created" '[ ! -e "$C/PWNED2" ]' "$C/out"
+  check "metachars: no FAKELOG.args line from prompt" '[ -f "$FAKELOG.args" ] && ! grep -qF "PWNED" "$FAKELOG.args" && ! grep -qxF "finish" "$FAKELOG.args"' "$C/out"
+}
+
+t_resume_prompt_on_stdin() {
+  local rc rec2stdin rec2args rec2args2 l2
+  rm -f "$FAKELOG.stdin.all" "$FAKELOG.args.all" "$FAKELOG.all" "$FAKECOUNT" "$FAKECOUNT.mode"
+  runp --prompt resumeflaky --retry-on '503' --tries 3 --backoff 1; rc=$?
+  check "resume stdin: exit 0" '[ $rc = 0 ]' "$C/out"
+  check "resume stdin: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "resume stdin: last_stop_reason stop" '[ "$(field $C/out last_stop_reason)" = stop ]' "$C/out"
+  rec2stdin=$(rec "$FAKELOG.stdin.all" 2)
+  rec2args=$(rec "$FAKELOG.args.all" 2)
+  check "resume stdin: record2 stdin starts You were interrupted" 'printf "%s" "$rec2stdin" | grep -q "^You were interrupted"' "$C/out"
+  check "resume stdin: record2 args has --continue" 'printf "%s\n" "$rec2args" | grep -qx -- "--continue"' "$C/out"
+  check "resume stdin: record2 args last line high" '[ "$(printf "%s\n" "$rec2args" | tail -1)" = high ]' "$C/out"
+  rm -f "$FAKELOG.stdin.all" "$FAKELOG.args.all" "$FAKELOG.all" "$FAKECOUNT" "$FAKECOUNT.mode"
+  runp --out "$C/out2" --prompt flaky --retry-on '503' --tries 3 --backoff 1; rc=$?
+  check "resume stdin fresh: exit 0" '[ $rc = 0 ]' "$C/out2"
+  check "resume stdin fresh: reason finished" '[ "$(field $C/out2 reason)" = finished ]' "$C/out2"
+  check "resume stdin fresh: last_stop_reason stop" '[ "$(field $C/out2 last_stop_reason)" = stop ]' "$C/out2"
+  l2=$(rec "$FAKELOG.stdin.all" 2)
+  rec2args2=$(rec "$FAKELOG.args.all" 2)
+  check "resume stdin fresh: record2 stdin exactly flaky" '[ "$l2" = flaky ]' "$C/out2"
+  check "resume stdin fresh: record2 args no --continue" '! printf "%s\n" "$rec2args2" | grep -qx -- "--continue"' "$C/out2"
+}
+
+t_harness_timing_slow_timeout() {
+  local rc s e took pid alive last
+  s=$(date +%s)
+  runp --timeout 2 --prompt slow; rc=$?
+  e=$(date +%s); took=$((e-s))
+  check "timing slow: exit 124" '[ $rc = 124 ]' "$C/out"
+  check "timing slow: reason timeout" '[ "$(field $C/out reason)" = timeout ]' "$C/out"
+  check "timing slow: within 6s" '[ $took -lt 6 ]' "$C/out"
+  check "timing slow: fake pi pid recorded" '[ -s "$C/pids" ]' "$C/out"
+  last=$(tail -1 "$C/pids" 2>/dev/null); pid=$last; alive=0
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && alive=1
+  check "timing slow: fake pi gone" '[ $alive = 0 ]' "$C/out"
+}
+
+t_harness_stubborn_pids_child_late() {
+  local bgpid fakepid_expected childpid ppid
+  bgpid=999990; fakepid_expected=999991
+  printf '%s\n%s\n' "$bgpid" "$fakepid_expected" > "$C/pids.stubborn"
+  childpid=; ppid=; fakepid=
+  _stubborn_child_pids "$C/out" "$bgpid" "$C/pids.stubborn" 2
+  check "stubborn pids: fakepid is fake pid line" '[ "$fakepid" = "$fakepid_expected" ]' ""
+  check "stubborn pids: childpid is not fake pid" '[ "$childpid" != "$fakepid_expected" ]' ""
+}
+
+# --- doc cases: README must match live pirun.sh (lists derived from pirun.sh by grep) ---
+
+_docdir() { printf '%s' "$HERE"; }
+
+t_doc_readme_usage() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" opt
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  for opt in $(sed -n '4,6p' "$pirun" | grep -oE '\--[a-z][a-z-]*' | sort -u); do
+    grep -q -- "$opt" "$readme" || missing="$missing $opt"
+  done
+  # every --option the argument parser accepts (case arms in the while loop)
+  for opt in $(sed -n '/while \[ $# -gt 0 \]; do/,/^done/p' "$pirun" | grep -oE '\--[a-z][a-z-]*' | sort -u); do
+    grep -q -- "$opt" "$readme" || missing="$missing $opt"
+  done
+  check "readme names every usage and parser option" '[ -z "$missing" ]' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  return 0
+}
+
+t_doc_readme_exit_codes() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" code
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  for code in 0 2 75 124 125 137; do
+    grep -qw -- "$code" "$readme" || missing="$missing $code"
+  done
+  for code in $(grep -oE '(finish|exit|launch_failed) [0-9]+' "$pirun" | awk '{print $2}' | sort -u); do
+    grep -qw -- "$code" "$readme" || missing="$missing $code"
+  done
+  for code in 126 127; do grep -qw -- "$code" "$readme" || missing="$missing $code"; done
+  check "readme names every exit code" '[ -z "$missing" ]' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  return 0
+}
+
+t_doc_readme_stop_reasons() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" extra="" r known
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  known=$( { sed -n '18,19p' "$pirun" | tr ',' ' ' | grep -oE '[a-z]+(-[a-z]+)+' | sort -u; grep -oE '"(length|aborted|error)": "[a-z-]+"' "$pirun" | sed 's/.*: "//;s/"//' | sort -u; grep -oE 'finish [^ ]+ [a-z][a-z-]*' "$pirun" | awk '{print $3}' | grep -v '^auto$' | grep -v '^records$' | sort -u; printf 'finished\nerror\ntimeout\nlaunch-failed\nkilled\n'; } | sort -u | tr '\n' ' ' )
+  for r in $known; do grep -q -- "$r" "$readme" || missing="$missing $r"; done
+  # no invented reason: hyphenated backticked words in the Stop reasons section must be known
+  sec=$(awk '/^## Stop reasons/{f=1;next} /^## /{f=0} f' "$readme")
+  for r in $(printf '%s' "$sec" | grep -oE '`[a-z][a-z-]*`' | tr -d '`' | grep -E '^[a-z]+(-[a-z]+)+$' | sort -u); do
+    case " $known " in *" $r "*) :;; *) extra="$extra $r";; esac
+  done
+  check "readme names every stop reason" '[ -z "$missing" ]' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  check "readme invents no stop reason" '[ -z "$extra" ]' ""
+  [ -n "$extra" ] && echo "     extra:$extra"
+  return 0
+}
+
+t_doc_readme_slots() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  check "readme: PICAP is ignored" 'grep -q "\`PICAP\` is ignored" "$readme"' ""
+  check "readme: admission per model pool" 'grep -qi "per model pool" "$readme"' ""
+  check "readme: CPU gate decides admission" 'grep -q "CPU gate" "$readme"' ""
+  check "readme: optional PIHARDCAP" 'grep -q "PIHARDCAP" "$readme"' ""
+  check "readme: pislot.sh shares PISLOTS names s1..sN own rule" 'grep -q "pislot.sh" "$readme" && grep -q "s1" "$readme" && grep -qi "own admission" "$readme"' ""
+  check "readme: pirun counts pislot-held slot as live" 'grep -qi "counts a pislot-held slot as a live slot" "$readme"' ""
+}
+
+t_doc_readme_no_stale() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
+  check "readme: no stale default 4" '! grep -q "default 4" "$readme"' ""
+  check "readme: no stale At most PICAP" '! grep -q "At most .PICAP." "$readme"' ""
+  return 0
+}
+
+t_hold_timing_held_secs_counts_scheduled_hold() {
+  # a 1 s capped hold whose sleep overshoots (as on a loaded CI runner) still counts 1 s:
+  # held_secs is the hold pirun scheduled, so it never exceeds --max-hold
+  local rc
+  mkdir -p "$C/slow"
+  printf '#!/bin/bash\n/bin/sleep "$@"; /bin/sleep 1.1\n' > "$C/slow/sleep"; chmod +x "$C/slow/sleep"
+  PATH="$C/slow:$PATH" runp --model omniroute/capbudget/m1 --hold-on 503 --hold 2 --max-hold 1 --tries 3 --prompt down; rc=$?
+  check "held: exit 75 capacity-exhausted" '[ $rc = 75 ] && [ "$(field $C/out reason)" = capacity-exhausted ]' "$C/out"
+  check "held: tries 2, holds 1" '[ "$(field $C/out tries)" = 2 ] && [ "$(field $C/out holds)" = 1 ]' "$C/out"
+  check "held: held_secs is the scheduled 1 s" '[ "$(field $C/out held_secs)" = 1 ]' "$C/out"
+}
+
+t_validate_timeout_zero_is_usage_error() {
+  local rc err
+  err=$(runp --timeout 0 --prompt finish 2>&1 >/dev/null); rc=$?
+  check "timeout0: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "timeout0: stderr names minimum" 'printf "%s" "$err" | grep -q -- "--timeout must be at least 1"' ""
+  check "timeout0: no slot dir under PISLOTS" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
+  check "timeout0: nothing ran" '[ ! -s "$C/pids" ]' ""
+}
+
+t_doc_usage_timeout_min() {
+  local help readme=$HERE/README.md
+  help=$( "$PIRUN" --help 2>&1 >/dev/null; true )
+  check "doc timeout: help shows timeout >= 1" 'printf "%s" "$help" | grep -qE -- "--timeout SECS \\(>= 1\\)"' ""
+  check "doc timeout: README states minimum" 'grep -- "--timeout" "$readme" | grep -qE -- ">= 1|at least 1"' ""
+}
+
+t_validate_leading_zero_is_base10() {
+  local rc err1 err2
+  err1=$(runp --out "$C/out1" --model omniroute/lz/m1 --prompt down --retry-on '"finalError":"503' --tries 2 --backoff 01 --hold-on 'never-matches-xyz' 2>&1 >/dev/null); rc=$?
+  check "lz01: rc is down final code (1)" '[ $rc = 1 ]' "$C/out1"
+  check "lz01: tries 2" '[ "$(field $C/out1 tries)" = 2 ]' "$C/out1"
+  check "lz01: no base error" '! printf "%s" "$err1" | grep -q "value too great for base"' ""
+  err2=$(runp --out "$C/out2" --model omniroute/lz/m1 --prompt down --retry-on '"finalError":"503' --tries 02 --backoff 08 --hold-on 'never-matches-xyz' 2>&1 >/dev/null); rc=$?
+  check "lz08: rc is down final code (1)" '[ $rc = 1 ]' "$C/out2"
+  check "lz08: tries 2" '[ "$(field $C/out2 tries)" = 2 ]' "$C/out2"
+  check "lz08: no base error" '! printf "%s" "$err2" | grep -q "value too great for base"' ""
+}
+
+t_validate_env_leading_zero_is_base10() {
+  local rc err
+  err=$(PIPOOLSTART=03 PICPUHI=080 runp --prompt finish 2>&1 >/dev/null); rc=$?
+  check "envlz: finish rc 0" '[ $rc = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "envlz: no base error" '! printf "%s" "$err" | grep -q "value too great for base"' ""
+  # arithmetic paths that use these values: retry halves PCAP (initialised from PIPOOLSTART)
+  err=$(PIPOOLSTART=08 PICPUHI=080 runp --out "$C/out2" --model omniroute/lz/m2 --prompt down --retry-on '"finalError":"503' --tries 2 --backoff 0 --hold-on 'never-matches-xyz' 2>&1 >/dev/null); rc=$?
+  check "envlz retry: rc 1 tries 2" '[ $rc = 1 ] && [ "$(field $C/out2 tries)" = 2 ]' "$C/out2"
+  check "envlz retry: no base error" '! printf "%s" "$err" | grep -q "value too great for base"' ""
+}
+
+t_paths_cwd_ignores_cdpath() {
+  local rc out want
+  mkdir -p "$C/wd2" "$C/else/wd2"
+  cat > "$C/cwdpi.sh" <<'EOF2'
+#!/bin/bash
+for m; do :; done
+pwd -P > "$CWDLOG"
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+EOF2
+  chmod +x "$C/cwdpi.sh"
+  want=$(cd "$C/wd2" && pwd -P)
+  out=$({ cd "$C" && CWDLOG="$C/pi.cwd" CDPATH="$C/else" runp --cwd wd2 --pi "$C/cwdpi.sh" --prompt finish; } 2>&1); rc=$?
+  check "cdpath: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "cdpath: pi pwd is C/wd2" '[ "$(cat "$C/pi.cwd" 2>/dev/null)" = "$want" ]' "$C/out"
+  check "cdpath: pirun stdout empty" '[ -z "$out" ]' ""
+}
+
+t_paths_relative_env_dirs_use_caller_dir() {
+  local rc slotline
+  { cd "$C" && PISLOTS=relslots PISTATE=relstate PIHOLDS=relholds PIHEAVYDIR=relheavy runp --prompt finish >/dev/null 2>&1; }; rc=$?
+  check "reldirs: rc 0" '[ $rc = 0 ]' "$C/out"
+  slotline=$(grep '^slot ' "$C/out.model" 2>/dev/null | head -1)
+  check "reldirs: slot under C/relslots" 'printf "%s" "$slotline" | grep -q "slot $C/relslots/"' "$C/out"
+  check "reldirs: nothing under wd" '[ ! -e "$C/wd/relslots" ] && [ ! -e "$C/wd/relstate" ] && [ ! -e "$C/wd/relholds" ]' "$C/out"
+}
+
+t_paths_heavydir_exported_absolute() {
+  local rc want
+  cat > "$C/heavypi.sh" <<'EOF2'
+#!/bin/bash
+printf '%s' "$PIHEAVYDIR" > "$HEAVYLOG"
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+EOF2
+  chmod +x "$C/heavypi.sh"
+  want=$(cd "$C" && pwd -P)/relheavy
+  { cd "$C" && HEAVYLOG="$C/pi.heavy" PIHEAVYDIR=relheavy runp --pi "$C/heavypi.sh" --prompt finish >/dev/null 2>&1; }; rc=$?
+  check "heavyabs: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "heavyabs: PIHEAVYDIR is caller relheavy" '[ "$(cat "$C/pi.heavy" 2>/dev/null)" = "$want" ] || [ "$(cat "$C/pi.heavy" 2>/dev/null)" = "$C/relheavy" ]' "$C/out"
+}
+
+t_doc_relative_env_dirs() {
+  local readme=$HERE/README.md
+  check "doc reldirs: README caller-dir rule" 'grep -qiE "relative.*(PISLOTS|PISTATE)" "$readme" && grep -qi "caller" "$readme"' ""
+  check "doc reldirs: names all five vars" 'for v in PISLOTS PISTATE PIHOLDS PISESSROOT PIHEAVYDIR; do grep -q "$v" "$readme" || exit 1; done' ""
+  check "doc reldirs: PICPUCMD runs in --cwd" 'grep -q "PICPUCMD" "$readme" && grep -qiE "PICPUCMD.*--cwd|--cwd.*PICPUCMD" "$readme"' ""
+}
+
+t_validate_out_dir_missing() {
+  local rc err n
+  err=$(runp --out "$C/nodir/x" --prompt finish 2>&1 >/dev/null); rc=$?
+  n=$(printf '%s\n' "$err" | wc -l | tr -d ' ')
+  check "outdir missing: rc 125" '[ $rc = 125 ]' ""
+  check "outdir missing: one line" '[ "$n" = 1 ]' ""
+  check "outdir missing: message" 'printf "%s" "$err" | grep -qx "pirun: --out directory does not exist: $C/nodir"' ""
+  check "outdir missing: no traceback" '! printf "%s" "$err" | grep -q Traceback' ""
+  check "outdir missing: no slot" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
+  : > "$C/afile"
+  err=$(runp --out "$C/afile/x" --prompt finish 2>&1 >/dev/null); rc=$?
+  n=$(printf '%s\n' "$err" | wc -l | tr -d ' ')
+  check "outdir file: rc 125" '[ $rc = 125 ]' ""
+  check "outdir file: one line" '[ "$n" = 1 ]' ""
+  check "outdir file: message" 'printf "%s" "$err" | grep -qx "pirun: --out directory does not exist: $C/afile"' ""
+  check "outdir file: no traceback" '! printf "%s" "$err" | grep -q Traceback' ""
+  check "outdir file: no slot" '[ -z "$(ls -A "$PISLOTS" 2>/dev/null)" ]' ""
+}
+
+t_reuse_usage_failure_writes_exit_2() {
+  local rc
+  runp --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse usage: run1 rc 0" '[ $rc = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  runp --tries 0 --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse usage: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "reuse usage: exit file 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "reuse usage: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reuse usage: final_error names tries" 'field $C/out final_error | grep -q -- "--tries"' "$C/out"
+  check "reuse usage: no lock left" '[ ! -e "$C/out.lock" ]' "$C/out"
+}
+
+t_reuse_launch_failure_clears_old_outputs() {
+  local rc le1 ls1 fe1
+  printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py"
+  runp --report "$C/extract.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse launch: run1 rc 0" '[ $rc = 0 ] && [ -f "$C/out.report.md" ] && [ -f "$C/out.events.jsonl" ]' "$C/out"
+  le1=$(field $C/out last_event); ls1=$(field $C/out last_stop_reason)
+  runp --report "$C/extract.py" --pi "$C/nope-pi" --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse launch: rc 127" '[ $rc = 127 ]' "$C/out"
+  check "reuse launch: last_event not run1" '[ "$(field $C/out last_event)" != "$le1" ]' "$C/out"
+  check "reuse launch: last_stop_reason not run1" '[ "$(field $C/out last_stop_reason)" != "$ls1" ]' "$C/out"
+  check "reuse launch: final_error not run1 finished" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reuse launch: report not run1" '[ ! -f "$C/out.report.md" ] || ! grep -q "report of" "$C/out.report.md"' "$C/out"
+  check "reuse launch: events not run1" '[ ! -f "$C/out.events.jsonl" ] || ! grep -q message_end "$C/out.events.jsonl"' "$C/out"
+}
+
+t_reuse_timing_locked_usage_touches_nothing() {
+  local rc pid1 pidstop reason1 i
+  runp --prompt slow --timeout 20 >/dev/null 2>&1 &
+  pid1=$!
+  echo "$pid1" > "$C/bg.pid"
+  i=0
+  while [ $i -lt 50 ]; do
+    [ "$(field $C/out state)" = running ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  check "locked usage: first pirun running" '[ "$(field $C/out state)" = running ]' "$C/out"
+  pidstop=$(field $C/out pid); reason1=$(field $C/out state)
+  [ -n "$pidstop" ] && echo "$pidstop" >> "$C/bg.pid"
+  runp --tries 0 --prompt finish >/dev/null 2>&1; rc=$?
+  check "locked usage: second rc 125" '[ $rc = 125 ]' "$C/out"
+  check "locked usage: stop pid unchanged" '[ "$(field $C/out pid)" = "$pidstop" ]' "$C/out"
+  check "locked usage: stop state unchanged" '[ "$(field $C/out state)" = "$reason1" ]' "$C/out"
+  check "locked usage: no exit file" '[ ! -f "$C/out.exit" ]' "$C/out"
+  kill -TERM "$pid1" 2>/dev/null; wait "$pid1" 2>/dev/null; rc=$?
+  check "locked usage: first pirun terminated" '[ $rc = 143 ]' "$C/out"
+}
+
+t_doc_usage_failure_records() {
+  local readme=$HERE/README.md
+  check "doc reuse: usage failure writes stop launch-failed" 'grep -qiE "usage failure.*launch-failed|launch-failed.*usage" "$readme"' ""
+  check "doc reuse: usage failure writes exit 2" 'grep -qiE "usage failure.*exit 2|exit 2.*usage" "$readme"' ""
+  check "doc reuse: reused out starts clean" 'grep -qiE "reused --out|reuse.*--out" "$readme" && grep -qiE "no earlier|starts with no|earlier.*\\.exit" "$readme"' ""
+}
+
+t_paths_pibin_env_default() {
+  local rc
+  if _sandbox_ok; then
+    PIBIN="$C/fakepi.sh" "$PIRUN" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >/dev/null 2>&1; rc=$?
+  else
+    PIBIN="$C/fakepi.sh" PATH="$_libdir/testbin:$PATH" "$PIRUN" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >/dev/null 2>&1; rc=$?
+  fi
+  check "pibin: rc 0 with PIBIN env and no --pi" '[ $rc = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+}
+
+t_paths_relative_out_sandbox_agent_report_pi() {
+  local rc
+  { cd "$C" && mkdir -p agent && printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py" && runp --out rel --sandbox all.sb --agent-dir agent --report extract.py --pi ./fakepi.sh --cwd wd --prompt finish >/dev/null 2>&1; }; rc=$?
+  check "relpaths: rc 0" '[ $rc = 0 ]' "$C/rel"
+  check "relpaths: rel.exit 0" '[ "$(cat $C/rel.exit 2>/dev/null)" = 0 ]' "$C/rel"
+  check "relpaths: rel.report.md exists" '[ -f "$C/rel.report.md" ]' "$C/rel"
+}
+
+t_report_timing_extract_timeout_kills_group() {
+  local bg ppid rc i childpid selfpid alive within
+  cat > "$C/hang.py" <<PYEOF
+import os, subprocess, sys, time
+open("$C/rep.started", "w").write("started\n")
+open("$C/rep.self", "w").write(str(os.getpid()) + "\n")
+child = subprocess.Popen(["sleep", "120"])
+open("$C/rep.child", "w").write(str(child.pid) + "\n")
+time.sleep(120)
+PYEOF
+  PIREPORTTO=2 runp --report "$C/hang.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  within=0
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  kill -0 "$bg" 2>/dev/null || within=1
+  if [ $within = 0 ]; then
+    selfpid=$(cat "$C/rep.self" 2>/dev/null)
+    [ -n "$selfpid" ] && kill -TERM "$selfpid" 2>/dev/null
+    childpid=$(cat "$C/rep.child" 2>/dev/null)
+    [ -n "$childpid" ] && kill -TERM "$childpid" 2>/dev/null
+    [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+    i=0
+    while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    kill -KILL "$bg" 2>/dev/null
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  childpid=$(cat "$C/rep.child" 2>/dev/null)
+  alive=0
+  i=0
+  while [ $i -lt 25 ]; do
+    if [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null; then alive=1; sleep 0.2; i=$((i+1)); else alive=0; break; fi
+  done
+  selfpid=$(cat "$C/rep.self" 2>/dev/null)
+  [ -n "$selfpid" ] && kill -KILL "$selfpid" 2>/dev/null
+  [ -n "$childpid" ] && kill -KILL "$childpid" 2>/dev/null
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "report timeout: pirun exited within 20s" '[ $within = 1 ]' "$C/out"
+  check "report timeout: pirun exited 0" '[ $rc = 0 ]' "$C/out"
+  check "report timeout: reason finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "report timeout: .exit holds 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "report timeout: report_error starts with extract timed out" 'field $C/out report_error | grep -q "^extract timed out"' "$C/out"
+  check "report timeout: extract child sleep killed" '[ $alive = 0 ] && [ -n "$childpid" ]' "$C/out"
+}
+
+
+t_report_default_limit_300() {
+  local rc
+  cat > "$C/env.py" <<PYEOF
+import os
+print(os.environ.get("PIREPORTTO", ""))
+PYEOF
+  ( unset PIREPORTTO; runp --out "$C/out1" --report "$C/env.py" --prompt finish >/dev/null 2>&1 ); rc=$?
+  check "report default unset: rc 0" '[ $rc = 0 ]' "$C/out1"
+  check "report default unset: 300" '[ "$(cat $C/out1.report.md 2>/dev/null)" = 300 ]' "$C/out1"
+  PIREPORTTO=abc runp --out "$C/out2" --report "$C/env.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "report default abc: rc 0" '[ $rc = 0 ]' "$C/out2"
+  check "report default abc: 300" '[ "$(cat $C/out2.report.md 2>/dev/null)" = 300 ]' "$C/out2"
+  PIREPORTTO=0 runp --out "$C/out3" --report "$C/env.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "report default 0: rc 0" '[ $rc = 0 ]' "$C/out3"
+  check "report default 0: 300" '[ "$(cat $C/out3.report.md 2>/dev/null)" = 300 ]' "$C/out3"
+  PIREPORTTO=08 runp --out "$C/out4" --report "$C/env.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "report limit 08: rc 0" '[ $rc = 0 ]' "$C/out4"
+  check "report limit 08: 8" '[ "$(cat $C/out4.report.md 2>/dev/null)" = 8 ]' "$C/out4"
+}
+
+t_doc_report_timeout() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc report timeout: readme exists" 'false' ""; return; }
+  check "doc report timeout: readme names PIREPORTTO" 'grep -q "PIREPORTTO" "$readme"' ""
+  check "doc report timeout: PIREPORTTO default 300" 'grep "PIREPORTTO" "$readme" | grep -q "300"' ""
+  check "doc report timeout: extract killed with its process group" 'grep -qiE "extract.*killed.*process group|killed with its process group" "$readme"' ""
+}
+
+t_report_unwritable_still_records() {
+  local rc
+  cat > "$C/ok.py" <<PYEOF
+print("ok")
+PYEOF
+  mkdir "$C/out.report.md"
+  runp --report "$C/ok.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "unwritable: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "unwritable: state ended" '[ "$(field $C/out state)" = ended ]' "$C/out"
+  check "unwritable: reason finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "unwritable: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "unwritable: report_error not empty" '[ -n "$(field $C/out report_error)" ]' "$C/out"
+}
+
+t_report_extract_failure_sets_report_error() {
+  local rc
+  cat > "$C/bad.py" <<PYEOF
+print("half")
+import sys; sys.exit(3)
+PYEOF
+  runp --report "$C/bad.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "extract fail: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "extract fail: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "extract fail: report_error is extract exit 3" '[ "$(field $C/out report_error)" = "extract exit 3" ]' "$C/out"
+  check "extract fail: report holds half" 'grep -q "^half$" "$C/out.report.md" 2>/dev/null' "$C/out"
+  cat > "$C/good.py" <<PYEOF
+print("good")
+PYEOF
+  runp --out "$C/out2" --report "$C/good.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "extract good: rc 0" '[ $rc = 0 ]' "$C/out2"
+  check "extract good: report_error empty" '[ -z "$(field $C/out2 report_error)" ]' "$C/out2"
+  check "extract good: report holds good" 'grep -q "^good$" "$C/out2.report.md" 2>/dev/null' "$C/out2"
+}
+
+t_doc_report_error() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc report_error: readme exists" 'false' ""; return; }
+  check "doc report_error: .stop fields list report_error" 'grep -q "report_error" "$readme"' ""
+  check "doc report_error: set only on timeout/fail/non-zero" 'grep -qiE "report_error.*(only|when).*timed out|only when the report timed out" "$readme"' ""
+  check "doc report_error: stop and exit written either way" 'grep -qiE "report_error.*either way|\\.stop.*and.*\\.exit.*either way|written either way" "$readme"' ""
+}
+
+t_signal_timing_term_during_report_matches_exit() {
+  local bg ppid rc i
+  cat > "$C/slow.py" <<PYEOF
+import time
+open("$C/rep.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  ppid=
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term during report: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term during report: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term during report: reason killed signal TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
+}
+
+t_signal_timing_group_int_during_report() {
+  local bg ppid rc i ex1
+  cat > "$C/slow.py" <<PYEOF
+import time
+open("$C/rep.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF
+  set -m
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  # The harness wraps pirun in a subshell, so pirun is in the subshell's group,
+  # not its own: signal that group (pgid recorded by waiting for the .stop pid).
+  # (kill -INT -- -$bg would also hit this test shell if it shared our group.)
+  [ -n "$ppid" ] && kill -INT -- -"$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  ex1=$(cat "$C/out.exit" 2>/dev/null)
+  i=0
+  while [ $i -lt 50 ] && { [ "$(field $C/out state)" != ended ] || [ ! -s "$C/out.report.md" ]; }; do sleep 0.2; i=$((i+1)); done
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "group int during report: pirun rc 130" '[ $rc = 130 ]' "$C/out"
+  check "group int during report: .exit 130" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ]' "$C/out"
+  check "group int during report: state ended reason killed signal INT exit 130" '[ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = INT ] && [ "$(field $C/out exit)" = 130 ]' "$C/out"
+  check "group int during report: report written" 'grep -q "^done$" "$C/out.report.md" 2>/dev/null' "$C/out"
+  sleep 3
+  check "group int during report: .exit still 130 after 3s (watcher did not rewrite)" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ] && [ "$ex1" = 130 ]' "$C/out"
+}
+
+t_doc_exit_matches_records() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc exit matches: readme exists" 'false' ""; return; }
+  check "doc exit matches: .exit, stop exit and pirun exit always agree" 'grep -qiE "\\.exit.*always agree|always agree" "$readme"' ""
+  check "doc exit matches: also when a signal arrives while the report is written" 'grep -qiE "signal arrives while the report|while the report is being written" "$readme"' ""
+}
+
+t_report_runs_before_exit_written() {
+  local rc
+  cat > "$C/seen.py" <<PYEOF
+import os, sys
+prefix = sys.argv[1][:-len(".events.jsonl")]
+open("$C/exit.seen", "w").write("yes\n" if os.path.exists(prefix + ".exit") else "no\n")
+print("r")
+PYEOF
+  runp --report "$C/seen.py" --prompt finish >/dev/null 2>&1; rc=$?
+  check "exit order: rc 0" '[ $rc = 0 ]' "$C/out"
+  check "exit order: .exit absent while report runs" '[ "$(cat $C/exit.seen 2>/dev/null)" = no ]' "$C/out"
+}
+
+t_retry_timing_term_in_backoff_keeps_report() {
+  local bg ppid rc i
+  cat > "$C/count.py" <<PYEOF
+import sys
+print(sum(1 for _ in open(sys.argv[1])))
+PYEOF
+  runp --report "$C/count.py" --retry-on '"finalError":"503' --tries 3 --backoff 30 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "retry in" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in backoff: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term in backoff: report not empty" '[ -s "$C/out.report.md" ]' "$C/out"
+  check "term in backoff: final_error starts with 503" 'field $C/out final_error | grep -q "^503"' "$C/out"
+}
+
+t_hold_timing_term_in_hold_keeps_report() {
+  local bg ppid rc i
+  cat > "$C/count.py" <<PYEOF
+import sys
+print(sum(1 for _ in open(sys.argv[1])))
+PYEOF
+  runp --report "$C/count.py" --hold-on ALL_TARGETS_SKIPPED --hold 30 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "hold until" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in hold: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term in hold: report not empty" '[ -s "$C/out.report.md" ]' "$C/out"
+  check "term in hold: final_error starts with 503" 'field $C/out final_error | grep -q "^503"' "$C/out"
+}
+
+t_doc_report_last_try() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc last try: readme exists" 'false' ""; return; }
+  check "doc last try: report and final_error from latest try between tries" 'grep -qiE "between tries.*(latest|last) try|latest try.*final_error" "$readme"' ""
+  check "doc last try: during backoff or hold" 'grep -qiE "during a backoff or a hold" "$readme"' ""
+}
+
+t_retry_timing_sigkill_in_slot_wait_counts_try() {
+  local bg ppid rc i dummy
+  PIHARDCAP=1 runp --retry-on '"finalError":"503' --tries 3 --backoff 3 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "retry in" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  sleep 600 &
+  dummy=$!
+  echo "$dummy" > "$C/dummy.pid"
+  if [ -e "$PISLOTS/s1" ]; then
+    check "sigkill in slot wait: s1 free for dummy" 'false' "$C/out"
+    echo "     s1 already exists: $(cat $PISLOTS/s1/pid 2>/dev/null)"; echo "     pirun slot still held"
+  else
+    mkdir "$PISLOTS/s1"
+    printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+    printf 'ember\n' > "$PISLOTS/s1/pool"
+    check "sigkill in slot wait: dummy filled the only slot" '[ -d "$PISLOTS/s1" ]' "$C/out"
+  fi
+  # backoff 3 s plus margin (bounded poll for aliveness over a 5 s window)
+  i=0
+  while [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+  alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+  check "sigkill in slot wait: pirun still alive waiting for a slot" '[ $alive = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
+  rm -rf "$PISLOTS/s1"
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
+  check "sigkill in slot wait: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill in slot wait: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "sigkill in slot wait: tries is 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+}
+
+t_signal_timing_term_after_exit_keeps_code() {
+  local bg ppid rc i
+  mkdir -p "$C/shim"
+  cat > "$C/shim/rm" <<'SHEOF'
+#!/bin/bash
+for a in "$@"; do
+  if [ "$a" = "$C/out.lock" ] && [ -e "$C/out.exit" ]; then
+    : > "$C/rm.started"
+    sleep 4
+  fi
+done
+/bin/rm "$@"
+SHEOF
+  chmod +x "$C/shim/rm"
+  # bake case dir into shim (env $C is not passed through to pirun's PATH shim reliably as a var in script? use literal)
+  # Rewrite with literal paths for reliability inside sandbox? rm shim runs in pirun shell (not sandbox), env inherits.
+  # Keep $C expansion at creation time by using unquoted heredoc above would expand; we used quoted, so sed replace.
+  python3 - "$C/shim/rm" "$C" <<'PYEOF'
+import sys
+path, cdir = sys.argv[1], sys.argv[2]
+t = open(path).read().replace("$C/", cdir + "/")
+open(path, "w").write(t)
+PYEOF
+  chmod +x "$C/shim/rm"
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rm.started" ]; do sleep 0.2; i=$((i+1)); done
+  check "term after exit: rm.started seen" '[ -e "$C/rm.started" ]' "$C/out"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term after exit: pirun rc 0" '[ $rc = 0 ]' "$C/out"
+  check "term after exit: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "term after exit: stop finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+}
+
+t_signal_timing_group_int_report_no_traceback() {
+  local bg ppid rc i ex1
+  cat > "$C/slow.py" <<PYEOF
+import time
+open("$C/rep.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF
+  set -m
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -INT -- -"$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  ex1=$(cat "$C/out.exit" 2>/dev/null)
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "group int report no traceback: pirun rc 130" '[ $rc = 130 ]' "$C/out"
+  check "group int report no traceback: .exit 130" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ]' "$C/out"
+  check "group int report no traceback: no Traceback in run.log" '! grep -q Traceback "$C/run.log" 2>/dev/null' "$C/out"
+  check "group int report no traceback: no KeyboardInterrupt in run.log" '! grep -q KeyboardInterrupt "$C/run.log" 2>/dev/null' "$C/out"
+  if grep -q Traceback "$C/run.log" 2>/dev/null; then echo "     run.log traceback lines:"; grep -A3 -B1 Traceback "$C/run.log" 2>/dev/null | head -20; fi
+}
+
+t_signal_timing_term_during_report_runs_extract_once() {
+  local bg ppid rc i nlines
+  cat > "$C/slow.py" <<PYEOF
+import time
+with open("$C/runs", "a") as f: f.write("run\n")
+open("$C/rep.started", "w").write("started\n")
+time.sleep(4)
+print("done")
+PYEOF
+  runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  nlines=0; [ -f "$C/runs" ] && nlines=$(wc -l < "$C/runs" | tr -d ' ')
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term during report once: runs exactly 1 line" '[ "$nlines" = 1 ]' "$C/out"
+  check "term during report once: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term during report once: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term during report once: reason killed signal TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
+  check "term during report once: report holds done" 'grep -q "^done$" "$C/out.report.md" 2>/dev/null' "$C/out"
+  if [ "$nlines" != 1 ]; then echo "     runs file:"; cat "$C/runs" 2>/dev/null; fi
+}
+
+t_hold_timing_sigkill_after_capacity_hold_counts_try() {
+  local bg ppid rc i dummy alive
+  PIHARDCAP=1 runp --hold-on ALL_TARGETS_SKIPPED --hold 3 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "hold until" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after capacity hold: hold line seen" 'grep -q "hold until" "$C/out.model" 2>/dev/null' "$C/out"
+  ppid=$(field $C/out pid)
+  sleep 600 &
+  dummy=$!
+  echo "$dummy" > "$C/dummy.pid"
+  if [ -e "$PISLOTS/s1" ]; then
+    check "sigkill after capacity hold: s1 free for dummy" 'false' "$C/out"
+    echo "     s1 already exists: $(cat $PISLOTS/s1/pid 2>/dev/null)"
+  else
+    mkdir "$PISLOTS/s1"
+    printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+    printf 'ember\n' > "$PISLOTS/s1/pool"
+    check "sigkill after capacity hold: dummy filled the only slot" '[ -d "$PISLOTS/s1" ]' "$C/out"
+  fi
+  # hold is 3 s; bounded poll 5 s for aliveness (pirun should be past hold, waiting for slot)
+  alive=0
+  i=0
+  while [ $i -lt 25 ]; do
+    alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+    [ $alive = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  # keep waiting a bit so pirun is definitely in slot_wait: total window from hold-line ~5s
+  i=0
+  while [ $i -lt 15 ] && kill -0 "$ppid" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+  check "sigkill after capacity hold: pirun alive waiting for slot" '[ $alive = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
+  rm -rf "$PISLOTS/s1"
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
+  check "sigkill after capacity hold: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after capacity hold: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "sigkill after capacity hold: tries 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+}
+
+t_hold_timing_sigkill_after_quota_hold_counts_try() {
+  local bg ppid rc i dummy alive
+  export FAKEOFFSET=5 PIHOLDDEFAULT=0
+  PIHEAVYPATH=0 PIHARDCAP=1 runp --hold-on 429 --hold-pad 0 --hold 5 --max-hold 30 --tries 3 --prompt quota --model omniroute/quota/m1 >"$C/run.log" 2>&1 &
+  bg=$!
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "(quota)" "$C/out.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after quota hold: quota line seen" 'grep -q "(quota)" "$C/out.model" 2>/dev/null' "$C/out"
+  ppid=$(field $C/out pid)
+  sleep 600 &
+  dummy=$!
+  echo "$dummy" > "$C/dummy.pid"
+  if [ -e "$PISLOTS/s1" ]; then
+    check "sigkill after quota hold: s1 free for dummy" 'false' "$C/out"
+    echo "     s1 already exists: $(cat $PISLOTS/s1/pid 2>/dev/null)"
+  else
+    mkdir "$PISLOTS/s1"
+    printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+    printf 'ember\n' > "$PISLOTS/s1/pool"
+    check "sigkill after quota hold: dummy filled the only slot" '[ -d "$PISLOTS/s1" ]' "$C/out"
+  fi
+  # remove the pool hold file so the loop-top pool_wait returns at once and pirun reaches slot_take;
+  # the loop-top running record (try 2) is already written before pool_wait
+  rm -f "$PIHOLDS"/quota_m1
+  # hold is 5 s: poll aliveness for up to ~8 s in 0.2 s steps, killing only after the hold should be over
+  alive=0
+  i=0
+  while [ $i -lt 40 ]; do
+    alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+    [ $alive = 1 ] || break
+    sleep 0.2; i=$((i+1))
+  done
+  alive=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive=1
+  check "sigkill after quota hold: pirun alive waiting for slot" '[ $alive = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  [ -e "$C/out.exit" ] || echo "     diag exit-poll-timeout: stop=$(cat $C/out.stop 2>/dev/null) ppid=$( [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && echo alive || echo gone) bg=$(kill -0 "$bg" 2>/dev/null && echo alive || echo gone)"
+  kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null
+  rm -rf "$PISLOTS/s1"
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; echo "$dummy" >> "$C/pids"
+  check "sigkill after quota hold: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after quota hold: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "sigkill after quota hold: tries 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+}
+
+t_signal_timing_other_signals_recorded() {
+  local sig num want bg ppid childpid rc i gone
+  set -m
+  for sig in QUIT USR1 USR2 ALRM PIPE; do
+    num=$(kill -l $sig); want=$((128+num))
+    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    childpid=
+    i=0
+    while [ $i -lt 100 ]; do
+      childpid=$(field "$C/o_$sig" child)
+      [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+      sleep 0.2; i=$((i+1))
+    done
+    ppid=$(field "$C/o_$sig" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "other $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    i=0
+    while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0
+    while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0
+    i=0
+    while [ $i -lt 75 ]; do
+      if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+      sleep 0.2; i=$((i+1))
+    done
+    check "other $sig: .exit $want" '[ "$(cat $C/o_$sig.exit 2>/dev/null)" = "$want" ]' "$C/o_$sig"
+    check "other $sig: pirun rc $want" '[ "$rc" = "$want" ]' "$C/o_$sig"
+    check "other $sig: reason killed" '[ "$(field $C/o_$sig reason)" = killed ]' "$C/o_$sig"
+    check "other $sig: signal $sig" '[ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
+    check "other $sig: record exit equals .exit" '[ "$(field $C/o_$sig exit)" = "$(cat $C/o_$sig.exit 2>/dev/null)" ] && [ -n "$(field $C/o_$sig exit)" ]' "$C/o_$sig"
+    check "other $sig: child gone within 15s" '[ "$gone" = 1 ]' "$C/o_$sig"
+  done
+  set +m
+}
+
+t_doc_signals_trapped() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh sig rline hline missing=""
+  rline=$(grep "are trapped" "$readme" 2>/dev/null | head -1)
+  hline=$(grep "are trapped" "$pirun" 2>/dev/null | head -1)
+  for sig in TERM INT HUP QUIT USR1 USR2 ALRM PIPE; do
+    printf '%s' "$rline" | grep -qw -- "$sig" || missing="$missing readme:$sig"
+    printf '%s' "$hline" | grep -qw -- "$sig" || missing="$missing header:$sig"
+  done
+  check "doc signals: README paragraph names all eight trapped" '[ -n "$rline" ] && ! printf "%s" "$missing" | grep -q "readme:"' ""
+  check "doc signals: pirun.sh header names all eight trapped" '[ -n "$hline" ] && ! printf "%s" "$missing" | grep -q "header:"' ""
+  [ -n "$missing" ] && echo "     missing:$missing"
+  return 0
+}
+
+t_signal_timing_int_when_started_ignored() {
+  local real bg rc i ppid childpid gone nlarg
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  cat > "$C/ignint.sh" <<EOS3
+#!/bin/bash
+exec $real -I -B -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' "$PIRUN" "\$@"
+EOS3
+  chmod +x "$C/ignint.sh"
+  nlarg=$(printf 'line1\nline2')
+  # slowpi sleeps before becoming the fake pi, so pirun records `child` long
+  # before any fake-pi log exists (the CI race this guards against).
+  cat > "$C/slowpi.sh" <<EOSLOW
+#!/bin/bash
+sleep 1
+exec "$C/fakepi.sh" "\$@"
+EOSLOW
+  chmod +x "$C/slowpi.sh"
+  _sandbox_ok && _sb=() || _sb=()
+  if _sandbox_ok; then
+    "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
+  else
+    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "m with spaces" --thinking high --prompt slow >"$C/run.log" 2>&1 &
+  fi
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(field $C/out child)
+    [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "ignint: child seen" '[ -n "$childpid" ]' "$C/out"
+  check "ignint: .stop pid equals bg pid (exec kept pid)" '[ "$ppid" = "$bg" ]' "$C/out"
+  # `child` appears as soon as pirun spawns timeout/sandbox-exec, long before
+  # the (slow) pi writes its log; only signal once pi has really started.
+  i=0
+  while [ $i -lt 75 ]; do
+    [ -f "$FAKELOG.all" ] && grep -q "m with spaces" "$FAKELOG.all" 2>/dev/null && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -INT "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  if [ ! -e "$C/out.exit" ] && [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+  i=0
+  while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  gone=0
+  i=0
+  while [ $i -lt 75 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "ignint: pirun rc 130" '[ "$rc" = 130 ]' "$C/out"
+  check "ignint: .exit 130" '[ "$(cat $C/out.exit 2>/dev/null)" = 130 ]' "$C/out"
+  check "ignint: record exit 130 reason killed signal INT" '[ "$(field $C/out exit)" = 130 ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = INT ]' "$C/out"
+  check "ignint: child gone within 15s" '[ "$gone" = 1 ]' "$C/out"
+  check "ignint: no PIRUN_REEXEC leak to pi" '[ ! -s "$FAKELOG.reexec" ]' "$C/out"
+  check "ignint: model arg with spaces intact" 'grep -q -- "--model m with spaces" "$FAKELOG" 2>/dev/null || grep -q "m with spaces" "$FAKELOG.all" 2>/dev/null' "$C/out"
+  # extra: argument holding a newline survives re-exec byte for byte
+  if _sandbox_ok; then
+    "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
+  else
+    PATH="$_libdir/testbin:$PATH" "$C/ignint.sh" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$nlarg" --thinking high --prompt slow >"$C/run2.log" 2>&1 &
+  fi
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out2 pid); [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "ignint nl: second pirun pid equals bg" '[ -n "$ppid" ] && [ "$ppid" = "$bg" ]' "$C/out2"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do childpid=$(field $C/out2 child); [ -n "$childpid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  # `child` appears as soon as pirun spawns timeout/sandbox-exec, long before
+  # the (slow) pi writes its log; only signal once pi has really started.
+  i=0
+  while [ $i -lt 75 ]; do
+    [ -f "$FAKELOG.all" ] && grep -q "line2" "$FAKELOG.all" 2>/dev/null && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out2.exit" ]; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  check "ignint nl: second run ended 143" '[ "$rc" = 143 ] && [ "$(cat $C/out2.exit 2>/dev/null)" = 143 ]' "$C/out2"
+  check "ignint nl: newline arg reached pi intact" '[ -f "$FAKELOG.all" ] && grep -q "line1" "$FAKELOG.all" && grep -q "line2" "$FAKELOG.all"' "$C/out2"
+}
+
+t_doc_int_when_started_ignored() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc ignint: readme exists" 'false' ""; return; }
+  check "doc ignint: README says INT handled when started ignored (from &)" 'grep -qiE "INT.*(ignored|started.*ignored)|started with INT ignored" "$readme" && grep -q "&" "$readme"' ""
+  return 0
+}
+
+t_signal_timing_sigkill_before_child_record() {
+  local real bg rc i ppid childpid gone
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS4
+#!/bin/bash
+if [ "\$5" = running ] && [ -n "\${10}" ]; then
+  : > "$C/rec.started"
+  sleep 5
+fi
+exec "$real" "\$@"
+EOS4
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt slow >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rec.started" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill before child record: shim saw running with child (rec.started)" '[ -e "$C/rec.started" ]' "$C/out"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do ppid=$(field $C/out pid); [ -n "$ppid" ] && [ "$ppid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill before child record: loop-top pid seen" '[ -n "$ppid" ] && [ "$ppid" != 0 ]' "$C/out"
+  # capture pi pid (fake writes it; entries are bg subshell, pi, then ppid appended above)
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null)
+    [ -n "$childpid" ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigkill before child record: pi pid seen in pids" '[ -n "$childpid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  # poll the 20s window: pi gone, .exit 137, and (snapshotted) an ended/killed/KILL record.
+  # The orphaned shim writes its delayed running record ~5s in, so sample the record during the window.
+  gone=0; saw=0; ex137=0
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; fi
+    if [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]; then ex137=1; fi
+    if [ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]; then saw=1; fi
+    [ "$gone" = 1 ] && [ "$ex137" = 1 ] && [ "$saw" = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+  if [ "$saw" = 0 ]; then i=0; while [ $i -lt 25 ]; do if [ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ]; then saw=1; break; fi; sleep 0.2; i=$((i+1)); done; fi
+  check "sigkill before child record: pi gone within 20s" '[ "$gone" = 1 ]' "$C/out"
+  check "sigkill before child record: .exit 137" '[ "$ex137" = 1 ]' "$C/out"
+  check "sigkill before child record: reason killed signal KILL (seen in window)" '[ "$saw" = 1 ]' "$C/out"
+  # retrospective coverage (added after green per task): during retry backoff .child holds no pid
+  echo 0 > "$C/count"; rm -f "$C/count.mode"
+  runp --out "$C/o2" --retry-on '"finalError":"503' --tries 2 --backoff 5 --prompt flaky >"$C/run2.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && ! grep -q "retry in" "$C/o2.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  check "sigkill before child record retry: backoff seen (.model retry in)" 'grep -q "retry in" "$C/o2.model" 2>/dev/null' "$C/o2"
+  check "sigkill before child record retry: .child holds no pid during backoff" '[ ! -s "$C/o2.child" ]' "$C/o2"
+  ppid=$(field $C/o2 pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  check "sigkill before child record retry: ended 143" '[ "$rc" = 143 ]' "$C/o2"
+}
+
+t_doc_readme_child() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh row
+  row=$(grep "PREFIX.child" "$readme" 2>/dev/null | head -1)
+  check "doc child: README .child row exists" '[ -n "$row" ]' ""
+  check "doc child: row says pirun writes it" 'printf "%s" "$row" | grep -qi "pirun.*writes"' ""
+  check "doc child: row names pirun pid and pi pid" 'printf "%s" "$row" | grep -qi "pirun" && printf "%s" "$row" | grep -qi "pi"' ""
+  check "doc child: row says written when pi starts and emptied when it ends" 'printf "%s" "$row" | grep -qi "when pi starts" && printf "%s" "$row" | grep -qi "emptied"' ""
+  check "doc child: row no longer says Not a file pirun writes" '! grep -q "Not a file" "$readme"' ""
+  check "doc child: pirun.sh writes .child at spawn" 'grep -q "> \"\$OUT.child\"" "$pirun"' ""
+  return 0
+}
+
+t_signal_timing_sigkill_before_watcher() {
+  local real bg rc i ppid
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS5
+#!/bin/bash
+if [ "\$5" = running ] && [ ! -e "$C/first.mark" ]; then
+  : > "$C/first.mark"
+  : > "$C/first.started"
+  sleep 5
+fi
+exec "$real" "\$@"
+EOS5
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/first.started" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill before watcher: first running call seen (first.started)" '[ -e "$C/first.started" ]' "$C/out"
+  kill -KILL -- -"$bg" 2>/dev/null
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill before watcher: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill before watcher: .stop state ended" '[ "$(field $C/out state)" = ended ]' "$C/out"
+  check "sigkill before watcher: reason killed signal KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+}
+
+t_signal_timing_old_watcher_stands_down() {
+  local real bgA bgB rc i pidA pidB watchA childA alive
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  set -m
+  runp --prompt slow >"$C/runA.log" 2>&1 &
+  bgA=$!
+  echo "$bgA" >> "$C/pids"
+  childA=
+  i=0
+  while [ $i -lt 100 ]; do childA=$(field $C/out child); [ -n "$childA" ] && [ "$childA" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  pidA=$(field $C/out pid)
+  [ -n "$pidA" ] && echo "$pidA" >> "$C/pids"
+  [ -n "$childA" ] && echo "$childA" >> "$C/pids"
+  check "old watcher: A running with child" '[ -n "$childA" ] && [ -n "$pidA" ]' "$C/out"
+  watchA=
+  i=0
+  while [ $i -lt 50 ]; do watchA=$(pgrep -f "watch $C/out " 2>/dev/null | head -1); [ -n "$watchA" ] && break; sleep 0.2; i=$((i+1)); done
+  check "old watcher: A watcher found by pgrep" '[ -n "$watchA" ]' "$C/out"
+  echo "     bgA=$bgA pidA=$pidA watchA=$watchA childA=$childA"
+  [ -n "$watchA" ] && echo "$watchA" >> "$C/pids"
+  [ -n "$watchA" ] && kill -STOP "$watchA" 2>/dev/null
+  kill -KILL -- -"$bgA" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ -n "$pidA" ] && kill -0 "$pidA" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  alive=0; [ -n "$pidA" ] && kill -0 "$pidA" 2>/dev/null && alive=1
+  check "old watcher: A pirun gone" '[ "$alive" = 0 ]' "$C/out"
+  wait "$bgA" 2>/dev/null
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS6
+#!/bin/bash
+if [ "\$5" = running ] && [ ! -e "$C/b.mark" ]; then
+  : > "$C/b.mark"
+  _gi=0
+  while [ ! -e "$C/b.go" ] && [ \$_gi -lt 100 ]; do sleep 0.2; _gi=\$((_gi+1)); done
+fi
+exec "$real" "\$@"
+EOS6
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/runB.log" 2>&1 &
+  bgB=$!
+  echo "$bgB" >> "$C/pids"
+  pidB=
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -f "$C/out.lock/pid" ] && [ ! -e "$C/out.stop" ]; then pidB=$(cat "$C/out.lock/pid" 2>/dev/null); [ -n "$pidB" ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$pidB" ] && echo "$pidB" >> "$C/pids"
+  check "old watcher: B took lock and cleared .stop" '[ -n "$pidB" ] && [ ! -e "$C/out.stop" ]' "$C/out"
+  echo "     bgB=$bgB pidB=$pidB lockpid=$(cat $C/out.lock/pid 2>/dev/null)"
+  [ -n "$watchA" ] && kill -CONT "$watchA" 2>/dev/null
+  i=0
+  while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+  set +m
+  check "old watcher: no .exit written over B after 3s" '[ ! -e "$C/out.exit" ]' "$C/out"
+  if [ -e "$C/out.stop" ]; then check "old watcher: .stop absent or B pid" '[ "$(field $C/out pid)" = "$pidB" ]' "$C/out"; else check "old watcher: .stop absent or B pid (absent)" 'true' "$C/out"; fi
+  : > "$C/b.go"
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bgB" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bgB" 2>/dev/null; rc=$?
+  check "old watcher: B finished .exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "old watcher: B record finished pid B" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out pid)" = "$pidB" ]' "$C/out"
+  if [ -n "$watchA" ] && kill -0 "$watchA" 2>/dev/null; then kill -KILL "$watchA" 2>/dev/null; echo "     watchA $watchA was still alive; killed"; fi
+  echo "$watchA" >> "$C/pids"; echo "$bgA $pidA $bgB $pidB" > "$C/oldwatch.pids"
+}
+
+t_signal_timing_watcher_terms_before_kill() {
+  local bg ppid childpid rc i gone
+  runp --prompt slow >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do childpid=$(field $C/out child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "watcher grace: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  gone=0
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "watcher grace: count.sig holds term" 'grep -qx term "$FAKECOUNT.sig" 2>/dev/null' "$C/out"
+  check "watcher grace: pi gone" '[ "$gone" = 1 ]' "$C/out"
+  check "watcher grace: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL -- -"$childpid" 2>/dev/null; fi
+}
+
+t_doc_watcher_grace() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rline hline
+  rline=$(grep "are trapped" "$readme" 2>/dev/null | head -1)
+  hline=$(grep "watcher" "$pirun" 2>/dev/null | head -1)
+  check "doc watcher grace: README paragraph says TERM then kill after 10 seconds" 'printf "%s" "$rline" | grep -qi "TERM" && printf "%s" "$rline" | grep -q "10 seconds"' ""
+  check "doc watcher grace: pirun.sh header watcher line says TERM/kill after 10 seconds" 'printf "%s" "$hline" | grep -qi "TERM" && printf "%s" "$hline" | grep -q "10 seconds"' ""
+  return 0
+}
+
+t_resume_timing_sigkill_after_rejected_counts_try() {
+  local bg ppid rc i have_hold
+  export FAKECPUFILE=$C/cpu PICPUHI=50 PICPULO=40 PICPUWIN=1 PICPUSTEP=1 PIHEAVYPATH=0
+  PIHEAVYPATH=0 runp --retry-on '"finalError":"503' --tries 3 --backoff 2 --prompt rejectresumecpu >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  have_hold=0
+  i=0
+  while [ $i -lt 100 ]; do
+    if grep -q "resume-rejected" "$C/out.model" 2>/dev/null && grep -q "cpu hold" "$C/out.model" 2>/dev/null; then have_hold=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "sigkill after rejected resume: resume-rejected then cpu hold seen" '[ "$have_hold" = 1 ]' "$C/out"
+  check "sigkill after rejected resume: fake flipped cpu file to 100" '[ "$(cat $C/cpu 2>/dev/null)" = 100 ]' "$C/out"
+  ppid=$(field $C/out pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill after rejected resume: pirun pid seen" '[ -n "$ppid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after rejected resume: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after rejected resume: reason killed signal KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+  check "sigkill after rejected resume: tries 3" '[ "$(field $C/out tries)" = 3 ]' "$C/out"
+}
+
+_backdate() { local old; old=$(python3 -I -B -c 'import datetime,sys; print((datetime.datetime.now()-datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y%m%d%H%M.%S"))' "${2:-60}"); touch -t "$old" "$1"; }
+_wait_bg() { local bg=$1 n=${2:-100} i=0; while [ $i -lt $n ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done; ! kill -0 "$bg" 2>/dev/null; }
+_wait_exit() { local f=$1 n=${2:-100} i=0; while [ $i -lt $n ] && [ ! -f "$f" ]; do sleep 0.2; i=$((i+1)); done; [ -f "$f" ]; }
+_dead_pid() { local d; sleep 60 & d=$!; echo "$d" >> "$C/pids"; kill "$d" 2>/dev/null; wait "$d" 2>/dev/null; DEADPID=$d; }
+_no_slots() { local d; for d in "$1"/s*; do [ -e "$d" ] && return 1; done; return 0; }
+_stop_bg() { local pfx=$1 bg=$2 pp; pp=$(field "$pfx" pid 2>/dev/null); if [ -n "$pp" ]; then echo "$pp" >> "$C/pids"; kill -TERM "$pp" 2>/dev/null; else kill -TERM "$bg" 2>/dev/null; fi; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; }
+
+t_slot_timing_pidless_old_slot_reclaimed() {
+  local bg rc ppid
+  mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  PIHARDCAP=1 runp --prompt finish >"$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "pidless old (empty pid): exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "pidless old (empty pid): no s* left" '_no_slots "$PISLOTS"' "$C/out"
+  mkdir -p "$PISLOTS/s1"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"; _backdate "$PISLOTS/s1" 60
+  PIHARDCAP=1 runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "pidless old (no pid file): exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ]' "$C/o2"
+  check "pidless old (no pid file): no s* left" '_no_slots "$PISLOTS"' "$C/o2"
+}
+
+t_slot_timing_pidless_young_slot_kept() {
+  local bg rc i kept
+  mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  rm -f "$FAKELOG" "$FAKELOG.all"
+  PISLOTGRACE=30 PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ] || ! kill -0 "$bg" 2>/dev/null; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "pidless young: s1 kept and pi not started after 3s" '[ "$kept" = 1 ] && [ -d "$PISLOTS/s1" ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  rm -rf "$PISLOTS/s1"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "pidless young: completes exit 0 after s1 removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+}
+
+t_heavy_timing_pidless_old_slot_reclaimed() {
+  local bg rc shim="$HERE/piheavy.sh"
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  mkdir -p "$PIHEAVYDIR/h1" "$PIHEAVYDIR/h2"; : > "$PIHEAVYDIR/h1/pid"; : > "$PIHEAVYDIR/h2/pid"
+  _backdate "$PIHEAVYDIR/h1/pid" 60; _backdate "$PIHEAVYDIR/h1" 60; _backdate "$PIHEAVYDIR/h2/pid" 60; _backdate "$PIHEAVYDIR/h2" 60
+  PIHEAVY=2 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25; wait "$bg" 2>/dev/null; rc=$?; fi
+  check "heavy pidless old: wrapped command exits 0 not 75" '[ "$rc" = 0 ]' ""
+  check "heavy pidless old: wrapped command ran" '[ -e "$C/heavy.ran" ]' ""
+}
+
+t_heavy_timing_piwait_bad_value_still_times_out() {
+  local shim="$HERE/piheavy.sh" holder bg rc start elapsed waited_ok label log
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"
+  cat > "$C/run-unset.sh" <<EOSH2
+#!/bin/bash
+if [ -z "\${PIWAIT+x}" ]; then echo unset > "$C/piwait-unset.seen"; else echo "set" > "$C/piwait-unset.seen"; fi
+exec $HERE/piheavy.sh python3 -m unittest
+EOSH2
+  chmod +x "$C/run-unset.sh"
+  rm -f "$C/heavy.ran" "$C/piwait-unset.seen"
+  sleep 60 &
+  holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+  for label in zero abc unset; do
+    log="$C/heavy-$label.log"
+    rm -f "$C/heavy.ran"
+    start=$(date +%s)
+    case $label in
+      zero) PIWAIT=0 PIHEAVY=1 PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$log" 2>&1 & ;;
+      abc) PIWAIT=abc PIHEAVY=1 PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$log" 2>&1 & ;;
+      unset) env -u PIWAIT PIHEAVY=1 PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$C/run-unset.sh" >"$log" 2>&1 & ;;
+    esac
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    waited_ok=0
+    if _wait_bg "$bg" 75; then waited_ok=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+    elapsed=$(( $(date +%s) - start ))
+    check "heavy piwait $label: exits 75 within 10s" '[ "$waited_ok" = 1 ] && [ "$rc" = 75 ] && [ "$elapsed" -le 10 ]' ""
+    check "heavy piwait $label: heavy queue full on stderr" 'grep -q "heavy queue full" "$log"' ""
+    check "heavy piwait $label: fake heavy never ran" '[ ! -e "$C/heavy.ran" ]' ""
+    echo "     piwait $label: rc=$rc elapsed=${elapsed}s waited_ok=$waited_ok logtail=$(tail -1 "$log" 2>/dev/null)"
+  done
+  check "heavy piwait unset: shim really saw no PIWAIT" '[ "$(cat $C/piwait-unset.seen 2>/dev/null)" = unset ]' ""
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+}
+
+t_heavy_timing_two_shim_dirs_find_real_tool() {
+  local shim="$HERE/piheavy.sh" bg rc out elapsed waited_ok
+  mkdir -p "$C/a/shim" "$C/b/shim"
+  cp "${shim:?}" "$C/a/piheavy.sh"; cp "${shim:?}" "$C/b/piheavy.sh"; chmod +x "$C/a/piheavy.sh" "$C/b/piheavy.sh"
+  ln -s ../piheavy.sh "$C/a/shim/python3"; ln -s ../piheavy.sh "$C/b/shim/python3"
+  PATH="$C/a/shim:$C/b/shim:$PATH" python3 -c 'print(42)' >"$C/two.out" 2>"$C/two.err" &
+  bg=$!; echo "$bg" >> "$C/pids"
+  waited_ok=0; local _st; _st=$(date +%s)
+  if _wait_bg "$bg" 50; then waited_ok=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(( $(date +%s) - _st ))
+  out=$(cat "$C/two.out" 2>/dev/null)
+  check "two shims (relative link): prints 42 exits 0 within 10s" '[ "$waited_ok" = 1 ] && [ "$rc" = 0 ] && [ "$elapsed" -le 10 ] && [ "$out" = 42 ]' ""
+  echo "     two-shim rel: rc=$rc elapsed=${elapsed}s out=$out err=$(cat $C/two.err 2>/dev/null | head -1)"
+  # absolute-link variant: a2 links point at b's real file absolutely; b still relative
+  mkdir -p "$C/a2/shim" "$C/b2/shim"
+  cp "${shim:?}" "$C/b2/piheavy.sh"; chmod +x "$C/b2/piheavy.sh"
+  ln -s "$C/b2/piheavy.sh" "$C/a2/shim/python3"; ln -s ../piheavy.sh "$C/b2/shim/python3"
+  PATH="$C/a2/shim:$C/b2/shim:$PATH" python3 -c 'print(42)' >"$C/two2.out" 2>"$C/two2.err" &
+  bg=$!; echo "$bg" >> "$C/pids"
+  waited_ok=0; _st=$(date +%s)
+  if _wait_bg "$bg" 50; then waited_ok=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(( $(date +%s) - _st ))
+  out=$(cat "$C/two2.out" 2>/dev/null)
+  check "two shims (absolute link): prints 42 exits 0 within 10s" '[ "$waited_ok" = 1 ] && [ "$rc" = 0 ] && [ "$elapsed" -le 10 ] && [ "$out" = 42 ]' ""
+  echo "     two-shim abs: rc=$rc elapsed=${elapsed}s out=$out err=$(cat $C/two2.err 2>/dev/null | head -1)"
+}
+
+t_heavy_timing_signal_spawn_gap_stops_child() {
+  local shim="$HERE/piheavy.sh" sig num want bg rc i seen sigfile childpid gone slotgone elapsed
+  set -m
+  for sig in TERM INT HUP; do
+    num=$(kill -l $sig); want=$((128+num))
+    rm -rf "${PIHEAVYDIR:?}/h1" "${C:?}/child.pid" "${C:?}/child.sig" "${C:?}/gap.once-$sig"
+    cat > "$C/fakeheavy-$sig" <<EOSH3
+#!/bin/bash
+trap 'printf %s "$sig" > "$C/child.sig"; exit 0' TERM
+trap 'printf %s "$sig" > "$C/child.sig"; exit 0' INT
+trap 'printf %s "$sig" > "$C/child.sig"; exit 0' HUP
+echo \$\$ > "$C/child.pid"
+_i=0; while [ \$_i -lt 150 ]; do sleep 0.2; _i=\$(( _i+1 )); done
+EOSH3
+    cat > "$C/pysig-$sig.py" <<EOSH5
+import os, signal, sys, time
+def _h(signum, frame):
+    open("$C/child.sig", "w").write("$sig")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, _h); signal.signal(signal.SIGINT, _h); signal.signal(signal.SIGHUP, _h)
+open("$C/child.pid", "w").write(str(os.getpid()))
+time.sleep(30)
+EOSH5
+    chmod +x "$C/fakeheavy-$sig"
+    for _sfx in "" "-p"; do
+    cat > "$C/gap$_sfx-$sig.hook" <<EOSH4
+_gap_sig() {
+  case "\$0" in */piheavy.sh) :;; *) return;; esac
+  case "\$BASH_COMMAND" in 'CHILD=\$!'*) :;; *) return;; esac
+  mkdir "$C/gap.once$_sfx-$sig" 2>/dev/null || return
+  _n=0; while [ ! -e "$C/child.pid" ] && [ \$_n -lt 25 ]; do sleep 0.2; _n=\$(( _n+1 )); done
+  kill -$sig \$\$
+}
+trap '_gap_sig' DEBUG
+EOSH4
+    done
+    BASH_ENV="$C/gap-$sig.hook" PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy-$sig" "$shim" python3 -m unittest >"$C/gap-$sig.log" 2>&1 &
+    bg=$!; echo "$bg" >> "$C/pids"
+    if _wait_bg "$bg" 75; then wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+    childpid=$(cat "$C/child.pid" 2>/dev/null)
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    seen=0; [ -d "$C/gap.once-$sig" ] && seen=1
+    sigfile=$(cat "$C/child.sig" 2>/dev/null)
+    # bash child inherits SIGINT as ignored when the shim spawns it without job control (proven probe): its INT trap never fires and it is KILLed after the bounded wait. Accept gone+slot-freed for INT bash; python child must record INT.
+    rm -f "$C/child.sig" "$C/child.pid"
+    printf '#!/bin/bash\nexec python3 "%s/pysig-%s.py" "$@"\n' "$C" "$sig" > "$C/fakeheavy-py-$sig"; chmod +x "$C/fakeheavy-py-$sig"
+    BASH_ENV="$C/gap-p-$sig.hook" PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy-py-$sig" "$shim" python3 -m unittest >"$C/gapp-$sig.log" 2>&1 &
+    bgp=$!; echo "$bgp" >> "$C/pids"
+    if _wait_bg "$bgp" 75; then wait "$bgp" 2>/dev/null; rcp=$?; else kill -TERM "$bgp" 2>/dev/null; _wait_bg "$bgp" 25 || kill -KILL "$bgp" 2>/dev/null; wait "$bgp" 2>/dev/null; rcp=$?; fi
+    pypid=$(cat "$C/child.pid" 2>/dev/null); [ -n "$pypid" ] && echo "$pypid" >> "$C/pids"
+    pysig=$(cat "$C/child.sig" 2>/dev/null)
+    pygone=0; [ -z "$pypid" ] || ! kill -0 "$pypid" 2>/dev/null && pygone=1
+    if [ -n "$pypid" ] && kill -0 "$pypid" 2>/dev/null; then kill -KILL "$pypid" 2>/dev/null; wait "$pypid" 2>/dev/null; :; fi
+    rm -rf "${PIHEAVYDIR:?}/h1"
+    sigfile=$(cat "$C/child.sig" 2>/dev/null)
+    gone=0; i=0
+    while [ $i -lt 25 ]; do if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+    slotgone=0; [ ! -d "${PIHEAVYDIR:?}/h1" ] && slotgone=1
+    check "spawn-gap $sig: hook fired" '[ "$seen" = 1 ]' ""
+    check "spawn-gap $sig: shim exit 128+sig" '[ "$rc" = "$want" ]' ""
+    check "spawn-gap $sig: child recorded signal" '[ "$sigfile" = "$sig" ]' ""
+    check "spawn-gap $sig: child gone within 5s" '[ "$gone" = 1 ] && [ "$pygone" = 1 ]' ""
+    check "spawn-gap $sig: python child recorded signal and shim exit" '[ "$pysig" = "$sig" ] && [ "$rcp" = "$want" ] && [ -d "$C/gap.once-p-$sig" ]' ""
+    check "spawn-gap $sig: slot h1 gone" '[ "$slotgone" = 1 ]' ""
+    echo "     gap $sig: rc=$rc want=$want seen=$seen sigfile=$sigfile childpid=$childpid gone=$gone slotgone=$slotgone"
+    if [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null; then kill -KILL "$childpid" 2>/dev/null; wait "$childpid" 2>/dev/null; :; fi
+    rm -f "$C/child.pid" "$C/child.sig"
+    rm -rf "${PIHEAVYDIR:?}/h1"
+  done
+  set +m
+}
+
+t_doc_heavy_piwait_at_least_one() {
+  local readme=$HERE/README.md
+  check "doc heavy piwait: README shim polls every PIWAIT at least 1" 'grep -qiE "shim polls every.*PIWAIT.*at least 1" "$readme"' ""
+}
+
+t_doc_pislotgrace() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh row usage_txt
+  row=$(grep "PISLOTGRACE" "$readme" 2>/dev/null | head -1)
+  usage_txt=$(sed -n '4,6p' "$pirun" 2>/dev/null)
+  check "doc pislotgrace: README names PISLOTGRACE with default 5" '[ -n "$row" ] && printf "%s" "$row" | grep -q "PISLOTGRACE" && printf "%s" "$row" | grep -q "default 5"' ""
+  check "doc pislotgrace: README no-pid slot reclaimed only once older than PISLOTGRACE" 'printf "%s" "$row" | grep -qi "no pid" && printf "%s" "$row" | grep -q "older than" && printf "%s" "$row" | grep -q "PISLOTGRACE"' ""
+  check "doc pislotgrace: pirun.sh usage text names PISLOTGRACE" 'printf "%s" "$usage_txt" | grep -q "PISLOTGRACE"' ""
+  return 0
+}
+
+
+t_slot_timing_reap_honours_guard() {
+  local bg rc i kept ppid child slot
+  # (1) slots_count site
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  mkdir -p "$PISLOTS/.reap.s1"
+  rm -f "$FAKELOG"
+  PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ] || ! kill -0 "$bg" 2>/dev/null; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "guard (1) slots: s1 kept and pi not started while guard held" '[ "$kept" = 1 ] && [ -d "$PISLOTS/s1" ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  rmdir "$PISLOTS/.reap.s1" 2>/dev/null || rm -rf "$PISLOTS/.reap.s1"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "guard (1) slots: completes exit 0 after guard removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  # (2) lk() site: $PISTATE/cpu.lock pre-made dead pid backdated + fresh guard
+  _dead_pid
+  mkdir -p "$PISTATE/cpu.lock"; printf '%s\n' "$DEADPID" > "$PISTATE/cpu.lock/pid"
+  _backdate "$PISTATE/cpu.lock/pid" 60; _backdate "$PISTATE/cpu.lock" 60
+  mkdir -p "$PISTATE/.reap.cpu.lock"
+  rm -f "$FAKELOG"
+  runp --timeout 30 --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISTATE/cpu.lock" ] || [ -e "$FAKELOG" ] || ! kill -0 "$bg" 2>/dev/null; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "guard (2) lk: cpu.lock kept and pi not started while guard held" '[ "$kept" = 1 ] && [ -d "$PISTATE/cpu.lock" ] && [ ! -e "$FAKELOG" ]' "$C/o2"
+  # the run may be stuck on cpu.lock; removing guard lets next lk pass reap it (50 tries ~5s, poll pid file change or exit)
+  rmdir "$PISTATE/.reap.cpu.lock" 2>/dev/null || rm -rf "$PISTATE/.reap.cpu.lock"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "guard (2) lk: completes exit 0 after guard removed" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ]' "$C/o2"
+  # (3) watcher site
+  runp --timeout 30 --out "$C/o3" --prompt slow >"$C/run3.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  # need set -m? background child pid from .stop; poll field child and slot
+  child=; slot=; ppid=
+  i=0
+  while [ $i -lt 100 ]; do child=$(field "$C/o3" child); slot=$(field "$C/o3" slot); ppid=$(field "$C/o3" pid); [ -n "$child" ] && [ -n "$slot" ] && [ -n "$ppid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; [ -n "$child" ] && echo "$child" >> "$C/pids"
+  check "guard (3) watcher: child, slot, pirun pid seen" '[ -n "$child" ] && [ -n "$slot" ] && [ -n "$ppid" ]' "$C/o3"
+  slotname=$(basename "$slot")
+  mkdir -p "$(dirname "$slot")/.reap.$slotname"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  _wait_bg "$bg" 25; wait "$bg" 2>/dev/null
+  _wait_exit "$C/o3.exit" 100
+  i=0; while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+  check "guard (3) watcher: .exit 137" '[ "$(cat $C/o3.exit 2>/dev/null)" = 137 ]' "$C/o3"
+  check "guard (3) watcher: slot dir still exists (watcher honoured guard)" '[ -d "$slot" ]' "$C/o3"
+  rmdir "$(dirname "$slot")/.reap.$slotname" 2>/dev/null || rm -rf "$(dirname "$slot")/.reap.$slotname"
+}
+
+t_doc_reap_guard() {
+  local readme=$HERE/README.md row
+  row=$(grep -i "reap" "$readme" 2>/dev/null | head -3)
+  check "doc reap guard: README names .reap.<name> guard dir next to removed dir" 'printf "%s" "$row" | grep -q ".reap"' ""
+  check "doc reap guard: README says reclaim re-checks owner under guard" 'grep -qi "re-check" "$readme" && grep -qi "guard" "$readme"' ""
+  return 0
+}
+
+
+t_slot_timing_stale_guard_cleared() {
+  local bg rc
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  mkdir -p "$PISLOTS/.reap.s1"; _backdate "$PISLOTS/.reap.s1" 60
+  PIHARDCAP=1 runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "stale guard: exit 0 within 20s" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "stale guard: no .reap.* left in slots" '[ -z "$(ls -d $PISLOTS/.reap.* 2>/dev/null)" ]' "$C/out"
+  check "stale guard: no s* left" '_no_slots "$PISLOTS"' "$C/out"
+}
+
+
+t_slot_timing_reap_rechecks_owner() {
+  local real bg rc i sleeper kept
+  real=$(command -v cat)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/cat" <<EOSC4
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    */slots/s1/pid)
+      if [ ! -e "$C/catgate.done" ]; then
+        "\$_real" "\$@"
+        : > "$C/catgate.done"
+        _n=0
+        while [ ! -e "$C/catgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+        exit 0
+      fi
+      ;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSC4
+  chmod +x "$C/shim/cat"
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  rm -f "$FAKELOG" "$C/catgate.done" "$C/catgate.go"
+  PATH="$C/shim:$PATH" PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/catgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  check "recheck: cat gate hit (first pid read)" '[ -e "$C/catgate.done" ]' "$C/out"
+  sleep 600 & sleeper=$!; echo "$sleeper" >> "$C/pids"
+  rm -rf "$PISLOTS/s1"; mkdir "$PISLOTS/s1"; printf '%s\n' "$sleeper" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  : > "$C/catgate.go"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" != "$sleeper" ] || [ -e "$FAKELOG" ]; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "recheck: re-made s1 kept (sleeper pid) and pi not started after 3s" '[ "$kept" = 1 ] && [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" = "$sleeper" ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "recheck: completes exit 0 after sleeper killed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+}
+
+
+t_slot_timing_eperm_owner_is_alive() {
+  local bg rc i kept shim="$HERE/piheavy.sh" hrc
+  if kill -0 1 2>/dev/null; then
+    check "eperm owner: skip (kill -0 1 succeeds, root)" 'true' ""
+    return 0
+  fi
+  mkdir -p "$PISLOTS/s1"; printf '1\n' > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
+  rm -f "$FAKELOG"
+  PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  kept=1; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$PISLOTS/s1" ] || [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" != 1 ] || [ -e "$FAKELOG" ]; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  check "eperm owner: s1 kept with pid 1 and pi not started after 3s" '[ "$kept" = 1 ] && [ -d "$PISLOTS/s1" ] && [ "$(cat $PISLOTS/s1/pid)" = 1 ] && [ ! -e "$FAKELOG" ]' "$C/out"
+  rm -rf "$PISLOTS/s1"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "eperm owner: completes exit 0 after s1 removed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  # piheavy same check
+  cat > "$C/fakeheavy" <<EOSE5
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSE5
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  mkdir -p "$PIHEAVYDIR/h1"; printf '1\n' > "$PIHEAVYDIR/h1/pid"; _backdate "$PIHEAVYDIR/h1/pid" 60; _backdate "$PIHEAVYDIR/h1" 60
+  PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; hrc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25; wait "$bg" 2>/dev/null; hrc=$?; fi
+  check "eperm owner heavy: exit 75 and slot kept, command not run" '[ "$hrc" = 75 ] && [ -d "$PIHEAVYDIR/h1" ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = 1 ] && [ ! -e "$C/heavy.ran" ]' ""
+}
+
+t_doc_reap_eperm() {
+  local readme=$HERE/README.md
+  check "doc reap eperm: README says pid cannot be signalled for lack of permission is treated as live" 'grep -qi "permission" "$readme" && grep -qi "treated as live" "$readme"' ""
+  return 0
+}
+
+
+t_signal_timing_term_between_slot_mkdir_and_pid() {
+  local real bg rc i ppid
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<EOSM6
+#!/bin/bash
+_real="$real"
+"\$_real" "\$@"; _rc=\$?
+for _a in "\$@"; do
+  case \$_a in
+    */slots/s[0-9]*)
+      if [ ! -e "$C/mkgate.done" ]; then
+        : > "$C/mkgate.done"
+        _n=0
+        while [ ! -e "$C/mkgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+      fi
+      ;;
+  esac
+done
+exit \$_rc
+EOSM6
+  chmod +x "$C/shim/mkdir"
+  rm -f "$C/mkgate.done" "$C/mkgate.go"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/mkgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  check "term in slot mkdir: mkdir gate hit" '[ -e "$C/mkgate.done" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  [ -z "$ppid" ] && ppid=$bg
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in slot mkdir: pirun pid known" '[ -n "$ppid" ] && [ "$ppid" != 0 ]' "$C/out"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/mkgate.go"
+  set +m
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  check "term in slot mkdir: .exit 143 (rc 143)" '[ "$rc" = 143 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term in slot mkdir: no s* left before second run" '_no_slots "$PISLOTS"' "$C/out"
+  i=0; while [ $i -lt 10 ]; do sleep 0.2; i=$((i+1)); done
+  PISLOTGRACE=1 PIHARDCAP=1 runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "term in slot mkdir: second run exit 0 and no s* left" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ] && _no_slots "$PISLOTS"' "$C/o2"
+}
+
+t_signal_timing_term_in_failed_slot_mkdir_keeps_owner() {
+  local real bg rc i ppid holder exited nos2 d
+  real=$(command -v mkdir)
+  sleep 60 & holder=$!; echo "$holder" >> "$C/pids"
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$holder" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<EOSMG
+#!/bin/bash
+_real="$real"
+"\$_real" "\$@"; _rc=\$?
+for _a in "\$@"; do
+  case \$_a in
+    */slots/s[0-9]*)
+      if [ ! -e "$C/mkgate.done" ]; then
+        : > "$C/mkgate.done"
+        _n=0
+        while [ ! -e "$C/mkgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+      fi
+      ;;
+  esac
+done
+exit \$_rc
+EOSMG
+  chmod +x "$C/shim/mkdir"
+  rm -f "$C/mkgate.done" "$C/mkgate.go"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/mkgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  check "guard failed mkdir: mkdir gate hit" '[ -e "$C/mkgate.done" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  [ -z "$ppid" ] && ppid=$bg
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "guard failed mkdir: pirun pid known" '[ -n "$ppid" ] && [ "$ppid" != 0 ]' "$C/out"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/mkgate.go"
+  set +m
+  exited=0
+  if _wait_bg "$bg" 75; then exited=1; wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  check "guard failed mkdir: pirun exits 143 within 15s" '[ "$exited" = 1 ] && [ "$rc" = 143 ]' "$C/out"
+  check "guard failed mkdir: .exit 143 reason killed signal TERM" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ]' "$C/out"
+  check "guard failed mkdir: held s1 kept with live holder pid" '[ -d "$PISLOTS/s1" ] && [ "$(cat "$PISLOTS/s1/pid" 2>/dev/null)" = "$holder" ] && kill -0 "$holder" 2>/dev/null' "$C/out"
+  nos2=1; for d in "$PISLOTS"/s[2-9]* "$PISLOTS"/s[0-9][0-9]*; do [ -e "$d" ] && nos2=0; done
+  check "guard failed mkdir: no s2 or later dir" '[ "$nos2" = 1 ]' "$C/out"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+}
+
+
+t_signal_timing_sigkill_after_slot_take() {
+  local real bg rc i ppid
+  real=$(command -v date)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/date" <<EOSD7
+#!/bin/bash
+_real="$real"
+if [ -e "$C/dategate" ]; then
+  _has=0
+  for _d in "$PISLOTS"/s*; do [ -e "\$_d" ] && _has=1; done
+  if [ "\$_has" = 1 ]; then
+    : > "$C/dategate.hit"
+    _n=0
+    while [ -e "$C/dategate" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+  fi
+fi
+exec "\$_real" "\$@"
+EOSD7
+  chmod +x "$C/shim/date"
+  : > "$C/dategate"; rm -f "$C/dategate.hit"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/dategate.hit" ]; do sleep 0.2; i=$((i+1)); done
+  check "sigkill after slot_take: date gate hit (t0 after slot_take, before spawn)" '[ -e "$C/dategate.hit" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  [ -z "$ppid" ] && ppid=$bg
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  rm -f "$C/dategate"
+  set +m
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  _wait_exit "$C/out.exit" 100
+  check "sigkill after slot_take: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "sigkill after slot_take: no s* left in slots" '_no_slots "$PISLOTS"' "$C/out"
+}
+
+
+t_validate_pislots_unusable_fails_fast() {
+  local bg rc
+  printf 'x' > "$C/file"
+  PISLOTS=$C/file/slots runp --out "$C/o1" --prompt finish >"$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o1" "$bg"; rc=$?; fi
+  check "unusable PISLOTS: exit 125 and .exit 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ]' "$C/o1"
+  check "unusable PISLOTS: reason launch-failed" '[ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "unusable PISLOTS: .stderr names the dir" 'grep -q "$C/file/slots" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  PISLOTS=$C/slots2 PISTATE=$C/file/state runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  check "unusable PISTATE: exit 125 and .exit 125" '[ "$rc" = 125 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 125 ]' "$C/o2"
+  check "unusable PISTATE: reason launch-failed" '[ "$(field $C/o2 reason)" = launch-failed ]' "$C/o2"
+  check "unusable PISTATE: .stderr names the dir" 'grep -q "$C/file/state" "$C/o2.stderr" 2>/dev/null' "$C/o2"
+}
+
+t_doc_unusable_dirs() {
+  local readme=$HERE/README.md row
+  row=$(grep "125" "$readme" 2>/dev/null | grep -i "unusable" | head -1)
+  check "doc unusable: README 125 row names unusable PISLOTS or PISTATE" '[ -n "$row" ] && { printf "%s" "$row" | grep -q "PISLOTS" || printf "%s" "$row" | grep -q "PISTATE"; }' ""
+  return 0
+}
+
+
+t_slot_timing_dead_owner_reclaimed() {
+  local bg rc
+  _dead_pid
+  mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
+  PIPOOLSTART=1 runp --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "dead owner: exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  check "dead owner: no s* left" '_no_slots "$PISLOTS"' "$C/out"
+}
+
+t_retry_timing_slot_free_during_backoff() {
+  local bg rc i seen
+  runp --retry-on 503 --backoff 6 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 100 ]; do grep -q "retry in 6s" "$C/out.model" 2>/dev/null && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "slot free during backoff: backoff line seen" '[ "$seen" = 1 ]' "$C/out"
+  check "slot free during backoff: no s* dir during backoff" '_no_slots "$PISLOTS"' "$C/out"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  check "slot free during backoff: completes exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+}
+
+
+t_exit_sandbox_codes_launch_failed() {
+  local rc code
+  mkdir -p "$C/sbshim"
+  for code in 65 71; do
+    printf '#!/bin/bash\nexit %s\n' "$code" > "$C/sbshim/sandbox-exec"; chmod +x "$C/sbshim/sandbox-exec"
+    PATH="$C/sbshim:$PATH" "$PIRUN" --out "$C/o_$code" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >"$C/run_$code.log" 2>&1; rc=$?
+    check "sandbox $code: pirun exit $code" '[ "$rc" = "$code" ]' "$C/o_$code"
+    check "sandbox $code: .exit $code" '[ "$(cat $C/o_${code}.exit 2>/dev/null)" = "$code" ]' "$C/o_$code"
+    check "sandbox $code: record exit $code" '[ "$(field $C/o_$code exit)" = "$code" ]' "$C/o_$code"
+    check "sandbox $code: reason launch-failed" '[ "$(field $C/o_$code reason)" = launch-failed ]' "$C/o_$code"
+    check "sandbox $code: signal null or empty" '[ -z "$(field $C/o_$code signal)" ]' "$C/o_$code"
+    check "sandbox $code: events missing or empty" '[ ! -s "$C/o_${code}.events.jsonl" ]' "$C/o_$code"
+  done
+  runp --out "$C/o_ev" --prompt exit65ev; rc=$?
+  check "sandbox 65ev guard: .exit 65 reason error" '[ "$rc" = 65 ] && [ "$(cat $C/o_ev.exit 2>/dev/null)" = 65 ] && [ "$(field $C/o_ev reason)" = error ]' "$C/o_ev"
+}
+
+
+t_exit_126_127_after_events_error() {
+  local rc
+  runp --out "$C/o126ev" --prompt exit126ev; rc=$?
+  check "126ev: exit 126 reason error" '[ "$rc" = 126 ] && [ "$(cat $C/o126ev.exit 2>/dev/null)" = 126 ] && [ "$(field $C/o126ev reason)" = error ]' "$C/o126ev"
+  runp --out "$C/o127ev" --prompt exit127ev; rc=$?
+  check "127ev: exit 127 reason error" '[ "$rc" = 127 ] && [ "$(cat $C/o127ev.exit 2>/dev/null)" = 127 ] && [ "$(field $C/o127ev reason)" = error ]' "$C/o127ev"
+  runp --out "$C/o126" --prompt exit126; rc=$?
+  check "126 guard no events: launch-failed" '[ "$rc" = 126 ] && [ "$(field $C/o126 reason)" = launch-failed ]' "$C/o126"
+}
+
+
+t_exit_fast_124_error() {
+  local rc
+  runp --out "$C/o124" --timeout 30 --prompt exit124; rc=$?
+  check "fast124: exit 124 reason error signal empty" '[ "$rc" = 124 ] && [ "$(cat $C/o124.exit 2>/dev/null)" = 124 ] && [ "$(field $C/o124 reason)" = error ] && [ -z "$(field $C/o124 signal)" ]' "$C/o124"
+}
+
+
+t_exit_big_codes_error() {
+  local rc
+  runp --out "$C/o200" --prompt exit200; rc=$?
+  check "big200: exit 200 reason error signal empty" '[ "$rc" = 200 ] && [ "$(cat $C/o200.exit 2>/dev/null)" = 200 ] && [ "$(field $C/o200 reason)" = error ] && [ -z "$(field $C/o200 signal)" ]' "$C/o200"
+  runp --out "$C/o255" --prompt exit255; rc=$?
+  check "big255: exit 255 reason error signal empty" '[ "$rc" = 255 ] && [ "$(cat $C/o255.exit 2>/dev/null)" = 255 ] && [ "$(field $C/o255 reason)" = error ] && [ -z "$(field $C/o255 signal)" ]' "$C/o255"
+}
+
+t_exit_segv_killed() {
+  local rc
+  runp --out "$C/osegv" --prompt segv; rc=$?
+  check "segv retrospective: exit 139 reason killed signal SEGV" '[ "$rc" = 139 ] && [ "$(cat $C/osegv.exit 2>/dev/null)" = 139 ] && [ "$(field $C/osegv reason)" = killed ] && [ "$(field $C/osegv signal)" = SEGV ]' "$C/osegv"
+}
+
+t_exit_usr_signals_killed() {
+  local rc
+  runp --out "$C/ousr1" --prompt usr1; rc=$?
+  check "usr1: exit 158 reason killed signal USR1" '[ "$rc" = 158 ] && [ "$(cat $C/ousr1.exit 2>/dev/null)" = 158 ] && [ "$(field $C/ousr1 reason)" = killed ] && [ "$(field $C/ousr1 signal)" = USR1 ]' "$C/ousr1"
+  runp --out "$C/ousr2" --prompt usr2; rc=$?
+  check "usr2: exit 159 reason killed signal USR2" '[ "$rc" = 159 ] && [ "$(cat $C/ousr2.exit 2>/dev/null)" = 159 ] && [ "$(field $C/ousr2 reason)" = killed ] && [ "$(field $C/ousr2 signal)" = USR2 ]' "$C/ousr2"
+}
+
+
+t_doc_exit_map() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc exit map: readme exists" 'false' ""; return; }
+  check "doc exit map: timeout is 124 or 137 once bound reached" 'grep -qE "timeout.*124 or 137.*bound|124 or 137.*bound.*reached|124.*137.*elapsed.*TO|timeout.*124.*137.*once the bound" "$readme"' ""
+  check "doc exit map: launch-failed 65 71 125 126 127 with no events" 'grep -qE "launch-failed.*65.*71.*125.*126.*127.*no events|65, 71, 125, 126 or 127 with no events" "$readme"' ""
+  check "doc exit map: killed is 128 plus signal 129 to 159" 'grep -qE "killed.*128 plus.*129 to 159|128 plus the signal number \\(129 to 159\\)" "$readme"' ""
+  check "doc exit map: other codes give error" 'grep -qE "other codes.*error|Other.*codes.*error" "$readme"' ""
+  check "doc exit map: Other codes pass through stays" 'grep -q "Other codes pass through from pi" "$readme"' ""
+}
+
+t_doc_signal_forward_term() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc sigfwd: readme exists" 'false' ""; return; }
+  check "doc sigfwd: README says TERM to pi for any trapped signal" 'grep -qE "sends? .?TERM.? to pi.*(any|each|whichever) of these|any of these signals.*TERM.? to pi" "$readme"' ""
+  check "doc sigfwd: README still says pi killed after 10 seconds for trapped signals" 'grep -q "killed after 10 seconds" "$readme" && grep -qE "TERM.*process group.*killed after 10 seconds|sends? .?TERM.? to pi" "$readme"' ""
+  return 0
+}
+
+t_doc_sweep_leftover() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc sweep: readme exists" 'false' ""; return; }
+  check "doc sweep: README says pi left in its process group is swept" 'grep -qE "pi left .*process group" "$readme"' ""
+  check "doc sweep: README says KILL 2 seconds after TERM" 'grep -qE "KILL.{0,40}2 seconds" "$readme"' ""
+  return 0
+}
+
+t_slot_mkdir_error_fails_fast() {
+  local real bg rc i exited early noslots lockheld
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<EOSM8
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISLOTS"/s[0-9]*)
+      _base=\${_a##*/}
+      case \$_base in s[0-9]*)
+        case \${_base#s} in ''|*[!0-9]*) :;; *) echo "mkdir: cannot create directory \$_a: Permission denied" >&2; exit 1;; esac;;
+      esac
+      ;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSM8
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; early=0; i=0
+  while [ $i -lt 50 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; early=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  if [ $exited = 0 ]; then
+    i=0
+    while [ $i -lt 50 ]; do
+      if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+      sleep 0.2; i=$((i+1))
+    done
+  fi
+  if kill -0 "$bg" 2>/dev/null; then
+    exited=0
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  # ppid from records for lock/cleanup checks (read from own case records only)
+  i=0
+  while [ $i -lt 25 ] && [ -z "$(field $C/o1 pid 2>/dev/null)" ]; do sleep 0.2; i=$((i+1)); done
+  noslots=1; for _d in "$PISLOTS"/s*; do [ -e "$_d" ] && noslots=0; done
+  lockheld=0; [ -e "$PISTATE/pools/codex_m1.lock" ] && lockheld=1
+  # pool lock name is $PSF.lock = $PISTATE/pools/<pool>.lock ; check that dir absent
+  check "slot mkdir error: pirun exited by itself within 10s (not looping at 20s)" '[ "$early" = 1 ]' "$C/o1"
+  check "slot mkdir error: exit 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "slot mkdir error: reason launch-failed" '[ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "slot mkdir error: no s* under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+  check "slot mkdir error: pool lock not left held" '[ "$lockheld" = 0 ]' "$C/o1"
+  check "slot mkdir error: pi never started (FAKELOG missing)" '[ ! -e "$FAKELOG" ]' "$C/o1"
+  check "slot mkdir error: stderr names the dir" 'grep -q "$PISLOTS" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+}
+
+t_lock_pool_lock_unmakeable_fails_fast() {
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE/pools"
+  cat > "$C/shim/mkdir" <<EOSL1
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/pools/codex_m1.lock") echo "mkdir: \$_a: Permission denied" >&2; exit 1;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL1
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock pool: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock pool: rc 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "lock pool: state ended reason launch-failed" '[ "$(field $C/o1 state)" = ended ] && [ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "lock pool: stderr cannot take lock" 'grep -q "cannot take lock $PISTATE/pools/codex_m1.lock" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  check "lock pool: no lock dir under PISTATE" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock pool: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_cpu_lock_unmakeable_fails_fast() {
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE"
+  cat > "$C/shim/mkdir" <<EOSL2
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/cpu.lock") echo "mkdir: \$_a: Permission denied" >&2; exit 1;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL2
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock cpu: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock cpu: rc 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "lock cpu: state ended reason launch-failed" '[ "$(field $C/o1 state)" = ended ] && [ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "lock cpu: stderr cannot take lock" 'grep -q "cannot take lock $PISTATE/cpu.lock" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  check "lock cpu: no lock dir under PISTATE (PSF.lock also gone)" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock cpu: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_starts_lock_unmakeable_fails_fast() {
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE"
+  cat > "$C/shim/mkdir" <<EOSL3
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/starts.lock") echo "mkdir: \$_a: Permission denied" >&2; exit 1;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL3
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock starts: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock starts: rc 125 .exit 125 record 125" '[ "$rc" = 125 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 125 ] && [ "$(field $C/o1 exit)" = 125 ]' "$C/o1"
+  check "lock starts: state ended reason launch-failed" '[ "$(field $C/o1 state)" = ended ] && [ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "lock starts: stderr cannot take lock" 'grep -q "cannot take lock $PISTATE/starts.lock" "$C/o1.stderr" 2>/dev/null' "$C/o1"
+  check "lock starts: no lock dir under PISTATE (PSF.lock released)" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock starts: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_pool_halve_skips_state_and_retries() {
+  # Shim fails the pool lock from its 2nd mkdir (1st is slot_take) through the 31st:
+  # pool_halve lk exhausts its 20 misses (2..21) and gives up, while the try-2
+  # slot_take succeeds at 32 after 10 misses.
+  local real bg rc i exited ppid nolocks noslots d
+  real=$(command -v mkdir)
+  mkdir -p "$C/shim" "$PISTATE/pools"
+  printf '0\n' > "$C/poolcount"
+  cat > "$C/shim/mkdir" <<EOSL4
+#!/bin/bash
+_real="$real"
+for _a in "\$@"; do
+  case \$_a in
+    "$PISTATE/pools/codex_m1.lock")
+      _n=\$(cat "$C/poolcount" 2>/dev/null || echo 0)
+      case \$_n in ''|*[!0-9]*) _n=0;; esac
+      _n=\$((_n+1)); printf '%s\n' "\$_n" > "$C/poolcount"
+      if [ "\$_n" -ge 2 ] && [ "\$_n" -le 31 ]; then echo "mkdir: \$_a: Permission denied" >&2; exit 1; fi
+      ;;
+  esac
+done
+exec "\$_real" "\$@"
+EOSL4
+  chmod +x "$C/shim/mkdir"
+  set -m
+  PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt flaky --retry-on 503 --tries 3 --backoff 1 >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o1" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock halve: exited by itself within 15s" '[ "$exited" = 1 ]' "$C/o1"
+  check "lock halve: rc 0 .exit 0 record 0" '[ "$rc" = 0 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 0 ] && [ "$(field $C/o1 exit)" = 0 ]' "$C/o1"
+  check "lock halve: reason finished tries 2 (try 2 ran)" '[ "$(field $C/o1 reason)" = finished ] && [ "$(field $C/o1 tries)" = 2 ]' "$C/o1"
+  check "lock halve: model pool state not updated line" 'grep -q "pool state not updated: cannot take lock $PISTATE/pools/codex_m1.lock" "$C/o1.model" 2>/dev/null' "$C/o1"
+  check "lock halve: model retry in line" 'grep -q "retry in" "$C/o1.model" 2>/dev/null' "$C/o1"
+  check "lock halve: try1 archive has 503" '[ -s "$C/o1.try1.events.jsonl" ] && grep -q "503" "$C/o1.try1.events.jsonl" 2>/dev/null' "$C/o1"
+  check "lock halve: final events stop" '[ -s "$C/o1.events.jsonl" ] && grep -q "\"stopReason\":\"stop\"" "$C/o1.events.jsonl" 2>/dev/null' "$C/o1"
+  check "lock halve: no lock dir under PISTATE" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock halve: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+t_lock_contention_still_waits() {
+  # Guard: a pool lock held by a live pid is contention, not an unmakeable lock.
+  local bg rc i exited still ppid holder nolocks noslots d
+  sleep 30 & holder=$!; echo "$holder" >> "$C/pids"
+  mkdir -p "$PISTATE/pools/codex_m1.lock"
+  printf '%s\n' "$holder" > "$PISTATE/pools/codex_m1.lock/pid"
+  set -m
+  runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; i=0
+  while [ $i -lt 25 ]; do ppid=$(field "$C/o1" pid 2>/dev/null); [ -n "$ppid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  i=0; while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+  still=0; if kill -0 "$bg" 2>/dev/null && [ ! -e "$C/o1.exit" ]; then still=1; fi
+  rm -rf "${PISTATE:?}/pools/codex_m1.lock"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  exited=0; i=0
+  while [ $i -lt 75 ]; do
+    if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  if kill -0 "$bg" 2>/dev/null; then
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+    kill -KILL "$bg" 2>/dev/null
+  fi
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  nolocks=1; for d in "$PISTATE"/*.lock "$PISTATE"/pools/*.lock; do [ -e "$d" ] && nolocks=0; done
+  noslots=1; for d in "$PISLOTS"/s*; do [ -e "$d" ] && noslots=0; done
+  check "lock contention: still waiting after 3s (not exited 125)" '[ "$still" = 1 ]' "$C/o1"
+  check "lock contention: finishes rc 0 after release" '[ "$exited" = 1 ] && [ "$rc" = 0 ] && [ "$(cat $C/o1.exit 2>/dev/null)" = 0 ]' "$C/o1"
+  check "lock contention: reason finished" '[ "$(field $C/o1 reason)" = finished ]' "$C/o1"
+  check "lock contention: no lock dir under PISTATE" '[ "$nolocks" = 1 ]' "$C/o1"
+  check "lock contention: no slot dir under PISLOTS" '[ "$noslots" = 1 ]' "$C/o1"
+}
+
+
+t_report_aborted_and_model_error() {
+  local rc
+  runp --out "$C/oab" --prompt aborted; rc=$?
+  check "aborted: reason cut-off-aborted exit 0" '[ "$rc" = 0 ] && [ "$(field $C/oab reason)" = cut-off-aborted ] && [ "$(field $C/oab exit)" = 0 ]' "$C/oab"
+  runp --out "$C/oerr" --prompt modelerror; rc=$?
+  check "modelerror: reason model-error" '[ "$(field $C/oerr reason)" = model-error ]' "$C/oerr"
+}
+
+t_signal_timing_int_hup_exit_gone_free() {
+  local sig num want bg ppid childpid rc i gone noslots _glimit _qlimit quick
+  set -m
+  for sig in INT HUP; do
+    num=$(kill -l $sig); want=$((128+num))
+    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    bg=$!; echo "$bg" >> "$C/pids"
+    childpid=; i=0
+    while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$C/o_$sig" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "inthup $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    _qlimit=100; [ "$sig" = HUP ] && _qlimit=25; quick=0; i=0
+    while [ $i -lt $_qlimit ]; do [ -e "$C/o_$sig.exit" ] && { quick=1; break; }; sleep 0.2; i=$((i+1)); done
+    check "inthup $sig: .exit promptly after signal (HUP<5s INT<20s)" '[ "$quick" = 1 ]' "$C/o_$sig"
+    i=0; while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0; i=0
+    _glimit=75; [ "$sig" = HUP ] && _glimit=25
+    while [ $i -lt $_glimit ]; do if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+    noslots=0; if _no_slots "$PISLOTS"; then noslots=1; fi
+    check "inthup $sig: .exit $want rc $want record exit equal" '[ "$(cat $C/o_${sig}.exit 2>/dev/null)" = "$want" ] && [ "$rc" = "$want" ] && [ "$(field $C/o_$sig exit)" = "$want" ]' "$C/o_$sig"
+    check "inthup $sig: reason killed signal $sig" '[ "$(field $C/o_$sig reason)" = killed ] && [ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
+    check "inthup $sig: fake gone within 15s" '[ "$gone" = 1 ]' "$C/o_$sig"
+    check "inthup $sig: no slot left within 15s" '[ "$noslots" = 1 ]' "$C/o_$sig"
+  done
+  set +m
+}
+
+t_signal_timing_forward_term() {
+  local sig num want bg ppid childpid rc i
+  set -m
+  for sig in INT USR1; do
+    num=$(kill -l $sig); want=$((128+num))
+    rm -f "${FAKECOUNT:?}.sig"
+    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    bg=$!; echo "$bg" >> "$C/pids"
+    childpid=; i=0
+    while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$C/o_$sig" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "fwdterm $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    i=0; while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    check "fwdterm $sig: pi got TERM (sig file has term)" 'grep -qx term "$FAKECOUNT.sig" 2>/dev/null' "$C/o_$sig"
+    check "fwdterm $sig: .exit $want rc $want record exit equal" '[ "$(cat $C/o_${sig}.exit 2>/dev/null)" = "$want" ] && [ "$rc" = "$want" ] && [ "$(field $C/o_$sig exit)" = "$want" ]' "$C/o_$sig"
+    check "fwdterm $sig: reason killed signal $sig" '[ "$(field $C/o_$sig reason)" = killed ] && [ "$(field $C/o_$sig signal)" = "$sig" ]' "$C/o_$sig"
+  done
+  set +m
+}
+
+t_sweep_leftover_descendants() {
+  local rc orphan i gone noslots
+  runp --out "$C/o" --prompt orphan; rc=$?
+  orphan=$(cat "$FAKECOUNT.orphan" 2>/dev/null)
+  [ -n "$orphan" ] && echo "$orphan" >> "$C/pids"
+  check "sweep: orphan pid recorded" '[ -n "$orphan" ]' "$C/o"
+  gone=0; i=0
+  while [ $i -lt 10 ]; do if [ -z "$orphan" ] || ! kill -0 "$orphan" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ "$gone" = 0 ] && [ -n "$orphan" ]; then kill -KILL "$orphan" 2>/dev/null; fi
+  noslots=0; if _no_slots "$PISLOTS"; then noslots=1; fi
+  check "sweep: orphan gone within 2s after pirun returned" '[ "$gone" = 1 ]' "$C/o"
+  check "sweep: rc .exit and record exit 0 reason finished" '[ "$rc" = 0 ] && [ "$(cat $C/o.exit 2>/dev/null)" = 0 ] && [ "$(field $C/o exit)" = 0 ] && [ "$(field $C/o reason)" = finished ]' "$C/o"
+  check "sweep: no slot dirs left" '[ "$noslots" = 1 ]' "$C/o"
+}
+
+t_signal_timing_term_in_spawn_gap() {
+  local bg rc i fakepid gone noslots sawexit pgid mypgid
+  cat > "$C/gap.hook" <<GAPEOF
+_gap_h4() {
+  case "\$0" in */pirun.sh) :;; *) return;; esac
+  case "\$BASH_COMMAND" in 'CHILD=\$!'*) :;; *) return;; esac
+  mkdir "$C/gap.once" 2>/dev/null || return
+  sleep 1
+  kill -TERM \$\$
+}
+trap '_gap_h4' DEBUG
+GAPEOF
+  set -m
+  export BASH_ENV="$C/gap.hook"
+  runp --out "$C/o" --prompt slowpid >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  unset BASH_ENV
+  sawexit=0; i=0
+  while [ $i -lt 100 ]; do [ -e "$C/o.exit" ] && { sawexit=1; break; }; sleep 0.2; i=$((i+1)); done
+  i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  fakepid=$(cat "$FAKECOUNT.pid" 2>/dev/null)
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
+  sleep 3
+  gone=0; if [ -n "$fakepid" ] && ! kill -0 "$fakepid" 2>/dev/null; then gone=1; fi
+  noslots=0; if _no_slots "$PISLOTS"; then noslots=1; fi
+  check "spawn-gap: hook fired (gap.once exists)" '[ -e "$C/gap.once" ]' "$C/o"
+  check "spawn-gap: fake pid gone 3s after .exit" '[ "$gone" = 1 ]' "$C/o"
+  check "spawn-gap: .exit 143 record exit 143 reason killed signal TERM" '[ "$(cat $C/o.exit 2>/dev/null)" = 143 ] && [ "$(field $C/o exit)" = 143 ] && [ "$(field $C/o reason)" = killed ] && [ "$(field $C/o signal)" = TERM ]' "$C/o"
+  check "spawn-gap: no slot dirs left" '[ "$noslots" = 1 ]' "$C/o"
+  if [ -n "$fakepid" ] && kill -0 "$fakepid" 2>/dev/null; then
+    pgid=$(ps -o pgid= -p "$fakepid" 2>/dev/null | tr -d ' ')
+    mypgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    kill -KILL "$fakepid" 2>/dev/null
+    if [ -n "$pgid" ] && [ "$pgid" != "$mypgid" ]; then kill -KILL -- -"$pgid" 2>/dev/null; fi
+  fi
+}
+
+t_sandbox_deny_profile_applied() {
+  local rc
+  if ! _sandbox_ok; then
+    check "deny profile: skip (no real sandbox-exec)" 'true' ""
+    return 0
+  fi
+  printf '(version 1)\n(allow default)\n(deny file-write* (subpath "%s"))\n' "$C/wd" > "$C/deny.sb"
+  runp --out "$C/odeny" --sandbox "$C/deny.sb" --prompt writewd; rc=$?
+  check "deny profile: rc 0" '[ "$rc" = 0 ]' "$C/odeny"
+  check "deny profile: probe file not created" '[ ! -e "$C/wd/deny-probe" ] && ! grep -q "\"writewd\":\"ok\"" "$C/odeny.events.jsonl" 2>/dev/null' "$C/odeny"
+}
+
+t_sandbox_probe_works() {
+  local rc
+  check "sandbox probe: succeeds with a working sandbox-exec" 'PATH="$_libdir/testbin:$PATH" _sandbox_ok' ""
+  if sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then
+    runp --out "$C/oprobe" --prompt finish >/dev/null 2>&1; rc=$?
+    check "sandbox probe: no shim on PATH when real sandbox works" '! grep -q "/testbin" "$FAKELOG.path" 2>/dev/null' "$C/oprobe"
+  else
+    check "sandbox probe: skip (real sandbox-exec cannot run here)" 'true' ""
+  fi
+}
+
+t_signal_timing_sigkill_report_written() {
+  local bg ppid rc i childpid gone sawreport
+  cat > "$C/count.py" <<PYEOF
+import sys
+print("events", sum(1 for _ in open(sys.argv[1])))
+PYEOF
+  set -m
+  runp --out "$C/out" --report "$C/count.py" --prompt slow >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  childpid=; i=0
+  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$C/out" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigkill report: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  wait "$bg" 2>/dev/null; rc=$?
+  gone=0; sawreport=0; i=0
+  while [ $i -lt 100 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; fi
+    if [ -s "$C/out.report.md" ]; then sawreport=1; fi
+    [ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$gone" = 1 ] && [ "$sawreport" = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+  check "sigkill report: .exit 137 after report non-empty" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ -s "$C/out.report.md" ]' "$C/out"
+  check "sigkill report: fake gone" '[ "$gone" = 1 ]' "$C/out"
+  check "sigkill report: reason killed KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+}
+
+t_signal_timing_term_stubborn_child() {
+  local bg ppid childpid fakepid rc i gone quick
+  set -m
+  runp --out "$C/out" --timeout 60 --prompt termignore >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  childpid=; i=0
+  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$C/out" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  fakepid=
+  i=0; while [ $i -lt 100 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
+  check "term stubborn: child seen" '[ -n "$childpid" ] && [ -n "$fakepid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  quick=0; i=0; while [ $i -lt 100 ]; do [ -e "$C/out.exit" ] && { quick=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "term stubborn: .exit within 20s of TERM" '[ "$quick" = 1 ]' "$C/out"
+  i=0; while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+  i=0; while [ $i -lt 50 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  set +m
+  gone=0; i=0
+  while [ $i -lt 75 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+  check "term stubborn: .exit 143 within 20s" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term stubborn: reason killed signal TERM rc 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$rc" = 143 ]' "$C/out"
+  check "term stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
+}
+
+# _stubborn_child_pids OUTPREFIX BG PIDSFILE LOOPS
+# Poll .stop for pirun child/pid and the pids file for the fake pid; set
+# globals childpid, ppid, fakepid. BG is the runp background pid.
+# The fake pid comes from what the fake wrote to PIDSFILE (skipping BG,
+# ppid and childpid); never take the last pids line as the child.
+_stubborn_child_pids() {
+  local _out=$1 _bg=$2 _pids=$3 _loops=$4 _i _q
+  childpid=; _i=0
+  while [ $_i -lt "$_loops" ]; do childpid=$(field "$_out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; _i=$((_i+1)); done
+  [ -n "$childpid" ] && echo "$childpid" >> "$_pids"
+  ppid=$(field "$_out" pid); [ -n "$ppid" ] && echo "$ppid" >> "$_pids"
+  fakepid=
+  _i=0; while [ $_i -lt 100 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$_bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$_pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; _i=$((_i+1)); done
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$_pids"
+}
+
+t_timeout_timing_stubborn_child_killed() {
+  local bg rc i childpid fakepid gone ppid exited
+  runp --out "$C/out" --timeout 2 --prompt termignore >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  _stubborn_child_pids "$C/out" "$bg" "$C/pids" 50
+  exited=0; i=0
+  while [ $i -lt 250 ]; do if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ $exited = 0 ]; then
+    if [ -n "$ppid" ]; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  gone=0; i=0
+  while [ $i -lt 50 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+  check "timeout stubborn: fake pid seen" '[ -n "$fakepid" ]' "$C/out"
+  check "timeout stubborn: exited within 50s bound" '[ "$exited" = 1 ]' "$C/out"
+  check "timeout stubborn: .exit 137 reason timeout" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$(field $C/out reason)" = timeout ] && [ "$rc" = 137 ]' "$C/out"
+  check "timeout stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
+}
+
+t_model_header_kept() {
+  local rc
+  printf 'model=x effort=high\n' > "$C/out.model"
+  runp --out "$C/out" --prompt finish; rc=$?
+  check "model header: first line kept rc 0" '[ "$rc" = 0 ] && [ "$(head -1 $C/out.model 2>/dev/null)" = "model=x effort=high" ]' "$C/out"
+  check "model header: exactly one slot line" '[ "$(grep -c "^slot" $C/out.model 2>/dev/null)" = 1 ]' "$C/out"
+  printf 'model=x effort=high\n' > "$C/out2.model"
+  echo 0 > "$FAKECOUNT"; rm -f "$FAKECOUNT.mode"
+  runp --out "$C/out2" --prompt flaky --retry-on '"finalError":"503' --tries 2 --backoff 1; rc=$?
+  check "model header retry: first line kept rc 0" '[ "$rc" = 0 ] && [ "$(head -1 $C/out2.model 2>/dev/null)" = "model=x effort=high" ]' "$C/out2"
+  check "model header retry: two? slot lines counted" '[ "$(grep -c "^slot" $C/out2.model 2>/dev/null)" -ge 1 ]' "$C/out2"
+  # retry run appends one slot line per try; assert header still first and at least 2 slot lines
+  check "model header retry: at least two slot lines" '[ "$(grep -c "^slot" $C/out2.model 2>/dev/null)" -ge 2 ]' "$C/out2"
+}
+
+t_retry_timing_backoff_doubles() {
+  local rc
+  runp --out "$C/out" --prompt down --retry-on '"finalError":"503' --tries 3 --backoff 1; rc=$?
+  check "backoff doubles: rc 1" '[ "$rc" = 1 ]' "$C/out"
+  check "backoff doubles: retry in 1s" 'grep -q "retry in 1s" "$C/out.model" 2>/dev/null' "$C/out"
+  check "backoff doubles: retry in 2s" 'grep -q "retry in 2s" "$C/out.model" 2>/dev/null' "$C/out"
+}
+
+t_record_pid_exit_fields() {
+  local rc bg wrc
+  runp --out "$C/out" --prompt finish; rc=$?
+  check "record fields fg: exit 0" '[ "$rc" = 0 ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "record fields fg: pid all digits" 'case "$(field $C/out pid)" in ""|*[!0-9]*) false;; *) true;; esac' "$C/out"
+  if _sandbox_ok; then
+    "$PIRUN" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt fail >"$C/run.log" 2>&1 &
+  else
+    PATH="$_libdir/testbin:$PATH" "$PIRUN" --out "$C/out2" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt fail >"$C/run.log" 2>&1 &
+  fi
+  bg=$!; echo "$bg" >> "$C/pids"
+  wait "$bg" 2>/dev/null; wrc=$?
+  check "record fields bg: pid equals bg pid" '[ "$(field $C/out2 pid)" = "$bg" ]' "$C/out2"
+  check "record fields bg: exit equals waited status and .exit" '[ "$(field $C/out2 exit)" = "$wrc" ] && [ "$(field $C/out2 exit)" = "$(cat $C/out2.exit 2>/dev/null)" ] && [ -n "$wrc" ]' "$C/out2"
+}
+
+t_retry_nonmatching_not_retried() {
+  local rc
+  runp --out "$C/out" --prompt down --retry-on 'nomatch-ere' --tries 3 --backoff 1; rc=$?
+  check "nonmatching: tries 1" '[ "$(field $C/out tries)" = 1 ]' "$C/out"
+  check "nonmatching: exit 1" '[ "$rc" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 1 ]' "$C/out"
+  check "nonmatching: no try1 archive" '[ ! -e "$C/out.try1.events.jsonl" ]' "$C/out"
+  check "nonmatching: events non-empty" '[ -s "$C/out.events.jsonl" ]' "$C/out"
+}
+
+t_contract_lane_style_args() {
+  # Characterization case (retrospective coverage, not a red/green cycle):
+  # the lane launchers call pirun with the whole argument shape at once
+  # (multi-line --prompt "$(cat BRIEF)", --report, --retry-on/--tries/
+  # --backoff together and `-- --freehand`). This pins that contract
+  # against the fake pi; the behaviour already exists in pirun.sh, so
+  # load-bearing proof is by mutant (see tdd/mutants/contract-*.patch),
+  # not by a failing run on unmodified pirun.
+  local rc
+  # Brief: first line starts with -, second with @, contains a double
+  # quote, a single quote and a literal $HOME, a blank line before the
+  # last line and a trailing blank line at EOF; last word is flaky.
+  printf '%s\n' '- lane "brief" with $HOME literal and a single'\''quote' '@second line' 'third body line' '' 'closing word flaky' '' > "$C/brief.md"
+  printf 'import sys\nprint("contract-report", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py"
+  # Expected stdin, byte for byte: "$(cat brief.md)" strips the trailing
+  # blank line (all trailing newlines), pirun's <<< "$P" adds exactly one
+  # newline, and the fake stores stdin verbatim in $FAKELOG.stdin (its
+  # one-trailing-newline strip applies only to its internal mode word).
+  printf '%s' "$(cat "$C/brief.md")" > "$C/expected-stdin"
+  printf '\n' >> "$C/expected-stdin"
+  grep -v '^$' "$C/brief.md" > "$C/brief-nonblank.txt"
+  # unset ambient PI_FREEHAND so the env check proves pirun sets it (lane shells export it)
+  ( unset PI_FREEHAND; FAKELOG="$C/argv" FAKECOUNT="$C/count" runp --out "$C/L" --report "$C/extract.py" --retry-on '"finalError":"503' --tries 4 --backoff 1 --prompt "$(cat "$C/brief.md")" -- --freehand >/dev/null 2>&1 ); rc=$?
+  check "contract lane: rc 0 .exit 0 record exit 0" '[ $rc = 0 ] && [ "$(cat $C/L.exit 2>/dev/null)" = 0 ] && [ "$(field $C/L exit)" = 0 ]' "$C/L"
+  check "contract lane: tries 2 after fake 503" '[ "$(field $C/L tries)" = 2 ]' "$C/L"
+  check "contract lane: last try stdin byte-exact brief" 'cmp -s "$C/expected-stdin" "$FAKELOG.stdin"' "$C/L"
+  check "contract lane: no --freehand or brief line in argv" '[ -f "$FAKELOG.args" ] && ! grep -qxF -- "--freehand" "$FAKELOG.args" && ! grep -qF -f "$C/brief-nonblank.txt" -- "$FAKELOG.args"' "$C/L"
+  check "contract lane: env exactly PI_FREEHAND=1" '[ "$(cat $FAKELOG.env 2>/dev/null)" = PI_FREEHAND=1 ]' "$C/L"
+  check "contract lane: report marker in L.report.md" 'grep -Eq "^contract-report [0-9]+ events$" "$C/L.report.md" 2>/dev/null' "$C/L"
+  check "contract lane: try1 events archived" '[ -s "$C/L.try1.events.jsonl" ] && grep -q "503" "$C/L.try1.events.jsonl"' "$C/L"
+}
+
+
+t_env_freehand_inherited_unset() {
+  local rc envcontent
+  PI_FREEHAND=1 runp --prompt finish; rc=$?
+  envcontent=$(cat "$FAKELOG.env" 2>/dev/null)
+  check "freehand inherited: rc0 without --freehand" '[ $rc = 0 ]' "$C/out"
+  check "freehand inherited: no PI_FREEHAND=1 in pi env" '! grep -qx "PI_FREEHAND=1" "$FAKELOG.env" 2>/dev/null && [ "$envcontent" != "PI_FREEHAND=1" ]' "$C/out"
+  runp --out "$C/out2" --prompt finish -- --freehand; rc=$?
+  envcontent=$(cat "$FAKELOG.env" 2>/dev/null)
+  check "freehand inherited: --freehand rc0" '[ $rc = 0 ]' "$C/out2"
+  check "freehand inherited: PI_FREEHAND=1 reaches pi with --freehand" '[ "$envcontent" = "PI_FREEHAND=1" ]' "$C/out2"
+}
+
+t_path_relative_invocation_keeps_shim() {
+  local rc rel pirundir parentdir base shimdir firstpath rerr
+  pirundir=$(cd "$(dirname "$PIRUN")" && pwd -P)
+  parentdir=$(dirname "$pirundir")
+  base=$(basename "$pirundir")
+  rel=./$base/pirun.sh
+  shimdir=$pirundir/shim
+  (
+    cd "$parentdir" || exit 99
+    unset PIHEAVYPATH
+    PIRUN=$rel runp --prompt finish > "$C/run.stdout" 2> "$C/run.err"
+    printf '%s\n' "$?" > "$C/run.rc"
+  )
+  rc=$(cat "$C/run.rc" 2>/dev/null)
+  rerr=$(cat "$C/run.err" 2>/dev/null)
+  firstpath=$(head -1 "$FAKELOG.path" 2>/dev/null)
+  case $firstpath in *:*)
+    firstpath=${firstpath%%:*};;
+  esac
+  check "relative invoked: rc0" '[ "$rc" = 0 ]' "$C/out"
+  check "relative invoked: run.err has no No such file" '! printf "%s" "$rerr" | grep -q "No such file"' "$C/out"
+  check "relative invoked: first PATH entry is shim dir" '[ "$firstpath" = "$shimdir" ]' "$C/out"
+}
+
+t_usage_hold_zero_rejected() {
+  local bg rc exited err reason
+  runp --hold-on 503 --hold 0 --max-hold 5 --prompt down > "$C/run0.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 100; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  reason=$(field "$C/out" reason)
+  err=$(cat "$C/out.stderr" 2>/dev/null)
+  check "hold0: exited within 20s bound" '[ "$exited" = 1 ]' "$C/out"
+  check "hold0: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "hold0: .exit is 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "hold0: reason launch-failed" '[ "$reason" = launch-failed ]' "$C/out"
+  check "hold0: stderr names --hold" 'printf "%s" "$err" | grep -q -- "--hold"' "$C/out"
+  runp --out "$C/out2" --hold-on 503 --hold 1 --max-hold 5 --prompt down > "$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 100; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out2" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  check "hold1: exited within 20s bound" '[ "$exited" = 1 ]' "$C/out2"
+  check "hold1: rc 75" '[ $rc = 75 ]' "$C/out2"
+  check "hold1: reason capacity-exhausted" '[ "$(field $C/out2 reason)" = capacity-exhausted ]' "$C/out2"
+}
+
+t_doc_hold_at_least_one() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hline rline
+  rline=$(grep -F '| `--hold SECS`' "$readme" 2>/dev/null | head -1)
+  hline=$(grep -- "--hold SECS" "$pirun" 2>/dev/null | head -1)
+  if [ -z "$hline" ]; then hline=$(grep -i "hold --hold\|--hold SECS\|hold SECS" "$pirun" 2>/dev/null | head -1); fi
+  check "doc hold>=1: README --hold row says at least 1" 'printf "%s" "$rline" | grep -qE "at least 1|>= 1"' ""
+  check "doc hold>=1: pirun header --hold says at least 1" 'printf "%s" "$hline" | grep -qE "at least 1|>= 1"' ""
+  return 0
+}
+
+t_hold_timing_past_reset_counts_hold() {
+  local bg rc exited started ended_s elapsed reason held holds
+  cat > "$C/pastpi.sh" <<'EOPAST'
+#!/bin/bash
+printf '%s\n' '{"type":"auto_retry_end","success":false,"finalError":"429: quota exhausted. Your usage window resets at 2020-01-01T00:00:00Z."}'
+exit 1
+EOPAST
+  chmod +x "$C/pastpi.sh"
+  started=$(date +%s)
+  runp --pi "$C/pastpi.sh" --hold-on 429 --hold-pad 0 --hold 1 --max-hold 3 --tries 3 --timeout 60 --prompt x > "$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 100; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  ended_s=$(date +%s); elapsed=$((ended_s-started))
+  reason=$(field "$C/out" reason); held=$(field "$C/out" held_secs); holds=$(field "$C/out" holds)
+  check "past reset: exited within 20s" '[ "$exited" = 1 ] && [ $elapsed -le 20 ]' "$C/out"
+  check "past reset: rc 75" '[ $rc = 75 ]' "$C/out"
+  check "past reset: reason quota/capacity-exhausted" '[ "$reason" = quota-exhausted ] || [ "$reason" = capacity-exhausted ]' "$C/out"
+  check "past reset: held_secs at least 1" '[ -n "$held" ] && [ "$held" -ge 1 ]' "$C/out"
+  check "past reset: holds at most 4" '[ -n "$holds" ] && [ "$holds" -le 4 ]' "$C/out"
+}
+
+t_doc_past_reset_holds_one() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh
+  check "doc past reset: README says past reset holds 1" 'grep -qiE "reset.*already past|already past.*1 s|past.*holds 1" "$readme" || grep -qi "already past" "$readme"' ""
+  check "doc past reset: pirun header says past reset holds 1" 'grep -qiE "reset.*already past|already past.*1 s|past.*holds 1" "$pirun" || grep -qi "already past" "$pirun"' ""
+  return 0
+}
+
+t_usage_parse_error_inherited_queued() {
+  local rc err1 err2
+  err1=$(QUEUED=1 runp --bogus x --prompt finish 2>&1 >/dev/null); rc=$?
+  local rc1=$rc
+  err2=$(QUEUED=1 "$PIRUN" --bogus x 2>&1 >/dev/null); rc=$?
+  local rc2=$rc
+  check "queued inherited: runp rc 2" '[ $rc1 = 2 ]' ""
+  check "queued inherited: runp stderr no command not found" '! printf "%s" "$err1" | grep -q "command not found"' ""
+  check "queued inherited: direct rc 2" '[ $rc2 = 2 ]' ""
+  check "queued inherited: direct stderr no command not found" '! printf "%s" "$err2" | grep -q "command not found"' ""
+}
+
+t_usage_parse_error_reused_out_records_exit() {
+  local rc err1 err2
+  runp --prompt finish; rc=$?
+  check "reused parse: first run rc0" '[ $rc = 0 ]' "$C/out"
+  err1=$(runp --timeout --prompt finish 2>&1 >/dev/null); rc=$?
+  check "reused parse1: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "reused parse1: .exit 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "reused parse1: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reused parse1: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "reused parse1: .stderr names finish" 'grep -q "finish" "$C/out.stderr" 2>/dev/null' "$C/out"
+  check "reused parse1: stderr output names finish or needs a value" 'printf "%s" "$err1" | grep -qE "finish|needs a value"' "$C/out"
+  err2=$(runp --bogus x 2>&1 >/dev/null); rc=$?
+  check "reused parse2: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "reused parse2: .exit 2" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "reused parse2: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "reused parse2: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "reused parse2: .stderr names --bogus" 'grep -q -- "--bogus" "$C/out.stderr" 2>/dev/null' "$C/out"
+}
+
+t_signal_timing_term_before_traps() {
+  local bg rc i seen
+  mkdir -p "$C/shim"
+  cat > "$C/shim/mkdir" <<'EOS7'
+#!/bin/bash
+if [ $# -eq 2 ] && [ "$1" = "-p" ] && [ "$2" = "${PISTATE:-}" ] && [ ! -e "$FAKECOUNT.mkdone" ]; then
+  trap '' TERM
+  : > "$FAKECOUNT.mkstarted"
+  : > "$FAKECOUNT.mkdone"
+  sleep 3
+fi
+exec /bin/mkdir "$@"
+EOS7
+  chmod +x "$C/shim/mkdir"
+  # shim needs case paths: bake them (PISTATE env passes through runp? pirun resolves abs; env PISTATE absolute already)
+  rm -f "$FAKECOUNT.mkstarted" "$FAKECOUNT.mkdone"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt finish > "$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; seen=0
+  while [ $i -lt 50 ]; do
+    if [ -e "$FAKECOUNT.mkstarted" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "term before traps: mkdir shim seen" '[ "$seen" = 1 ]' "$C/out"
+  kill -TERM -- -"$bg" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 50 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  if [ ! -e "$C/out.exit" ] && [ -n "$rc" ]; then rc=$(cat "$C/out.exit" 2>/dev/null); fi
+  check "term before traps: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term before traps: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "term before traps: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "term before traps: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+}
+
+t_env_zero_limits_clamped() {
+  local bg rc exited
+  PISTARTS=0 runp --prompt finish > "$C/run1.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 50; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  check "zero limits: PISTARTS=0 finishes rc0" '[ "$exited" = 1 ] && [ $rc = 0 ]' "$C/out"
+  check "zero limits: PISTARTS=0 reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  PIHARDCAP=0 runp --out "$C/out2" --prompt finish > "$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  exited=0
+  if _wait_bg "$bg" 50; then exited=1; fi
+  if [ "$exited" != 1 ]; then _stop_bg "$C/out2" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$exited" = 1 ] || rc=999
+  check "zero limits: PIHARDCAP=0 finishes rc0" '[ "$exited" = 1 ] && [ $rc = 0 ]' "$C/out2"
+  check "zero limits: PIHARDCAP=0 reason finished" '[ "$(field $C/out2 reason)" = finished ]' "$C/out2"
+}
+
+t_doc_zero_limits_count_as_one() {
+  local readme=$HERE/README.md
+  check "doc zero limits: README says below 1 counts as 1" 'grep -qiE "below 1 counts as 1|less than 1 counts as 1|value below 1.*1" "$readme"' ""
+  return 0
+}
+
+t_signal_term_empties_child() {
+  local bg rc i seen childcontent
+  set -m
+  runp --prompt slowpid > "$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; seen=0
+  while [ $i -lt 50 ]; do
+    if [ -s "$FAKECOUNT.pid" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "term empties child: fake pid seen" '[ "$seen" = 1 ]' "$C/out"
+  kill -TERM -- -"$bg" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 50 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  childcontent=$(cat "$C/out.child" 2>/dev/null)
+  check "term empties child: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term empties child: .child empty" '[ ! -s "$C/out.child" ]' "$C/out"
+}
+
+t_doc_ignored_signals_stay_ignored() {
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc ignored signals: readme exists" 'false' ""; return; }
+  check "doc ignored signals: README says non-INT ignored signal stays ignored (HUP/nohup)" 'grep -qiE "other than INT.*ignored|signal.*ignored.*stays ignored|ignored when.*started.*stays ignored|HUP under nohup" "$readme"' ""
+  return 0
+}
+
+t_slots_timing_hardcap_shared_across_pools() {
+  # Two runs in different pools both wait on starts.lock inside slot_take; PIHARDCAP=1
+  # must still hold across pools (the total check and the slot mkdir atomically).
+  local bgA bgB rcA rcB i both holder samples nslots saw2 left
+  sleep 60 & holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir -p "${PISTATE:?}/starts.lock"
+  printf '%s\n' "$holder" > "${PISTATE:?}/starts.lock/pid"
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+sleep 4
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  PIHARDCAP=1 runp --out "$C/oa" --model omniroute/poola/m1 --pi "$C/slowfake.sh" --prompt go >"$C/runA.log" 2>&1 &
+  bgA=$!; echo "$bgA" >> "$C/pids"
+  PIHARDCAP=1 runp --out "$C/ob" --model omniroute/poolb/m1 --pi "$C/slowfake.sh" --prompt go >"$C/runB.log" 2>&1 &
+  bgB=$!; echo "$bgB" >> "$C/pids"
+  both=0; i=0
+  while [ $i -lt 50 ]; do
+    if [ -d "$PISTATE/pools/poola_m1.lock" ] && [ -d "$PISTATE/pools/poolb_m1.lock" ]; then both=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "hardcap pools: both runs reached slot_take (both pool locks exist)" '[ "$both" = 1 ]' "$C/oa"
+  saw2=0; samples=0; left=0
+  sleep 0.5
+  rm -rf "${PISTATE:?}/starts.lock"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  i=0
+  while [ $i -lt 100 ]; do
+    nslots=0
+    for _d in "$PISLOTS"/s*; do [ -d "$_d" ] || continue; nslots=$((nslots+1)); done
+    samples=$((samples+1))
+    [ $nslots -gt 1 ] && saw2=1
+    if [ -e "$C/oa.exit" ] && [ -e "$C/ob.exit" ]; then break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  if _wait_bg "$bgA" 50; then wait "$bgA" 2>/dev/null; rcA=$?; else _stop_bg "$C/oa" "$bgA"; rcA=99; fi
+  if _wait_bg "$bgB" 50; then wait "$bgB" 2>/dev/null; rcB=$?; else _stop_bg "$C/ob" "$bgB"; rcB=99; fi
+  for _d in "$PISLOTS"/s*; do [ -d "$_d" ] && left=1; done
+  check "hardcap pools: no sample showed two live slots" '[ "$saw2" = 0 ]' "$C/oa"
+  check "hardcap pools: both runs exit 0" '[ "$rcA" = 0 ] && [ "$rcB" = 0 ]' "$C/oa"
+  check "hardcap pools: no slot left" '[ "$left" = 0 ]' "$C/oa"
+  echo "     samples=$samples saw2=$saw2 rcA=$rcA rcB=$rcB"
+}
+
+t_doc_hardcap_global_lock() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rline hline
+  rline=$(grep -i 'PIHARDCAP' "$readme" 2>/dev/null | head -1)
+  hline=$(grep -i 'PIHARDCAP' "$pirun" 2>/dev/null | head -1)
+  check "doc hardcap lock: README says checked under one Mac-wide lock" 'printf "%s" "$rline" | grep -qi "Mac-wide" && printf "%s" "$rline" | grep -qi "lock"' ""
+  check "doc hardcap lock: header comment says checked under one Mac-wide lock" 'printf "%s" "$hline" | grep -qi "Mac-wide" && printf "%s" "$hline" | grep -qi "lock"' ""
+  return 0
+}
+
+
+t_pools_last_line_without_newline() {
+  # pool_of reads PIPOOLS; a last line without a trailing newline must still count.
+  # Pool check: the pool state file $PISTATE/pools/<pool> (and slot pool file) after the run.
+  local rcA rcB have_zz1 have_sp1 have_zz2
+  printf 'special/m1 zzpool' > "$C/pools"
+  PIPOOLS=$C/pools runp --out "$C/o1" --model omniroute/special/m1 --prompt finish; rcA=$?
+  have_zz1=0; [ -f "$PISTATE/pools/zzpool" ] && have_zz1=1
+  have_sp1=0; [ -f "$PISTATE/pools/special_m1" ] && have_sp1=1
+  echo "     after no-newline run: zzpool=$have_zz1 special_m1=$have_sp1 pools=$(ls "$PISTATE/pools" 2>/dev/null | tr '\n' ' ')"
+  rm -rf "${PISTATE:?}/pools"
+  printf 'special/m1 zzpool\n' > "$C/pools"
+  PIPOOLS=$C/pools runp --out "$C/o2" --model omniroute/special/m1 --prompt finish; rcB=$?
+  have_zz2=0; [ -f "$PISTATE/pools/zzpool" ] && have_zz2=1
+  check "pools last line: rc 0 without newline" '[ "$rcA" = 0 ]' "$C/o1"
+  check "pools last line: zzpool without newline" '[ "$have_zz1" = 1 ]' "$C/o1"
+  check "pools last line: not special_m1 without newline" '[ "$have_sp1" = 0 ]' "$C/o1"
+  check "pools last line: rc 0 with newline" '[ "$rcB" = 0 ]' "$C/o2"
+  check "pools last line: zzpool with newline" '[ "$have_zz2" = 1 ]' "$C/o2"
+}
+
+
+t_doc_resume_only_when_retried_or_held() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rpara hpara
+  rpara=$(grep -A2 'A try that failed' "$readme" 2>/dev/null | head -3)
+  hpara=$(grep -A2 'after an assistant turn' "$pirun" 2>/dev/null | head -3)
+  check "doc resume: README says continue only when retried (--retry-on) or held (--hold-on)" 'printf "%s" "$rpara" | grep -qi "only when" && printf "%s" "$rpara" | grep -q -- "--retry-on" && printf "%s" "$rpara" | grep -q -- "--hold-on"' ""
+  check "doc resume: header says continue only when retried (--retry-on) or held (--hold-on)" 'printf "%s" "$hpara" | grep -qi "only when" && printf "%s" "$hpara" | grep -q -- "--retry-on" && printf "%s" "$hpara" | grep -q -- "--hold-on"' ""
+  return 0
+}
+
+t_resume_not_without_retry_or_hold() {
+  # Retrospective coverage: pins current code (passes before and after the doc fix).
+  local rc1 rc2
+  cat > "$C/resumefail.sh" <<'RFEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
+echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
+exit 1
+RFEOF
+  chmod +x "$C/resumefail.sh"
+  runp --out "$C/r1" --pi "$C/resumefail.sh" --prompt go; rc1=$?
+  runp --out "$C/r2" --pi "$C/resumefail.sh" --prompt go --retry-on 503 --tries 2 --backoff 1; rc2=$?
+  echo "     rc1=$rc1 rc2=$rc2"
+  echo "     args.all:"; cat "$FAKELOG.args.all" 2>/dev/null | sed 's/^/       /'
+  check "resume pin: no-retry rc 1 tries 1" '[ "$rc1" = 1 ] && [ "$(field $C/r1 tries)" = 1 ]' "$C/r1"
+  check "resume pin: no-retry no --continue" '! grep -q -- "--continue" "$C/r1.events.jsonl" 2>/dev/null && ! grep -q "resumes the session" "$C/r1.model" 2>/dev/null' "$C/r1"
+  check "resume pin: retried run resumes (model line + tries 2)" '[ "$(field $C/r2 tries)" = 2 ] && grep -q "resumes the session" "$C/r2.model" 2>/dev/null' "$C/r2"
+}
+
+
+t_watcher_timing_survives_unrunnable_ps() {
+  # Link farm with everything pirun needs but no ps: alive() must treat an
+  # unrunnable ps as "alive", not die. Kill pirun after poll 10; the watcher
+  # must still write .exit 137 killed and free the slot.
+  local farm t src bg ppid rc i slotpath childpid alive13 _tbdir
+  _tbdir=${HERE:?}
+  farm=$C/farm; mkdir -p "${farm:?}"
+  for t in bash date tr cat tail cut awk mv mkdir rmdir rm sleep timeout sandbox-exec git cksum stat ls readlink dirname basename sed grep head uname env mktemp seq; do
+    src=$(command -v "$t" 2>/dev/null) || continue
+    case $src in */shim/*) src=$(python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$src" 2>/dev/null) ;; esac
+    case $t in bash) src=/bin/bash;; rm) src=/bin/rm;; esac
+    [ -n "$src" ] && [ -x "$src" ] && ln -s "${src:?}" "${farm:?}/$t"
+  done
+  realpy=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null) ;; esac
+  [ -n "$realpy" ] && ln -s "${realpy:?}" "${farm:?}/python3"
+  # also expose pirun's own shim dir findable from the farm PATH (LPATH prepends it inside pirun anyway)
+  check "watcher ps: farm has no ps" 'PATH="$farm" command -v ps >/dev/null 2>&1; [ $? -ne 0 ]' ""
+  check "watcher ps: farm PATH has no ps anywhere" '_wps=0; for _d in ${farm} "$_tbdir/testbin"; do [ -e "$_d/ps" ] && _wps=1; done; [ "$_wps" = 0 ]' ""
+  check "watcher ps: farm python3 runs" 'PATH="$farm" python3 -I -B -c "pass" 2>/dev/null' ""
+  # cause probe (for RED evidence): alive() with this PATH raises FileNotFoundError
+  (
+    sleep 30 &
+    _sp=$!
+    PATH="$farm" "$realpy" -I -B -c 'import subprocess,os,sys
+def alive(pid,n):
+    try: os.kill(pid,0)
+    except ProcessLookupError: return False
+    except PermissionError: return True
+    if n%10: return True
+    return "Z" not in subprocess.run(["ps","-o","stat=","-p",str(pid)],capture_output=True,text=True).stdout
+try: print("alive=", alive(int(sys.argv[1]),10))
+except OSError as e: print("OSError:", type(e).__name__, e)' "$_sp" > "$C/aliveprobe.log" 2>&1
+    kill "$_sp" 2>/dev/null; wait "$_sp" 2>/dev/null
+  )
+  echo "     alive probe: $(cat $C/aliveprobe.log 2>/dev/null)"
+  _tbdir=${HERE:?}
+  set -m
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"tool_execution_start"}'
+i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  PATH="$_tbdir/testbin:$farm" runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; childpid=
+  i=0
+  while [ $i -lt 50 ]; do ppid=$(field "$C/out" pid 2>/dev/null); childpid=$(field "$C/out" child 2>/dev/null); if [ -n "$ppid" ] && [ -n "$childpid" ] && [ "$childpid" != 0 ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  slotpath=$(field "$C/out" slot 2>/dev/null)
+  check "watcher ps: run is running with a slot and child" '[ -n "$ppid" ] && [ -n "$childpid" ] && [ -n "$slotpath" ]' "$C/out"
+  echo "     diag stop=$(cat $C/out.stop 2>/dev/null) stderr=$(cat $C/out.stderr 2>/dev/null) events=$(cat $C/out.events.jsonl 2>/dev/null) model=$(cat $C/out.model 2>/dev/null) bgAlive=$(kill -0 $bg 2>/dev/null && echo yes || echo no) ppidAlive=$(kill -0 $ppid 2>/dev/null && echo yes || echo no)"
+  sleep 13
+  alive13=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && alive13=1
+  check "watcher ps: pirun still alive after 13s (slow fake running)" '[ "$alive13" = 1 ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  set +m
+  _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  check "watcher ps: .exit 137" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "watcher ps: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
+  check "watcher ps: slot gone" '[ -z "$slotpath" ] || [ ! -d "$slotpath" ]' "$C/out"
+  echo "     run.log tail: $(tail -3 $C/run.log 2>/dev/null | tr '\n' ' ')"
+}
+
+
+t_watcher_timing_late_write_spares_rerun() {
+  # Run 1 is SIGKILLed; its watcher runs a slow --report extract. Run 2 on the
+  # same --out must not be overwritten by run 1's late ended/137 records.
+  local bg1 bg2 ppid1 pid2 rc i bad started_seen stoppid _ch
+  cat > "$C/slowreport.py" <<REOF
+import time
+open("$C/extract.started", "w").close()
+time.sleep(8)
+print("slow report line")
+REOF
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+echo '{"type":"tool_execution_start"}'
+cat > /dev/null
+i=0; while [ $i -lt 200 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  set -m
+  runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --report "$C/slowreport.py" --timeout 60 >"$C/run1.log" 2>&1 &
+  bg1=$!; echo "$bg1" >> "$C/pids"
+  ppid1=
+  i=0
+  while [ $i -lt 50 ]; do
+    _ch=$(field "$C/out" child 2>/dev/null)
+    if [ -n "$_ch" ] && [ "$_ch" != 0 ] && [ "$(field $C/out state 2>/dev/null)" = running ]; then ppid1=$(field "$C/out" pid 2>/dev/null); [ -n "$ppid1" ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid1" ] && echo "$ppid1" >> "$C/pids"
+  check "late write: run 1 running seen" '[ -n "$ppid1" ]' "$C/out"
+  [ -n "$ppid1" ] && kill -KILL "$ppid1" 2>/dev/null
+  i=0; while [ $i -lt 25 ] && kill -0 "$bg1" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  set +m
+  started_seen=0; i=0
+  while [ $i -lt 50 ]; do [ -e "$C/extract.started" ] && { started_seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "late write: run 1 watcher in slow extract" '[ "$started_seen" = 1 ]' "$C/out"
+  # start run 2 on same --out, no --report, slow fake 15s+
+  runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run2.log" 2>&1 &
+  bg2=$!; echo "$bg2" >> "$C/pids"
+  echo "     diag after kill: extract.started=$([ -e $C/extract.started ] && echo yes || echo no) events=$(cat $C/out.events.jsonl 2>/dev/null) report=$(cat $C/out.report.md 2>/dev/null) stop=$(cat $C/out.stop 2>/dev/null)"
+  pid2=
+  i=0
+  while [ $i -lt 50 ]; do pid2=$(field "$C/out" pid 2>/dev/null); if [ -n "$pid2" ] && [ "$pid2" != "$ppid1" ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$pid2" ] && echo "$pid2" >> "$C/pids"
+  check "late write: run 2 pid seen" '[ -n "$pid2" ] && [ "$pid2" != "$ppid1" ]' "$C/out"
+  bad=0; i=0
+  while [ $i -lt 28 ]; do
+    stoppid=$(field "$C/out" pid 2>/dev/null)
+    if [ -n "$stoppid" ] && [ "$stoppid" != "$pid2" ]; then bad=1; echo "     sample $i: stop pid=$stoppid state=$(field $C/out state 2>/dev/null) reason=$(field $C/out reason 2>/dev/null)"; fi
+    if [ -e "$C/out.exit" ]; then bad=1; echo "     sample $i: .exit appeared early: $(cat $C/out.exit 2>/dev/null)"; fi
+    sleep 0.5; i=$((i+1))
+  done
+  check "late write: no sample overwrote run 2 (pid or .exit)" '[ "$bad" = 0 ]' "$C/out"
+  # cleanup run 2
+  if [ -n "$pid2" ] && kill -0 "$pid2" 2>/dev/null; then kill -TERM "$pid2" 2>/dev/null; fi
+  _wait_bg "$bg2" 25 || kill -KILL "$bg2" 2>/dev/null; wait "$bg2" 2>/dev/null; rc=$?
+  echo "     run2 cleanup rc=$rc ppid1=$ppid1 pid2=$pid2"
+}
+
+
+
+
+t_watcher_timing_slow_ps_delays_exit() {
+  # Pin: a slow ps cannot delay the SIGKILL watcher's .exit past the 20 s
+  # poll bound below. A PATH ps shim stalls 60 s on stat (exec sleep, so the
+  # recorded pid is the sleep); the watcher must bound ps, treat a timeout
+  # as still alive for now, and still record 137/killed within 100 x 0.2 s.
+  local bg ppid rc i childpid slotpath real_ps sawexit tries spid
+  real_ps=$(command -v ps)
+  mkdir -p "$C/shimbin"
+  cat > "$C/shimbin/ps" <<EOS2
+#!/bin/bash
+case "\$*" in
+  *stat*) echo \$\$ >> "$C/pids"; echo \$\$ >> "$C/ps.pids"; : > "$C/ps.stalled"; exec sleep 60;;
+  *) exec "$real_ps" "\$@";;
+esac
+EOS2
+  chmod +x "$C/shimbin/ps"
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"tool_execution_start"}'
+i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  rm -f "$C/ps.stalled" "$C/ps.pids"
+  PATH="$C/shimbin:$PATH" runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; childpid=; i=0
+  while [ $i -lt 100 ]; do ppid=$(field "$C/out" pid 2>/dev/null); childpid=$(field "$C/out" child 2>/dev/null); if [ -n "$ppid" ] && [ -n "$childpid" ] && [ "$childpid" != 0 ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  slotpath=$(field "$C/out" slot 2>/dev/null)
+  check "slow ps: run running with slot and child" '[ -n "$ppid" ] && [ -n "$childpid" ] && [ -n "$slotpath" ]' "$C/out"
+  sleep 13
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  sawexit=0; i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  [ -e "$C/out.exit" ] && sawexit=1
+  tries=$(field "$C/out" tries 2>/dev/null)
+  check "slow ps: ps stall actually hit" '[ -e "$C/ps.stalled" ]' "$C/out"
+  check "slow ps: .exit 137 within old 20s poll" '[ "$sawexit" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "slow ps: reason killed tries recorded" '[ "$(field $C/out reason)" = killed ] && [ -n "$tries" ]' "$C/out"
+  echo "     slow-ps: rc=$rc sawexit=$sawexit poll_i=$i stop=$(cat $C/out.stop 2>/dev/null)"
+  if [ -f "$C/ps.pids" ]; then while read -r spid; do case $spid in ''|*[!0-9]*) continue;; esac; kill -KILL "$spid" 2>/dev/null; done < "$C/ps.pids"; fi
+  if [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null; then kill -KILL "$childpid" 2>/dev/null; wait "$childpid" 2>/dev/null; :; fi
+}
+
+t_lock_timing_term_releases_held_locks() {
+  # TERM while pirun holds $PSF.lock (waiting on starts.lock, hence also
+  # hardcap.lock with PIHARDCAP=1) must not leave those locks naming the dead pid.
+  local bg ppid rc i seen poolpid_dead hcpid_dead holder wrc
+  sleep 60 & holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir -p "${PISTATE:?}/starts.lock"
+  printf '%s\n' "$holder" > "${PISTATE:?}/starts.lock/pid"
+  set -m
+  PIHARDCAP=1 runp --out "$C/out" --model omniroute/codex/m1 --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 50 ]; do
+    if [ -d "$PISTATE/pools/codex_m1.lock" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  poolpid_dead=0; hcpid_dead=0
+  ppid=$(field "$C/out" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term locks: pool lock seen while waiting on starts.lock" '[ "$seen" = 1 ]' "$C/out"
+  ( kill -TERM -- -"$bg" 2>/dev/null )
+  set +m
+  _wait_bg "$bg" 50 || kill -KILL "$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; wrc=$?
+  i=0; while [ $i -lt 50 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  rc=$(cat "$C/out.exit" 2>/dev/null)
+  if [ -d "$PISTATE/pools/codex_m1.lock" ] && [ "$(cat $PISTATE/pools/codex_m1.lock/pid 2>/dev/null)" = "$ppid" ]; then poolpid_dead=1; fi
+  if [ -d "$PISTATE/hardcap.lock" ] && [ "$(cat $PISTATE/hardcap.lock/pid 2>/dev/null)" = "$ppid" ]; then hcpid_dead=1; fi
+  echo "     wrc=$wrc rc=$rc ppid=$ppid poolDead=$poolpid_dead hcDead=$hcpid_dead poolLock=$(cat $PISTATE/pools/codex_m1.lock/pid 2>/dev/null) hcLock=$(cat $PISTATE/hardcap.lock/pid 2>/dev/null)"
+  check "term locks: .exit 143" '[ "$rc" = 143 ]' "$C/out"
+  check "term locks: pool lock not left naming dead pid" '[ "$poolpid_dead" = 0 ]' "$C/out"
+  check "term locks: hardcap lock not left naming dead pid" '[ "$hcpid_dead" = 0 ]' "$C/out"
+  rm -rf "${PISTATE:?}/starts.lock"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  return 0
+}
+
+
+main() {
+  local filter= list_only= t names="" matched=0 out line cp cf rc
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -k) filter=$2; shift 2;;
+      -l) list_only=1; shift;;
+      *) echo "test-fixes.sh: unknown arg $1" >&2; exit 2;;
+    esac
+  done
+  names=$(declare -F | awk '{print $3}' | grep '^t_' | sort)
+  if [ -n "$list_only" ]; then printf '%s\n' "$names"; return 0; fi
+  pass=0; fail=0
+  for t in $names; do
+    if [ -n "$filter" ]; then case $t in $filter) :;; *) continue;; esac; fi
+    matched=$((matched+1))
+    out=$( ( trap - EXIT; pass=0; fail=0; newcase; "$t"; rc=$?; if [ $rc -ne 0 ]; then fail=$((fail+1)); echo "FAIL $t :: case exited $rc"; fi; printf 'CASE\t%s\t%s\t%s\n' "$t" "$pass" "$fail" ) 2>&1 )
+    printf '%s\n' "$out"
+    line=$(printf '%s\n' "$out" | grep '^CASE' | tail -1)
+    if [ -n "$line" ]; then
+      cp=$(printf '%s' "$line" | cut -f3); cf=$(printf '%s' "$line" | cut -f4)
+      pass=$((pass+${cp:-0})); fail=$((fail+${cf:-0}))
+    else
+      fail=$((fail+1)); echo "FAIL $t :: no result (crashed?)"
+    fi
+  done
+  if [ -n "$filter" ] && [ $matched = 0 ]; then echo "FAIL -k $filter matched nothing"; fail=$((fail+1)); fi
+  echo "pass=$pass fail=$fail"
+  [ $fail = 0 ]
+}
+
+pass=0; fail=0
+main "$@"

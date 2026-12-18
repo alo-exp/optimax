@@ -1,0 +1,10 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -83,4 +83,0 @@
+-if [ "${PIRUN_REEXEC:-}" != 1 ]; then
+-  PIRUN_REEXEC=1 exec python3 -I -B -c 'import os,signal,sys
+-for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
+-    if s is not None: signal.signal(s, signal.SIG_DFL)
+-os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+-fi
+-unset PIRUN_REEXEC

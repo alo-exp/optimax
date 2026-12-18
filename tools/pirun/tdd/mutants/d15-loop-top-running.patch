@@ -1,0 +1,10 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -518,7 +518,6 @@
+ case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; *) PIMAXRESUME=$(printf '%s' "$PIMAXRESUME" | sed 's/^0*//'); [ -n "$PIMAXRESUME" ] || PIMAXRESUME=0;; esac
+ CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
+ while :; do
+-  rec running $k "" "" "$HOLDS" "$HELD"
+   pool_wait
+   slot_take
+   if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi

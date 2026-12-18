@@ -1,0 +1,13 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -347,8 +347,8 @@
+   fi
+   _p=$(cat "$_d/pid" 2>/dev/null)
+   case $_p in
+-    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
+-    *) pid_gone "$_p" && rm -rf "$_d" ;;
++    ''|*[!0-9]*) : ;;
++    *) : ;;
+   esac
+   rmdir "$_g" 2>/dev/null
+   return 0

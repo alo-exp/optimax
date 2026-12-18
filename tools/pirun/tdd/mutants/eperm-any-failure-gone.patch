@@ -1,0 +1,26 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -324,8 +324,8 @@
+ POOL=$(pool_of "$MODEL")
+ pid_gone() { # pid_gone PID: true only on ESRCH ("No such process"); EPERM etc means alive
+   local _m; case $1 in ''|*[!0-9]*) return 0;; esac
+-  _m=$(LC_ALL=C kill -0 "$1" 2>&1) && return 1
+-  case $_m in *"No such process"*) return 0;; *) return 1;; esac
++  kill -0 "$1" 2>/dev/null && return 1
++  return 0
+ }
+ dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
+   local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
+--- a/tools/pirun/piheavy.sh
++++ b/tools/pirun/piheavy.sh
+@@ -54,8 +54,8 @@
+ case $PISLOTGRACE in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\$PISLOTGRACE))";; esac
+ pid_gone() { # pid_gone PID: true only on ESRCH ("No such process"); EPERM etc means alive
+   local _m; case $1 in ''|*[!0-9]*) return 0;; esac
+-  _m=$(LC_ALL=C kill -0 "$1" 2>&1) && return 1
+-  case $_m in *"No such process"*) return 0;; *) return 1;; esac
++  kill -0 "$1" 2>/dev/null && return 1
++  return 0
+ }
+ dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
+   local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)

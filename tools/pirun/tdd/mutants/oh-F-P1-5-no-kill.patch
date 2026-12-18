@@ -1,0 +1,5 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -576,1 +576,1 @@
+-    kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
++    wait "$CHILD" 2>/dev/null

@@ -1,0 +1,5 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -683,1 +683,1 @@
+-  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z0-9]*) finish $rc error "";; *) finish $rc killed "$_sig";; esac;;
++  *) finish $rc error "";;

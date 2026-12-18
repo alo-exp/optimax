@@ -1,0 +1,9 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -620,5 +620,5 @@
+   t0=$(date +%s)
+   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
+   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
+-    --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
++    --model "$MODEL" --thinking "$TH" <&0 > "$OUT.events.jsonl" 2> "$OUT.stderr" &
+   CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"

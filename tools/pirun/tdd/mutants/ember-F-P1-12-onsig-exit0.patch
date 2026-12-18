@@ -1,0 +1,5 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -578,1 +578,1 @@
+-  finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
++  finish $((128+$2)) killed "$1"; exit 0

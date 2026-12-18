@@ -1,0 +1,19 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -621,7 +621,7 @@
+     --model "$MODEL" --thinking "$TH" "$P" < /dev/null > "$OUT.events.jsonl" 2> "$OUT.stderr" &
+   CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
+   wait $CHILD; rc=$?; : > "$OUT.child"; CHILD=
+-  slot_free
++  _SLOT_HELD=$SLOT
+   FL=$(final_lines "$OUT.events.jsonl" $rc)
+   FPEND=$(fp)
+   if [ -n "$WASRESUME" ] && [ $rc != 0 ] && printf '%s\n' "$FL" | grep -Eq '"finalError":"4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])'; then
+@@ -670,6 +670,7 @@
+     echo "try $k ended on ${code:-a retryable error}; retry in ${WAIT}s $(now)" >> "$OUT.model"
+     rec running $k "" "" "$HOLDS" "$HELD"
+     sleep "$WAIT" & BG=$!; wait $BG; BG=
++    SLOT=$_SLOT_HELD; slot_free
+     WAIT=$((WAIT*2)); k=$((k+1)); continue
+   fi
+   break
