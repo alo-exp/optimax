@@ -2066,8 +2066,14 @@ class TemplateTests(ControllerCase):
 
     @staticmethod
     def body(template):
-        """(command line, JSON line) of a `<command> - <<'EOF'` template."""
+        """(command line, JSON line) of a stdin template in either host form.
+
+        POSIX: ``<command> - <<'EOF'`` on line 0, the JSON, then ``EOF``.
+        Windows: ``@'`` on line 0, the JSON, then ``'@ | <command> -`` -- the
+        command line is the last line, after the pipe."""
         lines = template.split("\n")
+        if lines[0] == "@'" and lines[-1].startswith("'@ | "):
+            return lines[-1][len("'@ | "):], "\n".join(lines[1:-1])
         assert lines[-1] == "EOF" and lines[0].endswith("<<'EOF'"), template
         return lines[0], "\n".join(lines[1:-1])
 
@@ -2086,7 +2092,8 @@ class TemplateTests(ControllerCase):
         template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_template"]
         command, text = self.body(template)
         self.assertTrue(command.startswith("python3 -I -B "))
-        for needle in (str(SCRIPT), "--root " + str(self.root), "--user u1", "--session s1", " prepare - <<'EOF'"):
+        for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
+                       "--user u1", "--session " + _hostcase.quote("s1"), " prepare -"):
             self.assertIn(needle, command)
         self.assertEqual(len(text.splitlines()), 1)
         for needle in ('"platform":"codex"', '"role":"executor"', '"tier":"<low|medium|high|design>"',
@@ -2096,14 +2103,14 @@ class TemplateTests(ControllerCase):
     def test_the_advisor_template_carries_the_advisor_fields_and_no_tier(self):
         template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_advisor_template"]
         command, text = self.body(template)
-        self.assertIn(" prepare - <<'EOF'", command)
+        self.assertIn(" prepare -", command)
         for needle in ('"role":"advisor"', '"advice_level":', '"purpose":', '"complexity":', '"needed":'):
             self.assertIn(needle, text)
         self.assertNotIn('"tier"', text)
 
     def test_the_assess_template_asks_for_the_actual_receipt(self):
         command, text = self.body(self.ok(self.root, "u1", "s1", "on")["assess_template"])
-        self.assertIn(" assess - <<'EOF'", command)
+        self.assertIn(" assess -", command)
         for field in ("run_id", "score", "effective_model_id", "effective_effort", "execution_id", "verified"):
             self.assertIn('"%s":' % field, text)
         self.assertIn("receipt", text)
