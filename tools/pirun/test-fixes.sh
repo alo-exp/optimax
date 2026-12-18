@@ -2758,6 +2758,28 @@ t_doc_zero_limits_count_as_one() {
   return 0
 }
 
+t_signal_term_empties_child() {
+  local bg rc i seen childcontent
+  set -m
+  runp --prompt slowpid > "$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; seen=0
+  while [ $i -lt 50 ]; do
+    if [ -s "$FAKECOUNT.pid" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  check "term empties child: fake pid seen" '[ "$seen" = 1 ]' "$C/out"
+  kill -TERM -- -"$bg" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 50 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  childcontent=$(cat "$C/out.child" 2>/dev/null)
+  check "term empties child: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term empties child: .child empty" '[ ! -s "$C/out.child" ]' "$C/out"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
