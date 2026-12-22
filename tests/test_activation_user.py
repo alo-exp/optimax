@@ -353,6 +353,30 @@ class DetectedUserTests(UserSandbox):
         self.assertNotIn("ledgers for  and", text)
         self.assertIn("ON --user <your-id>", text)
 
+    def test_a_listed_own_ledger_wins_when_the_listing_is_cut_short_after_it(self):
+        # r6ehi/F-P2b-1: a listing cut short after alice was listed must not
+        # discard her. Force alice first regardless of filesystem order, keep
+        # the cap at 1 so the cut fires after her, and expect the match branch.
+        self.ledger("alice")
+        self.gh_user("alice")
+        for name in ("junk-one.txt", "junk-two.txt"):
+            self.put(self.root / "model-perf" / name, "x")
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        @contextmanager
+        def fake_scandir(_target):
+            yield iter([
+                SimpleNamespace(name="alice-model-perf.csv"),
+                SimpleNamespace(name="junk-one.txt"),
+                SimpleNamespace(name="junk-two.txt"),
+            ])
+
+        with patch.object(activation, "_LEDGER_LISTING_LIMIT", 1), \
+                patch.object(os, "scandir", fake_scandir):
+            found = self.who()
+        self.assertEqual((found["user_id"], found["source"], found["ask"]), ("alice", "gh", None))
+
     def test_with_verified_team_sync_teammates_ledgers_are_expected_and_the_detected_id_is_used(self):
         self.ledger("bob")
         self.ledger("carol")
@@ -1142,8 +1166,7 @@ class SessionHolderUserTests(HookSandbox):
     def test_an_enumeration_cut_scan_falls_through_to_optimax_user(self):
         self.two_holders()
         env = dict(self.env, OPTIMAX_USER="alice")
-        with patch.object(activation, "_bounded_ledger_names",
-                          side_effect=TimeoutError("ledger enumeration incomplete")):
+        with patch.object(activation, "_bounded_ledger_names", return_value=([], True)):
             found = activation._hook_user(self.root, env, self.home, "sess-123")
         self.assertEqual(found["user_id"], "alice")
         self.assertEqual(found["source"], "env")
