@@ -991,6 +991,42 @@ class ClaudeUnscoredTests(GuardCase):
             engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
         self.assertIn("model revert refused", str(caught.exception))
 
+    def test_example_does_not_offer_a_tier_left_by_another_session_launch(self):
+        # r7e0/F-C1b-1 (QA07-A3-sessions): the same replay, but the low track's
+        # move from sol-v1 to sol-v2 is recorded only by a launch row of another
+        # session (terra, the track's own family, is unchanged, so that prepare
+        # writes no transition). `prepare` counts every launch of the track, so
+        # printing sol-v1 for `low` from this session's medium run would be
+        # refused as a model revert; the guard example must leave `low` out.
+        engine = self.enable_codex()
+        engine.set_enabled("sess-other", True, platform="codex")
+        steps = list(range(6))
+        v1 = {"terra": "terra-v1", "sol": "sol-v1"}
+        v2 = {"terra": "terra-v1", "sol": "sol-v2"}
+        low_v1 = engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        low_v2_other = engine.prepare("sess-other", "codex", "executor", "low", v2, steps)
+        medium = engine.prepare(SESSION, "codex", "executor", "medium", v1, steps)
+        self.assess(low_v1, engine, "exec-low-v1")
+        self.assess(low_v2_other, engine, "exec-low-v2-other")
+        self.assess(medium, engine, "exec-medium-v1")
+        medium_name = "/root/ox_%s_tests" % medium["run_id"][:12]
+        example = request_from_reason(self.denial(self.codex_payload(task_name=medium_name)))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["role"], "executor")
+        self.assertEqual(example["models"], v1)
+        self.assertEqual(example["available_steps"], steps)
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high"])
+        for tier in offered:
+            filled = dict(example, tier=tier)
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+        with self.assertRaises(ValueError) as caught:
+            engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        self.assertIn("model revert refused", str(caught.exception))
+
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")
         self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, advisor_steps)
