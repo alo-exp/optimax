@@ -1027,6 +1027,74 @@ class ClaudeUnscoredTests(GuardCase):
             engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
         self.assertIn("model revert refused", str(caught.exception))
 
+    def test_example_does_not_offer_a_tier_that_left_a_model_under_an_older_policy_on_a_legacy_ledger(self):
+        # r7el/F-C1b-1 (QA08-A3-policy): the reviewer replay on a legacy-header
+        # ledger (no tier projection column; schema 1). The codex low track
+        # moved sol-v1 -> sol-v2 under policy v6 (a v6 transition+launch and a
+        # launch-only v6 move), was adopted to v7, then `prepare low` with
+        # sol-v3 created the live v7 track and `prepare medium` with sol-v1 is
+        # the newest run. `prepare` reads the tier from each row's payload and
+        # counts every transition/launch row regardless of policy for its
+        # revert check, so it refuses sol-v1 for `low`; the guard example built
+        # from the medium run must therefore leave `low` out, exactly as on a
+        # current-header ledger. On the unfixed scan the legacy header drops
+        # every track row (no tier column to filter on), so `low` is offered.
+        engine = self.engine()
+        if engine.path.exists():
+            engine.path.unlink()
+        rows = []
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id="alice",
+                                              policy_version="optimal-ultra-ladder-v6"))
+        engine._append(rows, "session", dict(session=SESSION, enabled=True,
+                                             generation="g" * 32, source="explicit"))
+        v6_first = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+        v6_second = {"terra": "terra-v1", "sol": "sol-v2", "astra": "astra-v1"}
+        first = engine._transition_payload("codex", "executor", "low", 0, v6_first, [0],
+                                           "initial", None, "optimal-ultra-ladder-v6", "medium",
+                                           "codex-executor-v6-low-first")
+        engine._append(rows, "transition", first)
+        engine._append(rows, "launch", dict(first, run_id="v6-low-1", session=SESSION, user_id="alice",
+                                            session_generation="g" * 32, mode="direct",
+                                            policy_version="optimal-ultra-ladder-v6", models=v6_first))
+        engine._append(rows, "launch", dict(first, run_id="v6-low-2", session=SESSION, user_id="alice",
+                                            session_generation="g" * 32, mode="direct",
+                                            policy_version="optimal-ultra-ladder-v6", models=v6_second))
+        engine._commit(rows)
+        engine.adopt_policy()
+        steps = list(range(6))
+        v1 = {"terra": "terra-v1", "sol": "sol-v1"}
+        v3 = {"terra": "terra-v1", "sol": "sol-v3"}
+        low_v3 = engine.prepare(SESSION, "codex", "executor", "low", v3, steps)
+        medium = engine.prepare(SESSION, "codex", "executor", "medium", v1, steps)
+        self.assess(low_v3, engine, "exec-low-v3")
+        self.assess(medium, engine, "exec-medium-v1")
+        with engine.path.open(newline="", encoding="utf-8") as stream:
+            ledger_rows = list(csv.reader(stream))
+        tier_at = ledger_rows[0].index("tier")
+        legacy_rows = [[("1" if column == 0 and index else cell)
+                        for column, cell in enumerate(row) if column != tier_at]
+                       for index, row in enumerate(ledger_rows)]
+        buffer = io.StringIO()
+        csv.writer(buffer).writerows(legacy_rows)
+        engine.path.write_text(buffer.getvalue(), encoding="utf-8")
+        medium_name = "/root/ox_%s_tests" % medium["run_id"][:12]
+        example = request_from_reason(self.denial(self.codex_payload(task_name=medium_name)))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["role"], "executor")
+        self.assertEqual(example["models"], v1)
+        self.assertEqual(example["available_steps"], steps)
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high"])
+        for tier in offered:
+            filled = dict(example, tier=tier)
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+        with self.assertRaises(ValueError) as caught:
+            engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        self.assertIn("model revert refused", str(caught.exception))
+
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")
         self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, advisor_steps)
