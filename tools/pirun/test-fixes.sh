@@ -1213,6 +1213,148 @@ EOSLOW
   check "ignint nl: newline arg reached pi intact" '[ -f "$FAKELOG.all" ] && grep -q "line1" "$FAKELOG.all" && grep -q "line2" "$FAKELOG.all"' "$C/out2"
 }
 
+t_signal_timing_quit_pipe_when_started_ignored() {
+  local real bg rc i ppid childpid gone sig num want marker pfx
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  cat > "$C/ignsig.sh" <<'EOSIG'
+#!/bin/bash
+_ignsig=$1; shift
+exec REALPY -I -B -c 'import os,signal,sys; signal.signal(getattr(signal, sys.argv[1]), signal.SIG_IGN); os.execv(sys.argv[2], sys.argv[2:])' "$_ignsig" PIRUNPATH "$@"
+EOSIG
+  python3 -I -B -c 'import sys; p=sys.argv[1]; r=sys.argv[2]; q=sys.argv[3]; s=open(p).read().replace("REALPY", r).replace("PIRUNPATH", chr(34)+q+chr(34)); open(p, "w").write(s)' "$C/ignsig.sh" "$real" "$PIRUN"
+  chmod +x "$C/ignsig.sh"
+  cat > "$C/slowpi.sh" <<EOSLOW
+#!/bin/bash
+sleep 1
+exec "$C/fakepi.sh" "\$@"
+EOSLOW
+  chmod +x "$C/slowpi.sh"
+  for spec in "QUIT 3 131 quitmarker1" "PIPE 13 141 pipemarker1"; do
+    set -- $spec; sig=$1; num=$2; want=$3; marker=$4
+    pfx=$C/out_$sig
+    rm -f "${FAKELOG:?}.all" "${FAKELOG:?}"
+    if _sandbox_ok; then
+      "$C/ignsig.sh" "SIG$sig" --out "$pfx" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$marker" --thinking high --prompt slow >"$C/run_$sig.log" 2>&1 &
+    else
+      PATH="$_libdir/testbin:$PATH" "$C/ignsig.sh" "SIG$sig" --out "$pfx" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$marker" --thinking high --prompt slow >"$C/run_$sig.log" 2>&1 &
+    fi
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    childpid=
+    i=0
+    while [ $i -lt 100 ]; do
+      childpid=$(field "$pfx" child)
+      [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+      sleep 0.2; i=$((i+1))
+    done
+    ppid=$(field "$pfx" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "ign$sig: child seen" '[ -n "$childpid" ]' "$pfx"
+    check "ign$sig: .stop pid equals bg pid (exec kept pid)" '[ "$ppid" = "$bg" ]' "$pfx"
+    i=0
+    while [ $i -lt 75 ]; do
+      [ -f "$FAKELOG.all" ] && grep -q "$marker" "$FAKELOG.all" 2>/dev/null && break
+      sleep 0.2; i=$((i+1))
+    done
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    i=0
+    while [ $i -lt 100 ] && [ ! -e "$pfx.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ ! -e "$pfx.exit" ] && [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0
+    while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0
+    i=0
+    while [ $i -lt 75 ]; do
+      if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+      sleep 0.2; i=$((i+1))
+    done
+    check "ign$sig: pirun rc $want" '[ "$rc" = "$want" ]' "$pfx"
+    check "ign$sig: .exit $want" '[ "$(cat $pfx.exit 2>/dev/null)" = "$want" ]' "$pfx"
+    check "ign$sig: record exit $want reason killed signal $sig" '[ "$(field $pfx exit)" = "$want" ] && [ "$(field $pfx reason)" = killed ] && [ "$(field $pfx signal)" = "$sig" ]' "$pfx"
+    check "ign$sig: child gone within 15s" '[ "$gone" = 1 ]' "$pfx"
+  done
+}
+
+t_signal_timing_hup_term_when_started_ignored() {
+  local real bg rc i ppid childpid gone sig marker pfx still noexit running
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  cat > "$C/ignsig.sh" <<'EOSIG2'
+#!/bin/bash
+_ignsig=$1; shift
+exec REALPY -I -B -c 'import os,signal,sys; signal.signal(getattr(signal, sys.argv[1]), signal.SIG_IGN); os.execv(sys.argv[2], sys.argv[2:])' "$_ignsig" PIRUNPATH "$@"
+EOSIG2
+  python3 -I -B -c 'import sys; p=sys.argv[1]; r=sys.argv[2]; q=sys.argv[3]; s=open(p).read().replace("REALPY", r).replace("PIRUNPATH", chr(34)+q+chr(34)); open(p, "w").write(s)' "$C/ignsig.sh" "$real" "$PIRUN"
+  chmod +x "$C/ignsig.sh"
+  cat > "$C/slowpi.sh" <<EOSLOW2
+#!/bin/bash
+sleep 1
+exec "$C/fakepi.sh" "\$@"
+EOSLOW2
+  chmod +x "$C/slowpi.sh"
+  for spec in "HUP hupmarker1" "TERM termmarker1"; do
+    set -- $spec; sig=$1; marker=$2
+    pfx=$C/out_$sig
+    rm -f "${FAKELOG:?}.all" "${FAKELOG:?}"
+    if _sandbox_ok; then
+      "$C/ignsig.sh" "SIG$sig" --out "$pfx" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$marker" --thinking high --prompt slow >"$C/run_$sig.log" 2>&1 &
+    else
+      PATH="$_libdir/testbin:$PATH" "$C/ignsig.sh" "SIG$sig" --out "$pfx" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/slowpi.sh" --agent-dir "$C/agent" --model "$marker" --thinking high --prompt slow >"$C/run_$sig.log" 2>&1 &
+    fi
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    childpid=
+    i=0
+    while [ $i -lt 100 ]; do
+      childpid=$(field "$pfx" child)
+      [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+      sleep 0.2; i=$((i+1))
+    done
+    ppid=$(field "$pfx" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+    check "ign$sig stay: child seen" '[ -n "$childpid" ]' "$pfx"
+    check "ign$sig stay: .stop pid equals bg pid (exec kept pid)" '[ "$ppid" = "$bg" ]' "$pfx"
+    i=0
+    while [ $i -lt 75 ]; do
+      [ -f "$FAKELOG.all" ] && grep -q "$marker" "$FAKELOG.all" 2>/dev/null && break
+      sleep 0.2; i=$((i+1))
+    done
+    [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
+    sleep 3
+    still=0; [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null && still=1
+    noexit=0; [ ! -e "$pfx.exit" ] && noexit=1
+    running=$(field "$pfx" state)
+    check "ign$sig stay: pirun still running after $sig" '[ "$still" = 1 ]' "$pfx"
+    check "ign$sig stay: no .exit after $sig" '[ "$noexit" = 1 ]' "$pfx"
+    check "ign$sig stay: .stop state still running" '[ "$running" = running ]' "$pfx"
+    [ -n "$ppid" ] && kill -INT "$ppid" 2>/dev/null
+    i=0
+    while [ $i -lt 100 ] && [ ! -e "$pfx.exit" ]; do sleep 0.2; i=$((i+1)); done
+    if [ ! -e "$pfx.exit" ] && [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    i=0
+    while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0
+    i=0
+    while [ $i -lt 75 ]; do
+      if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+      sleep 0.2; i=$((i+1))
+    done
+    check "ign$sig stay: clean INT end .exit 130" '[ "$(cat $pfx.exit 2>/dev/null)" = 130 ]' "$pfx"
+    check "ign$sig stay: clean INT end rc 130" '[ "$rc" = 130 ]' "$pfx"
+    check "ign$sig stay: record exit 130 reason killed signal INT" '[ "$(field $pfx exit)" = 130 ] && [ "$(field $pfx reason)" = killed ] && [ "$(field $pfx signal)" = INT ]' "$pfx"
+    check "ign$sig stay: child gone within 15s" '[ "$gone" = 1 ]' "$pfx"
+  done
+}
+
 t_doc_int_when_started_ignored() {
   local readme=$HERE/README.md
   [ -f "$readme" ] || { check "doc ignint: readme exists" 'false' ""; return; }
@@ -2931,7 +3073,28 @@ t_signal_term_empties_child() {
 t_doc_ignored_signals_stay_ignored() {
   local readme=$HERE/README.md
   [ -f "$readme" ] || { check "doc ignored signals: readme exists" 'false' ""; return; }
-  check "doc ignored signals: README says non-INT ignored signal stays ignored (HUP/nohup)" 'grep -qiE "other than INT.*ignored|signal.*ignored.*stays ignored|ignored when.*started.*stays ignored|HUP under nohup" "$readme"' ""
+  check "doc ignored signals: README says ignored signal stays ignored (HUP/nohup)" 'grep -qiE "signal.*ignored.*stays ignored|ignored when.*started.*stays ignored|HUP under nohup" "$readme"' ""
+  return 0
+}
+
+t_doc_reexec_signal_rule() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rtext htext
+  [ -f "$readme" ] || { check "doc reexec rule: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc reexec rule: pirun.sh exists" 'false' ""; return; }
+  rtext=$(grep "are written on every ending" "$readme" | head -1)
+  htext=$(sed -n '1,30p' "$pirun" | tr '\n' ' ')
+  check "doc reexec rule: README says INT and QUIT handled even when ignored at start" 'printf "%s" "$rtext" | grep -qiE "INT[^.]*QUIT[^.]*handled[^.]*ignor"' ""
+  check "doc reexec rule: header says INT and QUIT handled even when ignored at start" 'printf "%s" "$htext" | grep -qiE "INT[^.]*QUIT[^.]*handled[^.]*ignor"' ""
+  check "doc reexec rule: README says PIPE and XFSZ reset to default" 'printf "%s" "$rtext" | grep -qiE "PIPE[^.]*XFSZ[^.]*reset[^.]*default"' ""
+  check "doc reexec rule: header says PIPE and XFSZ reset to default" 'printf "%s" "$htext" | grep -qiE "PIPE[^.]*XFSZ[^.]*reset[^.]*default"' ""
+  check "doc reexec rule: README says other ignored signals stay ignored" 'printf "%s" "$rtext" | grep -qiE "other signal[^.]*ignored[^.]*stays ignored"' ""
+  check "doc reexec rule: header says other ignored signals stay ignored" 'printf "%s" "$htext" | grep -qiE "other signal[^.]*ignored[^.]*stays ignored"' ""
+  check "doc reexec rule: README says XFSZ not trapped recorded 137 killed KILL by watcher" 'printf "%s" "$rtext" | grep -qiE "XFSZ[^.]*not trapped[^.]*watcher[^.]*137[^.]*killed[^.]*KILL"' ""
+  check "doc reexec rule: header says XFSZ not trapped recorded 137 killed KILL by watcher" 'printf "%s" "$htext" | grep -qiE "XFSZ[^.]*not trapped[^.]*watcher[^.]*137[^.]*killed[^.]*KILL"' ""
+  check "doc reexec rule: README does not say ignore state cannot be learned" '! printf "%s" "$rtext" | grep -qi "cannot be learned"' ""
+  check "doc reexec rule: header does not say ignore state cannot be learned" '! printf "%s" "$htext" | grep -qi "cannot be learned"' ""
+  check "doc reexec rule: README does not say signal other than INT stays ignored" '! printf "%s" "$rtext" | grep -qi "signal other than INT"' ""
+  check "doc reexec rule: header does not say signal other than INT stays ignored" '! printf "%s" "$htext" | grep -qi "signal other than INT"' ""
   return 0
 }
 
