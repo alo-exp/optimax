@@ -846,6 +846,27 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertEqual(example["models"], MODELS)
         self.assertEqual(example["available_steps"], "<ladder step indices available>")
 
+    def test_example_with_a_bad_extra_model_value_offers_no_bad_tier(self):
+        # r6e0/F-C1a-1 (guard cycle): a stored launch whose models hold an extra
+        # family (not at any listed step) with a bad id must not be printed by
+        # the guard example -- `prepare` validates every model value, so filling
+        # the printed example is refused. Seed the row directly (today's
+        # `prepare` would refuse it; a 0.7.5-style ledger may hold it).
+        run_id = "ab" * 16
+        bad_models = {"haiku": "haiku-test", "bogus": ""}
+        self.write_ledger("alice", [self.session_entry(),
+                                    ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                    role="executor", tier="low",
+                                                    policy_version=POLICY_VERSION, models=bad_models,
+                                                    available_steps=[0], model_id="haiku-test",
+                                                    effort="high"), run_id)])
+        reason = self.denial(self.claude_payload())
+        example = request_from_reason(reason)
+        self.assertNotIn("bogus", example["models"])
+        self.assertEqual(example["models"], {"<family>": "<model id>"})
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+
     def test_example_offers_only_the_tier_a_restricted_run_can_prepare(self):
         # r5ehi/F-P2a-1: a Claude low run prepared with steps [0] reaches only the low
         # floor, so the guard's printed example must offer `<low>` alone, not
@@ -859,6 +880,116 @@ class ClaudeUnscoredTests(GuardCase):
         prepared = self.engine_.prepare(SESSION, filled["platform"], "executor", filled["tier"],
                                         filled["models"], filled["available_steps"])
         self.assertEqual(prepared["tier"], "low")
+
+    def test_example_does_not_offer_a_tier_whose_track_cannot_prepare(self):
+        # r6exh/F-P1-1 (guard cycle): the same ledger as the status parity --
+        # `prepare high` with steps [5] leaves the high track at step 5, then
+        # `prepare low` with steps [0,1,2] makes [0,1,2] the newest run's
+        # steps. The guard's printed example (built from this session's
+        # launches only) must not offer `high` with those steps: filling it
+        # as printed is refused, because `prepare` recomputes from the high
+        # track. Every tier still offered must prepare as printed.
+        engine = self.enable_codex()
+        high_run = engine.prepare(SESSION, "codex", "executor", "high", CODEX_MODELS, [5])
+        self.assess(high_run, engine)
+        low_run = engine.prepare(SESSION, "codex", "executor", "low", CODEX_MODELS, [0, 1, 2])
+        self.assess(low_run, engine)
+        high_name = "/root/ox_%s_tests" % high_run["run_id"][:12]
+        example = request_from_reason(self.denial(self.codex_payload(task_name=high_name)))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["role"], "executor")
+        self.assertEqual(example["models"], CODEX_MODELS)
+        self.assertEqual(example["available_steps"], [0, 1, 2])
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("high", offered)
+        self.assertEqual(offered, ["low", "medium"])
+        for tier in offered:
+            filled = dict(example, tier=tier)
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+
+    def test_example_does_not_offer_a_retired_tier_that_cannot_prepare(self):
+        # r6exh/F-P1-1 (guard cycle, v6 retirement): a retired v6 high track at
+        # step 6 migrates onto v7 step 5, outside the printed steps [0,1,2] of the
+        # first v7 low run, so filling the guard example for `high` is refused.
+        # The guard's scan sees only older-policy rows for `high` (across all
+        # sessions), so it cannot prove `high` and must leave it out; every tier
+        # still offered must prepare as printed.
+        engine = self.engine()
+        if engine.path.exists():
+            engine.path.unlink()
+        rows = []
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id="alice",
+                                              policy_version="optimal-ultra-ladder-v6"))
+        engine._append(rows, "session", dict(session=SESSION, enabled=True,
+                                             generation="g" * 32, source="explicit"))
+        seeded = {}
+        for tier, step in (("high", 6), ("low", 0)):
+            track = engine._transition_payload("codex", "executor", tier, step, CODEX_MODELS, [step],
+                                               "initial", None, "optimal-ultra-ladder-v6", "medium",
+                                               "codex-executor-v6-%s" % tier)
+            engine._append(rows, "transition", track)
+            run = dict(track, run_id="v6-%s-run" % tier, session=SESSION, user_id="alice",
+                       session_generation="g" * 32, mode="direct",
+                       policy_version="optimal-ultra-ladder-v6")
+            seeded[tier] = run
+            engine._append(rows, "launch", run)
+        engine._commit(rows)
+        engine.adopt_policy()
+        low_run = engine.prepare(SESSION, "codex", "executor", "low", CODEX_MODELS, [0, 1, 2])
+        self.assess(seeded["high"], engine, "exec-v6-high")
+        self.assess(low_run, engine, "exec-v7-low")
+        low_name = "/root/ox_%s_tests" % low_run["run_id"][:12]
+        example = request_from_reason(self.denial(self.codex_payload(task_name=low_name)))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["models"], CODEX_MODELS)
+        self.assertEqual(example["available_steps"], [0, 1, 2])
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("high", offered)
+        self.assertEqual(offered, ["low", "medium"])
+        for tier in offered:
+            filled = dict(example, tier=tier)
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+
+    def test_example_does_not_offer_a_tier_whose_track_would_refuse_a_model_revert(self):
+        # r6exh/F-C1a-1 (guard cycle): the same replay as the status parity --
+        # `prepare low` with terra-v1, then `prepare low` again with terra-v2
+        # (the low track's current id), then `prepare medium` with terra-v1.
+        # The guard's printed example (built from this session's launches, with
+        # the track view scanned across all sessions) prints terra-v1 from the
+        # medium run, but must not offer `low` with it: filling it as printed
+        # is refused, because the low track already left terra-v1. Every tier
+        # still offered must prepare as printed.
+        engine = self.enable_codex()
+        steps = list(range(6))
+        v1 = {"terra": "terra-v1", "sol": "sol-v1"}
+        v2 = {"terra": "terra-v2", "sol": "sol-v1"}
+        low_v1 = engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        low_v2 = engine.prepare(SESSION, "codex", "executor", "low", v2, steps)
+        medium = engine.prepare(SESSION, "codex", "executor", "medium", v1, steps)
+        self.assess(low_v1, engine, "exec-low-v1")
+        self.assess(low_v2, engine, "exec-low-v2")
+        self.assess(medium, engine, "exec-medium-v1")
+        medium_name = "/root/ox_%s_tests" % medium["run_id"][:12]
+        example = request_from_reason(self.denial(self.codex_payload(task_name=medium_name)))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["role"], "executor")
+        self.assertEqual(example["models"], v1)
+        self.assertEqual(example["available_steps"], steps)
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high"])
+        for tier in offered:
+            filled = dict(example, tier=tier)
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+        with self.assertRaises(ValueError) as caught:
+            engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        self.assertIn("model revert refused", str(caught.exception))
 
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")

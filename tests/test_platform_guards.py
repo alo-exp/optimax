@@ -167,6 +167,7 @@ HOST_QUOTING = (
     ("test_performance_user", "DashSessionCommandTests", "test_ready_command"),
     ("test_performance_controller", "TemplateTests",
      "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"),
+    ("test_performance_user", "DashSessionCommandTests", "test_the_printed_commands_parse_with_performance_py"),
 )
 
 # --- context-stack tests that need a symlink, a POSIX shell child, POSIX permission bits or a POSIX quoting rule

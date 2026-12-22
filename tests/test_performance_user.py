@@ -454,7 +454,8 @@ class DashSessionCommandTests(unittest.TestCase):
             self.assertIn(" --session=-abc assess --json ", template)
             if len(str(root)) > 300:
                 self.assertIn("<project-root>", template)
-            command = _hostcase.split(template)
+            with patch.object(_hostcase, "is_windows", return_value=False):
+                command = _hostcase.split(template)
             replacements = {'<project-root>': str(root), '<run_id>': 'r', '<integer 0-5>': '5',
                             '<model id from the receipt>': 'm', '<effort from the receipt>': 'high',
                             '<agent or thread id>': 'a', '<true|false>': 'true'}
@@ -500,6 +501,11 @@ class DashSessionCommandTests(unittest.TestCase):
                 self.tmp.cleanup()
 
         with patch.object(tempfile, "TemporaryDirectory", LongTemporaryDirectory):
+            self.check_printed_commands_parse_with_performance_py()
+
+    def test_the_printed_commands_parse_with_performance_py_on_a_windows_like_host(self):
+        with patch.object(activation, "_WINDOWS", True), \
+                patch.object(_hostcase, "is_windows", return_value=True):
             self.check_printed_commands_parse_with_performance_py()
 
     def test_long_root_mkdir_winerror_skips_instead_of_erroring(self):

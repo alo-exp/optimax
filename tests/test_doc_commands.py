@@ -4001,7 +4001,7 @@ class StatusReceiptTemplateScopeDocTests(unittest.TestCase):
         # platform or both; prepare builds the per-run command with the run's launch; an assess refusal for a
         # known run builds it from the run's own session and launch.
         source = read("skills/optimax/scripts/performance.py")
-        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform))", source)
+        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform, rows=rows))", source)
         self.assertIn("_receipt_commands(platforms, session, None, windows)", source)
         self.assertIn('platforms = [platform] if platform in ("claude", "codex") else ["claude", "codex"]', source)
         self.assertIn('_receipt_commands([platform], session, run["run_id"],', source)
@@ -4123,7 +4123,7 @@ class StatusTemplatesOnlyWhenOnDocTests(unittest.TestCase):
 
     def test_status_code_anchors_keep_templates_on_only_and_pending_runs_always(self):
         source = read("skills/optimax/scripts/performance.py")
-        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform))", source)
+        self.assertIn("if enabled:\n            notices.update(self._templates(session, state, platform, rows=rows))", source)
         self.assertIn('notices["pending_runs"] = self._pending_runs(session, state, latest)', source)
         self.assertIn('if latest is None or not latest["enabled"]:\n            return []', source)
         self.assertIn("receipt_command=receipt,", source)
@@ -4469,9 +4469,9 @@ class Round5ExecutorTemplateDocTests(unittest.TestCase):
         # the dispatch guard's example), so design or older-policy models are never offered for a
         # tier whose full current ladder they do not cover.
         source = read("skills/optimax/scripts/performance.py")
-        self.assertIn("executor_template(executor_runs, platform, POLICY_VERSION)", source)
+        self.assertIn("executor_template(executor_runs, platform, POLICY_VERSION,", source)
         helper = read("skills/optimax/scripts/ladder.py")
-        self.assertIn("def executor_template(runs, platform=None, policy_version=POLICY_VERSION):", helper)
+        self.assertIn("def executor_template(runs, platform=None, policy_version=POLICY_VERSION, current_steps=None, track_views=None):", helper)
 
 
 class Round6ExecutorTemplateDocTests(unittest.TestCase):
@@ -4618,3 +4618,26 @@ class Round6DamagedOffPendingDocTests(unittest.TestCase):
         )
         self.assertIn(phrase, text)
         self.assertIn("`off` reports `pending_runs_excluded_by_off` for the runs it just ended", text)
+
+
+class Round7ExecutorTemplateTrackRefusalDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_ends_with_the_track_refusal_rule(self):
+        # r6exh/F-C1a-1: calculator.md:64 keeps its existing sentences and ends
+        # with the track-refusal rule, covering both the current-rung case
+        # (r6exh/F-P1-1) and the model-revert case: a template never offers a
+        # tier whose own track would refuse the printed request.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        self.assertIn(
+            "the executor template offers only the tiers its filled-in `models` and steps can prepare as printed under the current policy",
+            text)
+        self.assertIn("`prepare` also returns `pending_runs`", text)
+        appended = (
+            "and never a tier whose own track would refuse the printed request "
+            "(its current rung outside the printed steps, or a model id it already left)."
+        )
+        self.assertTrue(text.endswith(appended),
+                        "templates paragraph must end with %r; it ends with %r" % (appended, text[-160:]))

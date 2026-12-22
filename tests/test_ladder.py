@@ -112,6 +112,22 @@ class LadderTests(unittest.TestCase):
         claude_all = run("claude", "low", claude_all_models, list(range(9)))
         self.assertEqual(ladder.executor_template([claude_all], "claude"),
                          (claude_all_models, list(range(9)), "<low|medium|high>"))
+        # (1c) A current run with an extra family outside the listed steps whose id is
+        # bad (empty, whitespace, non-string, or over 4096 chars) offers no tier from
+        # case 1: `prepare` validates every model value, so a filled-as-printed
+        # prepare is refused. Case 2 must not re-offer it either; with terra only at
+        # the listed steps the models cover no full ladder, so placeholders win.
+        for bad in ("", "   ", 17, None, "x" * 4097):
+            with self.subTest(bad=repr(bad)[:30]):
+                extra_bad = run("codex", "low", {"terra": "terra-v1", "bogus": bad}, [0, 1])
+                self.assertEqual(ladder.executor_template([extra_bad], "codex"),
+                                 (placeholder, None, "<low|medium|high|design>"))
+        # The same bad extra value in an older-policy run's models that otherwise
+        # cover a full ladder (case 2) must fall through to placeholders too.
+        older_bad = run("codex", "low", {"terra": "terra-v1", "sol": "sol-v1", "bogus": ""},
+                        list(range(6)), policy_version=ladder.SIXTH_POLICY_VERSION)
+        self.assertEqual(ladder.executor_template([older_bad], "codex"),
+                         (placeholder, None, "<low|medium|high|design>"))
         # No tier qualifies from the printed models and steps (step 0 is terra, absent
         # from a sol-only model set): fall through to the placeholder cases.
         unfillable = run("codex", "low", {"sol": "sol-v1"}, [0])
@@ -153,6 +169,18 @@ class LadderTests(unittest.TestCase):
         claude_all = {"opus": "opus-v1", "fable": "fable-v1"}
         self.assertEqual(ladder.advisor_template([run("claude", claude_all, [0, 1, 2, 3])], "claude"),
                          (claude_all, [0, 1, 2, 3], "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        # Case 1 with an extra family outside the listed steps: a bad id (empty,
+        # whitespace, non-string, or over 4096 chars) offers no level -- `prepare`
+        # validates every model value. Case 2 must not re-offer it either.
+        for bad in ("", "   ", 17, None, "x" * 4097):
+            with self.subTest(bad=repr(bad)[:30]):
+                self.assertEqual(ladder.advisor_template(
+                    [run("codex", {"sol": "sol-v1", "bogus": bad}, [0])], "codex"),
+                    (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        older_bad = run("codex", {"sol": "sol-v1", "astra": "astra-v1", "bogus": ""}, [0, 1, 2],
+                        policy_version=ladder.SIXTH_POLICY_VERSION)
+        self.assertEqual(ladder.advisor_template([older_bad], "codex"),
+                         (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
         # Case 2: latest (older-policy) run's models cover the full v7 advisor ladder.
         older_full = run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2],
                          policy_version=ladder.SIXTH_POLICY_VERSION)
