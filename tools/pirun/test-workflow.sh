@@ -98,6 +98,45 @@ check "upload on failure" "grep -q 'if: failure()' \"\$WF\""
 check "upload-artifact pinned v7.0.2" "grep -q 'uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2' \"\$WF\""
 check "PIRUN_KEEP set for case dirs" "grep -q 'PIRUN_KEEP' \"\$WF\""
 check "no continue-on-error" "! grep -q 'continue-on-error' \"\$WF\""
+check "mutant gate step exists with exact run and timeout 5" "python3 -I -B -c 'import sys,re
+t=open(sys.argv[1]).read()
+parts=re.split(r\"(?m)^(?=      - name:)\", t)
+steps=[s for s in parts if s.startswith(\"      - name:\")]
+idx=[i for i,s in enumerate(steps) if s.splitlines()[0].strip()==\"- name: Test mutant gate\"]
+v=None; run=None
+if idx:
+    s=steps[idx[0]]
+    m=re.search(r\"(?m)^\\s*timeout-minutes:\\s*(\\d+)(?![\\d.])\", s)
+    if m: v=int(m.group(1))
+    for l in s.splitlines():
+        if l.lstrip().startswith(\"run:\"):
+            run=l.lstrip()[4:].strip(); break
+ok = bool(idx) and v==5 and run==\"tools/pirun/test-mutants.sh\"
+if not (bool(idx) and run==\"tools/pirun/test-mutants.sh\"):
+    print(\"mutant gate step/run wrong: idx=%d run=%r\" % (len(idx), run), file=sys.stderr)
+elif v!=5:
+    print(\"mutant gate step timeout-minutes=%r want 5\" % v, file=sys.stderr)
+print(1 if ok else 0)
+' \"\$WF\" | grep -qx 1"
+check "job timeout-minutes exactly 90" "python3 -I -B -c 'import sys,re
+t=open(sys.argv[1]).read()
+m=re.search(r\"(?m)^jobs:.*?^    timeout-minutes:\\s*(\\d+)(?![\\d.])\", t, re.S)
+v=int(m.group(1)) if m else None
+if v!=90: print(\"job timeout-minutes=%r want 90\" % v, file=sys.stderr)
+print(1 if v==90 else 0)
+' \"\$WF\" | grep -qx 1"
+check "focused fixes timeout-minutes exactly 30" "python3 -I -B -c 'import sys,re
+t=open(sys.argv[1]).read()
+parts=re.split(r\"(?m)^(?=      - name:)\", t)
+steps=[s for s in parts if s.startswith(\"      - name:\")]
+target=[s for s in steps if s.splitlines()[0].strip()==\"- name: Run focused fixes\"]
+v=None
+if target:
+    m=re.search(r\"(?m)^\\s*timeout-minutes:\\s*(\\d+)(?![\\d.])\", target[0])
+    if m: v=int(m.group(1))
+if v!=30: print(\"focused fixes timeout-minutes=%r want 30\" % v, file=sys.stderr)
+print(1 if v==30 else 0)
+' \"\$WF\" | grep -qx 1"
 check "no secrets" "! grep -q 'secrets\\.' \"\$WF\""
 
 echo "pass=$pass fail=$fail"
