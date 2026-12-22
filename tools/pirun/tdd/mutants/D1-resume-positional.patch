@@ -1,12 +1,15 @@
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -619,6 +619,8 @@
+@@ -678,9 +678,11 @@
    WASRESUME=; [ $NEXT = resume ] && WASRESUME=1
    t0=$(date +%s)
-   if [ -n "$FH" ]; then export PI_FREEHAND=1; fi
+   if [ -n "$FH" ]; then export PI_FREEHAND=1; else unset PI_FREEHAND; fi
 +  EXTRA=; [ -n "$WASRESUME" ] && EXTRA="$CONT"
 +  # mutant: resume try also passes CONT positionally
+   SPAWNPREV=$!; INGAP=1
    PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
 -    --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
 +    --model "$MODEL" --thinking "$TH" $EXTRA <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
-   CHILD=$!; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
+   CHILD=$!; INGAP=; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
+   wait $CHILD; rc=$?; : > "$OUT.child"
+   if kill -0 -- -"$CHILD" 2>/dev/null; then

@@ -1,17 +1,17 @@
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -80,7 +80,7 @@
+@@ -91,7 +91,7 @@
  now() { date -u +%FT%TZ; }
  abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
  
 -OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
 +OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=pi
+ QUEUED= PARSEERR=
  while [ $# -gt 0 ]; do
    case $1 in --) shift; break;; -h|--help) usage;; esac
-   [ $# -ge 2 ] || usage "$1 needs a value"
-@@ -198,7 +198,7 @@
- for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
+@@ -316,7 +316,7 @@
  [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
+ [ "$HOLD" -ge 1 ] || usage "--hold must be at least 1"
  [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
 -SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
 +:
