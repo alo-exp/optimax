@@ -2372,6 +2372,51 @@ class TemplateTests(ControllerCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("current rung unavailable and no supported higher rung", refused.stderr)
 
+    def test_executor_template_offers_a_retired_tier_whose_printed_id_the_retired_track_left(self):
+        """r7exh/F-P1-1 (retired exemption): a retired v6 Codex low track whose
+        sol history is sol-v1 -> sol-v2, adopted to v7, then a v7 medium
+        prepare with sol-v1. `prepare` applies the revert check only when a
+        live track exists, so the retired low tier prepares as printed
+        (reason policy_migrated); the status Executor template must offer
+        `low`, not leave it out as if the retired track were live."""
+        version = "optimal-ultra-ladder-v6"
+        first_models = {"terra": "terra-v1", "sol": "sol-v1"}
+        second_models = {"terra": "terra-v1", "sol": "sol-v2"}
+        engine = Engine(self.root, "u1")
+        rows = []
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id="u1",
+                                              policy_version=version))
+        engine._append(rows, "session", dict(session="s1", enabled=True,
+                                             generation="gen-v6-retired-revert", source="explicit"))
+        first = engine._transition_payload("codex", "executor", "low", 0, first_models, [0],
+                                           "initial", None, version, "medium",
+                                           "codex-executor-v6-low-first")
+        engine._append(rows, "transition", first)
+        engine._append(rows, "launch", dict(first, run_id="v6-low-run-1", session="s1", user_id="u1",
+                                            session_generation="gen-v6-retired-revert", mode="direct",
+                                            policy_version=version))
+        # The sol change is a launch under the same terra track (step 0), as a
+        # real second `prepare` with sol-v2 records it: no new transition.
+        engine._append(rows, "launch", dict(first, run_id="v6-low-run-2", session="s1", user_id="u1",
+                                            session_generation="gen-v6-retired-revert", mode="direct",
+                                            policy_version=version, models=second_models))
+        engine._commit(rows)
+        engine.adopt_policy()
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="medium", models=first_models,
+            available_steps=[0, 1, 2]))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertIn('"available_steps":[0,1,2]', text)
+        self.assertIn(json.dumps(first_models, sort_keys=True, separators=(",", ":")), text)
+        offered = json.loads(text)["tier"].strip("<>").split("|")
+        self.assertEqual(offered, ["low", "medium", "high"])
+        filled = json.loads(text)
+        filled["tier"] = "low"
+        result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+        self.assertEqual(result["tier"], "low")
+        self.assertEqual(result["reason"], "policy_migrated")
+
     def test_executor_template_does_not_offer_a_tier_whose_track_would_refuse_a_model_revert(self):
         """r6exh/F-C1a-1: `prepare low` with terra-v1, then `prepare low` again with
         terra-v2 (the low track's current id), then `prepare medium` with terra-v1
