@@ -2456,6 +2456,72 @@ class TemplateTests(ControllerCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("model revert refused", refused.stderr)
 
+    def test_executor_template_on_an_unadopted_v6_ledger_judges_the_post_adoption_tracks(self):
+        """QA06-A2-unadopted: on an unadopted v6 ledger, `prepare` adopts v7
+        first, so the v6 low/medium tracks become retired and migrate with no
+        revert check (and replays of their history still count), while a
+        post-adoption live track's revert check fires. Status must judge the
+        post-adoption tracks on a copy and write nothing: it must offer `low`
+        here (the templated v1 models revert the stored v6 live track, but
+        prepare accepts them after adoption as policy_migrated), and every
+        tier it offers must prepare as printed; status itself must leave the
+        ledger byte-identical."""
+        version = ladder.SIXTH_POLICY_VERSION
+        first_models = {"terra": "terra-v1", "sol": "sol-v1"}
+        second_models = {"terra": "terra-v2", "sol": "sol-v1"}
+        engine = Engine(self.root, "u1")
+        rows = []
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id="u1",
+                                              policy_version=version))
+        engine._append(rows, "session", dict(session="s1", enabled=True,
+                                             generation="gen-v6-unadopted", source="explicit"))
+        low_first = engine._transition_payload("codex", "executor", "low", 0, first_models, [0],
+                                               "initial", None, version, "medium",
+                                               "codex-executor-v6-low-first")
+        engine._append(rows, "transition", low_first)
+        engine._append(rows, "launch", dict(low_first, run_id="v6-low-run-1", session="s1", user_id="u1",
+                                            session_generation="gen-v6-unadopted", mode="direct",
+                                            policy_version=version, models=first_models))
+        low_second = engine._transition_payload("codex", "executor", "low", 0, second_models, [0],
+                                                "model_version_changed", low_first, version, "medium",
+                                                "codex-executor-v6-low-second")
+        engine._append(rows, "transition", low_second)
+        engine._append(rows, "launch", dict(low_second, run_id="v6-low-run-2", session="s1", user_id="u1",
+                                            session_generation="gen-v6-unadopted", mode="direct",
+                                            policy_version=version, models=second_models))
+        # The newest run on the ledger is a medium run carrying the first
+        # models: judged against the stored v6 live low track those models
+        # revert terra (v2 -> v1), but after prepare's adoption the low track
+        # is retired, so the revert check does not fire for low.
+        medium = engine._transition_payload("codex", "executor", "medium", 1, first_models, [1],
+                                            "initial", None, version, "medium",
+                                            "codex-executor-v6-medium")
+        engine._append(rows, "transition", medium)
+        engine._append(rows, "launch", dict(medium, run_id="v6-medium-run", session="s1", user_id="u1",
+                                            session_generation="gen-v6-unadopted", mode="direct",
+                                            policy_version=version, models=first_models))
+        engine._commit(rows)
+        before = self.root.joinpath("model-perf", "u1-model-perf.csv").read_bytes()
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        # Status writes nothing: the ledger is still unadopted and byte-identical.
+        self.assertEqual(self.root.joinpath("model-perf", "u1-model-perf.csv").read_bytes(), before)
+        filled_text = text.replace("[<supported rung indices>]", "[0,1,2,3,4,5]")
+        request = json.loads(filled_text)
+        self.assertEqual(request["models"], first_models)
+        self.assertEqual(request["available_steps"], [0, 1, 2, 3, 4, 5])
+        offered = request["tier"].strip("<>").split("|")
+        self.assertIn("low", offered)
+        self.assertEqual(offered, ["low", "medium", "high"])
+        for tier in offered:
+            filled = json.loads(filled_text)
+            filled["tier"] = tier
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["tier"], tier)
+            if tier == "low":
+                self.assertEqual(result["reason"], "policy_migrated")
+            self.root.joinpath("model-perf", "u1-model-perf.csv").write_bytes(before)
+
     def test_executor_template_does_not_offer_a_tier_whose_dropped_family_would_revert(self):
         """r7el/F-C1a-1: the low track moves sol v1 -> v2 -> v3, then a low run
         with terra-only models drops sol from its stored model map. The newest
