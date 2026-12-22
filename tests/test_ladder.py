@@ -144,6 +144,30 @@ class LadderTests(unittest.TestCase):
         claude_design = run("claude", "design", {"opus": "opus-v1", "fable": "fable-v1"}, [0, 1, 2, 3])
         self.assertEqual(ladder.executor_template([claude_design], "claude"),
                          ({"opus": "opus-v1", "fable": "fable-v1"}, None, "<design>"))
+        # (2b) Case 2 judges the printed models against `track_views` too (r7e0/F-C3-2):
+        # a tier whose own track already left a printed id is left out -- `design`
+        # included -- a tier absent from the views is fresh and stays in, and a tier
+        # mapped to None cannot be proved and stays out. Without views the historical
+        # coverage checks alone decide (the run-only assertions above).
+        full = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+        revert_views = {
+            "low": (0, {"terra": "terra-v2", "sol": "sol-v2"},
+                    {"terra": ["terra-v1", "terra-v2"], "sol": ["sol-v1", "sol-v2"]}),
+            "design": (0, {"sol": "sol-v2", "astra": "astra-v2"},
+                       {"sol": ["sol-v1", "sol-v2"], "astra": ["astra-v1", "astra-v2"]}),
+        }
+        self.assertEqual(
+            ladder.executor_template([run("codex", "design", full, [0, 1, 2])], "codex",
+                                     track_views=revert_views),
+            (full, None, "<medium|high>"))
+        self.assertEqual(
+            ladder.executor_template([run("codex", "design", full, [0, 1, 2])], "codex",
+                                     track_views={"low": None}),
+            (full, None, "<medium|high|design>"))
+        self.assertEqual(
+            ladder.executor_template([run("codex", "design", full, [0, 1, 2])], "codex",
+                                     track_views={}),
+            (full, None, "<low|medium|high|design>"))
         # (3) Models covering no tier, and no runs at all: placeholder models with all four tiers.
         partial = run("codex", "design", {"sol": "sol-v1"}, [0])
         self.assertEqual(ladder.executor_template([partial], "codex"),

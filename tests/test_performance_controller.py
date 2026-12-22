@@ -2451,6 +2451,64 @@ class TemplateTests(ControllerCase):
         self.assertIn("model revert refused", refused.stderr)
         self.assertIn("sol-v1 to sol-v3", refused.stderr)
 
+    def test_executor_template_case2_does_not_offer_a_tier_whose_track_would_refuse_the_printed_models(self):
+        """r7e0/F-C3-2: the low track moves v1 -> v2, then a seeded current
+        ordinary run holding a bad extra model value makes case 1 yield no
+        tier, so status falls through to case 2 and prints the latest
+        (design) run's v1 models with placeholder steps. Filling them for
+        `low` is refused ("model revert refused": the low track already left
+        v1), so case 2 must leave `low` out -- status builds track views even
+        without a current ordinary run -- while every tier it still offers
+        prepares with the fill the docs prescribe (every supported rung)."""
+        steps = [0, 1, 2, 3, 4, 5]
+        v1 = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+        v2 = {"terra": "terra-v2", "sol": "sol-v2", "astra": "astra-v1"}
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="low", models=v1,
+            available_steps=steps))
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="low", models=v2,
+            available_steps=steps))
+        engine = Engine(self.root, "u1")
+        bogus = dict(v2)
+        bogus["bogus"] = ""
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            previous = state["tracks"][("codex", "executor", "low")]
+            payload = engine._transition_payload("codex", "executor", "low", 3, bogus, [3],
+                                                  "capability_fallback", previous,
+                                                  performance.POLICY_VERSION, "medium",
+                                                  "bogus-case2-epoch")
+            engine._append(rows, "transition", payload)
+            engine._append(rows, "launch", dict(
+                payload, run_id="bogus-case2-run", session="s1", user_id="u1",
+                session_generation=state["sessions"]["s1"]["generation"], mode="direct",
+                policy_version=performance.POLICY_VERSION))
+            engine._commit(rows, access)
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="design", models=v1,
+            available_steps=[0, 1, 2]))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertIn(json.dumps(v1, sort_keys=True, separators=(",", ":")), text)
+        self.assertIn('"available_steps":[<supported rung indices>]', text)
+        offered = text.split('"tier":"<')[1].split('>"')[0].split("|")
+        self.assertEqual(offered, ["medium", "high", "design"])
+        for tier in offered:
+            filled = json.loads(text.replace("[<supported rung indices>]", "[]"))
+            filled["tier"] = tier
+            filled["available_steps"] = list(range(len(ladder.track_ladder(
+                performance.POLICY_VERSION, "codex", "executor", tier))))
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["tier"], tier)
+        refused = self.cli(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="low", models=v1,
+            available_steps=steps))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("model revert refused", refused.stderr)
+
     def test_restricted_current_advisor_template_offers_only_reachable_levels(self):
         """r5el/F-C1a-1: a Codex advisor run prepared with sol-only models and step [0]
         must offer only <medium> (complexity <low|medium>); every offered level must
