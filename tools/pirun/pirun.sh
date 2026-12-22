@@ -602,6 +602,12 @@ for line in lines:
 ' "$1" "$2" 2>/dev/null
 }
 
+is_timed_out() {  # is_timed_out RC T1 T0: TIMEDOUT=1 iff RC is 124/137 and T1-T0 >= TO; else 0
+  TIMEDOUT=0
+  if [ "$1" = 124 ] || [ "$1" = 137 ]; then
+    if [ $(($2-$3)) -ge "$TO" ]; then TIMEDOUT=1; fi
+  fi
+}
 lock_release_mine() {  # lock_release_mine DIR: remove DIR only when its pid file holds this run pid ($$)
   [ "$(cat "$1/pid" 2>/dev/null)" = $$ ] && rm -rf "$1"
 }
@@ -680,7 +686,7 @@ while :; do
   PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
     --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; INGAP=; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
-  wait $CHILD; rc=$?; : > "$OUT.child"
+  wait $CHILD; rc=$?; t1=$(date +%s); TIMEDOUT=0; is_timed_out "$rc" "$t1" "$t0"; : > "$OUT.child"
   if kill -0 -- -"$CHILD" 2>/dev/null; then
     kill -TERM -- -"$CHILD" 2>/dev/null
     SWP=0; while kill -0 -- -"$CHILD" 2>/dev/null && [ $SWP -lt 10 ]; do sleep 0.2; SWP=$((SWP+1)); done
@@ -696,7 +702,7 @@ while :; do
     NEXT=fresh; k=$((k+1)); continue
   fi
   NEXT=fresh
-  if [ "${PIRESUME:-1}" != 0 ] && [ $rc != 0 ] && [ $rc != 124 ] && [ "$RESUMES" -lt "$PIMAXRESUME" ] && \
+  if [ "${PIRESUME:-1}" != 0 ] && [ $rc != 0 ] && [ "$TIMEDOUT" != 1 ] && [ "$RESUMES" -lt "$PIMAXRESUME" ] && \
      grep '"type":"message_end"' "$OUT.events.jsonl" 2>/dev/null | grep -q '"role":"assistant"'; then NEXT=resume; fi
   if [ -n "$HOLDON" ] && [ -n "$FL" ] && printf '%s\n' "$FL" | grep -Eq -e "$HOLDON"; then
     pool_err
@@ -743,9 +749,9 @@ done
 [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ] && rm -f "$POOLFILE" 2>/dev/null   # a success clears the pool hold
 case $rc in
   0) finish 0 auto "";;
-  124) if [ $(($(date +%s)-t0)) -ge "$TO" ]; then finish 124 timeout ""; else finish 124 error ""; fi;;
+  124) if [ "$TIMEDOUT" = 1 ]; then finish 124 timeout ""; else finish 124 error ""; fi;;
   65|71|125|126|127) if [ ! -s "$OUT.events.jsonl" ]; then finish $rc launch-failed ""; else finish $rc error ""; fi;;
-  137) if [ $(($(date +%s)-t0)) -ge "$TO" ]; then finish 137 timeout ""; else finish 137 killed KILL; fi;;
+  137) if [ "$TIMEDOUT" = 1 ]; then finish 137 timeout ""; else finish 137 killed KILL; fi;;
   *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z0-9]*) finish $rc error "";; *) finish $rc killed "$_sig";; esac;;
 esac
 exit $rc
