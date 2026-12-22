@@ -913,12 +913,17 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             # The rung view across all sessions (r6exh/F-P1-1): filtered on the
             # projection columns before any parse, so only this host's ordinary
             # Executor transitions cost a `json.loads`. Older-policy rows never
-            # set the view (a tier with only older rows stays unprovable); a
-            # damaged transition payload flags the scan, as a bad launch does.
+            # set the step (a tier with only older rows stays unprovable), but
+            # they still enter the history below: `prepare` reads the tier from
+            # each payload and counts every row regardless of policy
+            # (r7el/F-C1b-1). A legacy header has no tier column to filter on,
+            # so there the payload itself is parsed and judged (a damaged
+            # payload flags the scan, as a bad launch does); only an ordinary
+            # Executor row of a known platform is recorded.
             if role_at is None or row[role_at] != "executor":
                 continue
             tier = row[tier_at] if tier_at is not None else None
-            if tier not in ("low", "medium", "high"):
+            if tier_at is not None and tier not in ("low", "medium", "high"):
                 continue
             platform = row[header.index("platform")] if "platform" in header else None
             if platform not in ("claude", "codex"):
@@ -931,7 +936,12 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             if not isinstance(data, dict):
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
-            if data.get("platform") != platform or data.get("role") != "executor" \
+            if tier_at is None:
+                if data.get("role") != "executor" or data.get("tier") not in ("low", "medium", "high") \
+                        or data.get("platform") not in ("claude", "codex"):
+                    continue
+                tier, platform = data["tier"], data["platform"]
+            elif data.get("platform") != platform or data.get("role") != "executor" \
                     or data.get("tier") != tier:
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
@@ -954,10 +964,14 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             # `launches`/`launched` keep their gated meaning (this session,
             # wanted, prefixed): they authorize markers, pending runs and
             # follow-ups, so they are stored only under the old gate below.
+            # A legacy header has no tier column: there a launch is parsed for
+            # the track view whenever its role projection is Executor (the
+            # payload then proves platform and tier), so older-policy rows of
+            # a legacy ledger enter the history `prepare` counts (r7el/F-C1b-1).
             keep = row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw)
             track_launch = (role_at is not None and row[role_at] == "executor"
-                            and tier_at is not None and row[tier_at] in ("low", "medium", "high")
-                            and "platform" in header and row[header.index("platform")] in ("claude", "codex"))
+                            and "platform" in header and row[header.index("platform")] in ("claude", "codex")
+                            and (tier_at is None or row[tier_at] in ("low", "medium", "high")))
             if keep or track_launch:
                 try:
                     data = json.loads(raw)
@@ -1603,17 +1617,36 @@ def _example_track_views(host, runs, scan):
         return None, None
     tracks = getattr(scan, "tracks", None) or {}
     histories = getattr(scan, "histories", None) or {}
+    payloads_by_track = getattr(scan, "payloads", None) or {}
+    if not isinstance(payloads_by_track, dict):
+        payloads_by_track = {}
     steps_view = {(tier): tracks[(host, tier)] for tier in ("low", "medium", "high")
                   if (host, tier) in tracks}
     views = {}
     for tier in ("low", "medium", "high"):
+        payloads = payloads_by_track.get((host, tier)) or []
         if (host, tier) not in tracks:
+            if isinstance(payloads, tuple) and len(payloads) == 2:
+                # A hand-built scan carrying a (current ids, history) pair
+                # where the payloads belong: the tier is unknown (no step was
+                # kept for it), so leave it out rather than offer it fresh.
+                steps_view[tier] = None
+                views[tier] = None
+                continue
+            if not (payloads and isinstance(payloads[0], dict)):
+                continue  # fresh tier: no row of this track was scanned
+            # The scan kept this tier's rows (any policy -- its history is
+            # `prepare`'s history) but no current-policy step for it: the
+            # tier is unknown, so it is left out below, never offered as
+            # fresh (r7el/F-C1b-1). The guard cannot see retirement.
+            steps_view[tier] = None
+            current_ids, history = _history_view(host, tier, payloads) or ({}, {})
+            views[tier] = (None, current_ids, history)
             continue
         got = histories.get((host, tier)) if isinstance(histories, dict) else None
         if got is None:
             # A scan built by hand (or before payloads were kept): derive the
             # same view from its payloads when it carries them, else no view.
-            payloads = (getattr(scan, "payloads", None) or {}).get((host, tier)) or []
             if payloads and isinstance(payloads[0], dict):
                 got = _history_view(host, tier, payloads)
             elif payloads and isinstance(payloads, tuple) and len(payloads) == 2:
