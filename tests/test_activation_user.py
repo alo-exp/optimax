@@ -1670,6 +1670,46 @@ class ContextBoundTests(HookSandbox):
         directory = self.base / ("s" * 120) / ("t" * 120)
         return str(directory / "scripts" / "activation.py")
 
+    def check_long_paths_never_push_the_text_past_the_bound(self, synthetic):
+        # A synthetic 290-character root: long enough to exercise the bound and the
+        # under-300 full-print rule, with no real long directory to create, so this
+        # needs no skip on a Windows host without long-path support. The real short
+        # project holds the standing default; the synthetic root is what the hook
+        # is told the project is.
+        self.assertEqual(len(synthetic), 290)
+        activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
+        env = {"CLAUDE_PROJECT_DIR": str(self.root)}
+        chosen = activation._hook_project(
+            {"source": "startup", "session_id": "s" * 100, "cwd": str(self.root),
+             "transcript_path": self.transcript()},
+            env, self.home)
+        self.assertIsNotNone(chosen)
+        for source in ("startup", "resume", "compact"):
+            with self.subTest(source=source), \
+                    patch.object(activation, "_hook_project", return_value=(synthetic, chosen[1], chosen[2])), \
+                    patch.object(activation, "_hook_user",
+                                 return_value={"user_id": "alice", "source": "default", "note": "", "ask": False}), \
+                    patch.object(activation, "__file__", self.long_script()):
+                out = activation.hook_output({"source": source, "session_id": "s" * 100, "cwd": str(self.root),
+                                              "transcript_path": self.transcript()},
+                                             env=env, home=self.home)
+                text = out["hookSpecificOutput"]["additionalContext"]
+                self.assertLessEqual(len(text), LIMIT)
+                self.assertIn("--root", text)  # the command is still printed, with placeholders for the paths
+                self.assertIn("status", text)
+                unsafe = activation._WINDOWS and (any(c in synthetic for c in ('$', '%', '`', '"'))
+                                                  or '\\\\' in synthetic or synthetic.endswith('\\'))
+                if unsafe:
+                    self.assertIn('--root "<project-root>"', text)
+                    self.assertNotIn(synthetic, text)
+                else:
+                    quote = (lambda value: '"' + str(value) + '"') if activation._WINDOWS else _hostcase.quote
+                    self.assertIn("--root " + quote(synthetic), text)
+                    self.assertNotIn("<project-root>", text)
+
+    def test_synthetic_long_paths_never_push_the_text_past_the_bound(self):
+        self.check_long_paths_never_push_the_text_past_the_bound("/" + "a" * 289)
+
     def test_long_paths_never_push_the_text_past_the_bound(self):
         root = self.long_root()
         activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
