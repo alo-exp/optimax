@@ -758,21 +758,31 @@ class SpacedTemporaryPathTests(unittest.TestCase):
     )
 
     def check_fake_scripts_work_under_spaced_temporary_parent(self):
+        # Positive control for FakeGitCannotRunTests, not a ("passed",) guard list:
+        # where a target cannot run on this host (Windows: the fake git is a POSIX
+        # shell script; no git on PATH for a git-gated target; a long-path host) it
+        # skips with that host-limit reason instead of failing this control.
         targets = self.SPACED_TARGETS
         with tempfile.TemporaryDirectory(prefix="spaced parent ") as parent:
             with mock.patch.object(tempfile, "tempdir", parent):
                 for target in targets:
                     with self.subTest(test=label(target)):
-                        self.assertEqual(outcome(run_isolated(*target)), "passed")
+                        found = run_isolated(*target)
+                        if found.skipped:
+                            self.skipTest("host cannot run %s: %s" % (label(target), found.skipped[0][1]))
+                        self.assertEqual(outcome(found), "passed")
 
 # Every target the guards below require to pass: a skip there would make the check pass
 # vacuously on that host, so none of them may reach a skip on any supported host.
+# The SpacedTemporaryPath targets are not here: they are the positive control for
+# FakeGitCannotRunTests, a list where a skip with a host-limit reason is allowed
+# (B3), unlike a ("passed",) guard list. Their skip behaviour is pinned by
+# FakeGitCannotRunTests.test_positive_control_skips_when_its_targets_cannot_run_on_this_host.
 def must_pass_targets():
     targets = list(HOST_QUOTING)
     targets.append(('test_performance_activation', 'ActivationControllerTests',
                     'test_default_write_failure_after_commit_is_reported_not_fatal'))
     targets.append(('test_stack_hosts', 'ApplyTests', 'test_repo_wide_class_guard'))
-    targets.extend(SpacedTemporaryPathTests.SPACED_TARGETS)
     return tuple(targets)
 
 
