@@ -1664,6 +1664,10 @@ class ChangelogRound7DocTests(DocTestCase):
         text = self.bullet("With competing roots, SessionStart uses the holders listed before a listing cut")
         self.assertDocHasAll(text, ("with competing roots, sessionstart uses the holders listed before a listing cut", "an active session found there still wins over a standing default"), "the CHANGELOG bullet")
 
+    def test_d4_wire_without_claude_drops_a_fresh_disable_cm_plugin_opt_in(self):
+        text = self.bullet("A `wire` or rewire that does not select Claude")
+        self.assertDocHasAll(text, ("a `wire` or rewire that does not select claude", "no longer keeps a fresh `disable_cm_plugin` opt-in"), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
