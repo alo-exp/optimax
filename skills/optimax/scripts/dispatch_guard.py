@@ -148,11 +148,11 @@ import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
-    from .ladder import POLICY_VERSION, executor_template
+    from .ladder import POLICY_VERSION, executor_template, family_history
     from .run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from ladder import POLICY_VERSION, executor_template
+    from ladder import POLICY_VERSION, executor_template, family_history
     from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
@@ -752,7 +752,7 @@ class _Scan(object):
     """What one pass over a ledger found."""
 
     __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
-                 "executions", "owner", "tracks", "histories")
+                 "executions", "owner", "tracks", "histories", "payloads")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
@@ -768,7 +768,8 @@ class _Scan(object):
         self.owner = None         # row 1's user_id: the spelling the controller accepts for this ledger
         self.tracks = {}          # (platform, tier) -> last transition/launch step across all sessions,
                                   # current policy only; the rung view `_example` proves tiers against
-        self.histories = {}       # (platform, tier) -> {family: [ids]} / current ids, same rows; the revert view
+        self.histories = {}       # (platform, tier) -> (current ids, {family: [ids]}), the revert view _example proves tiers against
+        self.payloads = {}        # (platform, tier) -> parsed transition/launch payloads, oldest first: the rows `histories` derives from
 
     def flag(self, line, mentions):
         self.damaged = True
@@ -778,50 +779,53 @@ class _Scan(object):
             self.mentioned = True
 
 
-def _record_history(result, platform, tier, data):
-    """Append one current-policy row's stored ids to the scan's revert view.
+def _record_row(result, platform, tier, data):
+    """Record one Executor launch/transition row's ids in the scan's revert view.
 
-    Rows arrive oldest first, so appending each row's per-family id mirrors
-    `performance._family_model_ids` on the rows the guard scanned. The current
-    id for the row's own family is its `model_id` (as the track stores it);
-    every other family's current id is its latest stored value."""
-    got = _scan_track_models(data)
-    if got is None:
-        return
-    current_ids, history = got
-    entry = result.histories.setdefault((platform, tier), ({}, {}))
-    scan_current, scan_history = entry
-    for family, values in history.items():
-        scan_history.setdefault(family, []).extend(values)
-        scan_current[family] = values[-1]
-    own = data.get("family")
-    if isinstance(own, str) and isinstance(data.get("model_id"), str):
-        scan_current[own] = data["model_id"]
-        # The own-family history id is the models-map value when present (as
-        # `_family_model_ids` reads it); `_scan_track_models` already stored
-        # the map value, falling back to model_id only when the map lacks it.
+    Appends the row payload itself (text order = oldest first), so the view
+    feeds `ladder.family_history` -- the one history `prepare` reads (via
+    `performance._family_model_ids`) -- over exactly the parsed rows, instead
+    of a second hand-rolled copy of its models-map/`model_id` rule. The
+    derived `(current ids, history)` entries are built once at the end of
+    `_scan` (see `_history_view`), not per row, so the scan stays linear."""
+    result.payloads.setdefault((platform, tier), []).append(data)
 
 
-def _scan_track_models(data):
-    """(current ids, history) one transition/launch row stores for its track, or None.
+def _history_view(platform, tier, payloads):
+    """`(current ids, history)` for one track over its scanned payloads, or None.
 
-    Mirrors `performance._family_model_ids`: the whole `models` map, plus the
-    row's `model_id` for its own family when the map lacks it. Only string ids
-    are kept; the caller decides policy and track identity."""
-    if not isinstance(data, dict):
+    The history is `ladder.family_history` over exactly those payloads, for
+    every family any of them stored; the current id is the track family's
+    `model_id` of the last row carrying one (the stored spelling), else the
+    family's last stored id -- the same view `prepare` builds for its check."""
+    if not payloads:
         return None
-    stored = data.get("models")
+    families = set()
+    for data in payloads:
+        if not isinstance(data, dict):
+            continue
+        stored = data.get("models")
+        if isinstance(stored, dict):
+            families.update(stored)
+        if isinstance(data.get("family"), str):
+            families.add(data["family"])
     current_ids, history = {}, {}
-    families = set(stored) if isinstance(stored, dict) else set()
-    if isinstance(data.get("family"), str):
-        families.add(data["family"])
+    key = (platform, "executor", tier)
     for family in families:
-        value = stored.get(family) if isinstance(stored, dict) else None
-        if value is None and data.get("family") == family:
-            value = data.get("model_id")
-        if isinstance(value, str):
-            history[family] = [value]
-            current_ids[family] = value
+        ids = family_history(payloads, key, family)
+        if not ids:
+            continue
+        history[family] = ids
+        current = None
+        for data in reversed(payloads):
+            if not isinstance(data, dict):
+                continue
+            if (data.get("platform"), data.get("role"), data.get("tier")) != key:
+                continue
+            if data.get("family") == family and isinstance(data.get("model_id"), str):
+                current = data["model_id"]
+                break
+        current_ids[family] = current if current is not None else ids[-1]
     return current_ids, history
 
 
@@ -927,35 +931,57 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             if not isinstance(data, dict):
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
-            if data.get("policy_version", POLICY_VERSION) != POLICY_VERSION:
-                result.tracks.setdefault((platform, tier), None)  # older-policy only: unprovable as printed
-                continue
             if data.get("platform") != platform or data.get("role") != "executor" \
                     or data.get("tier") != tier:
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
+            _record_row(result, platform, tier, data)
+            if data.get("policy_version", POLICY_VERSION) != POLICY_VERSION:
+                result.tracks.setdefault((platform, tier), None)  # older-policy only: unprovable as printed
+                continue
             step = data.get("step")
             if type(step) is int:
                 result.tracks[(platform, tier)] = step
-            _record_history(result, platform, tier, data)
         elif event == "launch":
-            if row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw):
+            # The rung/revert view across all sessions (r7e0/F-C1b-1): a launch
+            # whose projection columns name this host's ordinary Executor track
+            # is parsed and recorded even when its session is another session's
+            # (and even at an older policy -- the step stays current-only),
+            # filtered on the columns before any parse like a transition, so
+            # only those rows cost a `json.loads`. `prepare` counts every
+            # launch of the track, so another session's launch-only model move
+            # must enter the history the example proves tiers against.
+            # `launches`/`launched` keep their gated meaning (this session,
+            # wanted, prefixed): they authorize markers, pending runs and
+            # follow-ups, so they are stored only under the old gate below.
+            keep = row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw)
+            track_launch = (role_at is not None and row[role_at] == "executor"
+                            and tier_at is not None and row[tier_at] in ("low", "medium", "high")
+                            and "platform" in header and row[header.index("platform")] in ("claude", "codex"))
+            if keep or track_launch:
                 try:
                     data = json.loads(raw)
                 except ValueError:
-                    result.flag(reader.line_num, True)
+                    if keep:
+                        result.flag(reader.line_num, True)
                     continue
                 if not isinstance(data, dict):
-                    result.flag(reader.line_num, True)
+                    if keep:
+                        result.flag(reader.line_num, True)
                     continue
-                result.launches[row[ident]] = data
-                result.launched[row[ident]] = row[stamp_at]
-                if data.get("role") == "executor" and data.get("tier") in ("low", "medium", "high") \
-                        and data.get("platform") in ("claude", "codex") \
-                        and data.get("policy_version", POLICY_VERSION) == POLICY_VERSION \
-                        and type(data.get("step")) is int:
-                    result.tracks[(data["platform"], data["tier"])] = data["step"]
-                    _record_history(result, data["platform"], data["tier"], data)
+                if keep:
+                    result.launches[row[ident]] = data
+                    result.launched[row[ident]] = row[stamp_at]
+                if track_launch and data.get("role") == "executor" \
+                        and data.get("tier") in ("low", "medium", "high") \
+                        and data.get("platform") in ("claude", "codex"):
+                    platform, tier = data["platform"], data["tier"]
+                    _record_row(result, platform, tier, data)
+                    if data.get("policy_version", POLICY_VERSION) == POLICY_VERSION \
+                            and type(data.get("step")) is int:
+                        result.tracks[(platform, tier)] = data["step"]
+                    elif data.get("policy_version", POLICY_VERSION) != POLICY_VERSION:
+                        result.tracks.setdefault((platform, tier), None)  # older-policy only: unprovable as printed
         elif event == "assessment":
             run_id = row[ident]
             result.assessed.add(run_id)
@@ -983,6 +1009,10 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             if result.owner is None and _safe_user(metadata.get("user_id")):
                 result.owner = metadata["user_id"]
             result.bound = bound if isinstance(bound, str) and os.path.isabs(bound) else None
+    for (platform, tier), payloads in result.payloads.items():
+        view = _history_view(platform, tier, payloads)
+        if view is not None:
+            result.histories[(platform, tier)] = view
     return result
 
 
@@ -1579,11 +1609,16 @@ def _example_track_views(host, runs, scan):
     for tier in ("low", "medium", "high"):
         if (host, tier) not in tracks:
             continue
-        got = histories.get((host, tier))
+        got = histories.get((host, tier)) if isinstance(histories, dict) else None
         if got is None:
-            views[tier] = (tracks[(host, tier)], {}, {})
-        else:
-            views[tier] = (tracks[(host, tier)], got[0], got[1])
+            # A scan built by hand (or before payloads were kept): derive the
+            # same view from its payloads when it carries them, else no view.
+            payloads = (getattr(scan, "payloads", None) or {}).get((host, tier)) or []
+            if payloads and isinstance(payloads[0], dict):
+                got = _history_view(host, tier, payloads)
+            elif payloads and isinstance(payloads, tuple) and len(payloads) == 2:
+                got = payloads
+        views[tier] = (tracks[(host, tier)], {}, {}) if got is None else (tracks[(host, tier)], got[0], got[1])
     return steps_view, views
 
 
