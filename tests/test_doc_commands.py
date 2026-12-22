@@ -4618,3 +4618,26 @@ class Round6DamagedOffPendingDocTests(unittest.TestCase):
         )
         self.assertIn(phrase, text)
         self.assertIn("`off` reports `pending_runs_excluded_by_off` for the runs it just ended", text)
+
+
+class Round7ExecutorTemplateTrackRefusalDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_ends_with_the_track_refusal_rule(self):
+        # r6exh/F-C1a-1: calculator.md:64 keeps its existing sentences and ends
+        # with the track-refusal rule, covering both the current-rung case
+        # (r6exh/F-P1-1) and the model-revert case: a template never offers a
+        # tier whose own track would refuse the printed request.
+        paragraph = next(
+            line for line in read("skills/optimax/references/calculator.md").splitlines()
+            if line.startswith("- **Templates and pending runs.**")
+        )
+        text = normal(paragraph)
+        self.assertIn(
+            "the executor template offers only the tiers its filled-in `models` and steps can prepare as printed under the current policy",
+            text)
+        self.assertIn("`prepare` also returns `pending_runs`", text)
+        appended = (
+            "and never a tier whose own track would refuse the printed request "
+            "(its current rung outside the printed steps, or a model id it already left)."
+        )
+        self.assertTrue(text.endswith(appended),
+                        "templates paragraph must end with %r; it ends with %r" % (appended, text[-160:]))
