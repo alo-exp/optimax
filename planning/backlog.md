@@ -16,8 +16,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
-| S3 Medium | 16 | 0 | 0 | 16 |
-| S4 Low | 29 | 183 | 7 | 219 |
+| S3 Medium | 17 | 0 | 0 | 17 |
+| S4 Low | 33 | 194 | 7 | 234 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -394,6 +394,46 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** The hint tells the user to use role advisor and omit tier beside the Executor example printed above it. That example can carry filled Executor steps such as Claude [0..7]. With a four rung Advisor ladder the request fails with the available_steps ladder error.
 - **Why deferred:** The same pairing existed in 0.7.5, so it predates 0.7.6. The failure is an explicit error, so it stays S4.
 - **Fix:** Print an Advisor example with Advisor steps beside the hint, or point the hint at the status Advisor template. Add a guard test with filled Claude steps [0..7] asserting the hinted Advisor request prepares.
+
+### D47. Complete scan wording overlooks unreadable per-file ledgers (S4)
+
+- **Source:** `r7ehi/F-P2b-1`
+- **Where:** `skills/optimax/scripts/activation.py:1159-1160`; `skills/optimax/scripts/activation.py:1574-1577`; `skills/optimax/scripts/performance.py:4004-4005`
+- **Problem:** The per-file `continue` skips an unreadable ledger without setting incomplete. The controller scan at performance.py:4004-4005 skips the same way, so hook and controller still agree. The docstring wording at activation.py:1574-1577 about a single holder from a complete scan is loose for this path.
+- **Why deferred:** The trigger needs an unreadable ledger that no supported writer leaves. Both scans agree, so only the complete scan wording is loose.
+- **Fix:** Mark per-file read errors incomplete at both scan sites together, or reword activation.py:1574-1577 to name this shared skip. Add a test with a readable holder and an unreadable second ledger pinning the chosen result.
+
+### D48. Homepage routing note omits the design tier (S3)
+
+- **Source:** `r7ehi/F-P4b-1`
+- **Where:** `site/src/index.html:225`; `site/src/index.html:240`; `site/content/docs/routing-policy.md:47`
+- **Problem:** Line 225 says each task is classed low, medium or high. Line 240 on the same page says visual design work has its own tier and five-run track. The routing policy table at line 47 also lists a design tier. The note therefore contradicts the design tier stated on the same page.
+- **Why deferred:** The same sentence and the design tier paragraph were in the 0.7.5 homepage, so this predates 0.7.6.
+- **Fix:** Say each task is classed low, medium or high, or design, with design having its own tier and track. Add a homepage test asserting the note names the design tier.
+
+### D49. Architecture page states the `-P` flag without the 3.11 qualifier (S4)
+
+- **Source:** `r7ehi/F-P4b-2`
+- **Where:** `site/content/docs/architecture.md:93`; `site/content/docs/contributing.md:30`
+- **Problem:** Architecture.md:93 states without qualification that helper scripts run under `python3 -I` and `-P`. The `-P` flag needs Python 3.11, as contributing.md:30 states. A reader on Python 3.9 is led to a flag their interpreter rejects. This is static trace only.
+- **Why deferred:** The sentence is word for word in 0.7.5, and the 3.11 qualifier is already stated at contributing.md:30.
+- **Fix:** Add the Python 3.11 qualifier to the `-P` clause at architecture.md:93. Add a doc test asserting that qualification in the isolated execution bullet.
+
+### D50. Empty audit file is labelled `size_limit` when the budget is spent (S4)
+
+- **Source:** `r7emx/F-P2b-2`
+- **Where:** `skills/optimax/scripts/instruction_audit.py:223-227`
+- **Problem:** When the total budget is spent, `cap` is 0. The `cap == 0` check at line 227 then labels a later 0-byte candidate as `size_limit`, with a gap saying a limit was exceeded. The file holds no bytes, so it cannot exceed any limit.
+- **Why deferred:** The line is identical in 0.7.5, and it only mislabels a file with no content to scan.
+- **Fix:** Do not label empty data as `size_limit` solely because `cap` is 0. Add an instruction audit test that exhausts the total budget and asserts a trailing 0-byte candidate reads as `read`.
+
+### D51. Help epilogue omits `retire` from the `--yes` list (S4)
+
+- **Source:** `r7emx/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack.py:3436-3437`; `INSTALL.md:97`
+- **Problem:** The `--help` epilogue lists install, update, wire and repair as needing `--yes` without a TTY. It omits `retire`, although the commands list on the same line includes retire and INSTALL.md:97 includes it. The no-TTY retire refusal itself says to re-run with `--yes`, so nobody takes a wrong action.
+- **Why deferred:** The epilogue leaves retire out exactly as 0.7.5 did, and the retire refusal itself gives the `--yes` remedy.
+- **Fix:** Add `retire` to the mutating commands list in the epilogue. Add a parser help test asserting retire appears in that list.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -1652,6 +1692,83 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_dispatch_guard.py:3044-3045`; `tests/test_dispatch_guard.py:3059`; `tests/test_dispatch_guard.py:3064`
 - **Problem:** The test forces windows=False text, but splits it without patching is_windows. On Windows the Windows splitter gives the same words for its fixed paths, so it passes by accident.
 - **Fix:** Wrap both splits with `patch.object(_hostcase, "is_windows", return_value=False)`, as the other such tests do. Add a run with is_windows patched True asserting the POSIX words are still returned.
+
+### L188. Stored `disable_cm_plugin` failure steers install rewire withdrawal (S4)
+
+- **Source:** `r7e0/F-C2-1`
+- **Where:** `skills/context-stack/scripts/stack.py:1539-1540`; `skills/context-stack/scripts/stack.py:2204-2205`
+- **Problem:** On a Codex-only rewire, a stored `disable_cm_plugin` opt-in is reported as failed. This steers line 1539 away from withdrawing the fresh set. A different fresh opt-in can be kept when no gated work finished. This is static trace only.
+- **Fix:** Judge the line 1539 branch on fresh opt-ins only, or exclude stored gates from the failed list used for that branch. Add a Codex-only install or update test with stored `disable_cm_plugin` and a fresh opt-in, asserting the fresh opt-in is withdrawn when no gated work ran.
+
+### L189. Calculator templates sentence has a detached fragment (S4)
+
+- **Source:** `r7e0/F-C3-3`
+- **Where:** `skills/optimax/references/calculator.md:64`
+- **Problem:** Line 64 reads "`prepare` also returns `pending_runs`. and never a tier..." The appended clause is detached by a full stop. This is cosmetic and leads nobody to a wrong action.
+- **Fix:** Join the sentence so it reads "`prepare` also returns `pending_runs` and never a tier..." Add a doc test asserting that joined phrase in the paragraph.
+
+### L190. Changelog Codex-only disable bullet omits the CI exception (S4)
+
+- **Source:** `r7el/F-C2-1`
+- **Where:** `CHANGELOG.md:481`; `skills/context-stack/scripts/stack.py:2186`; `skills/context-stack/scripts/stack.py:2161`
+- **Problem:** CHANGELOG.md:481 states the fresh `disable_cm_plugin` withdrawal for a wire that does not select Claude, with no CI exception. The gate failure loop is inside the not-skipped apply branch. Under CI the grant is kept, which is the deliberate reported-skip rule. The changelog bullet does not state that exception.
+- **Fix:** Add the CI exception to the bullet at CHANGELOG.md:481. Add a doc test scoped to that bullet asserting the qualifier.
+
+### L191. Status template anchor tests read the whole performance file (S4)
+
+- **Source:** `r7el/F-C3-3`
+- **Where:** `tests/test_doc_commands.py:4030`; `tests/test_doc_commands.py:4152`; `tests/test_doc_commands.py:4498-4500`
+- **Problem:** Lines 4030 and 4152 assert the enabled templates anchor anywhere in the whole file, with no scoping to `_status`. Lines 4498 to 4500 assert the `executor_template` call and definition whole-file, with no scoping to `_templates` or `known_executor`. Relocating an anchor elsewhere would still pass while the pinned behaviour is broken.
+- **Fix:** Scope the first anchors to `_status` source and the executor anchors to `_templates` and `known_executor`. Moving an anchor out of its function must then fail the test.
+
+### L192. `glab` config lookup has no Windows branch (S4)
+
+- **Source:** `r7ehi/F-P1-1`
+- **Where:** `skills/optimax/scripts/identity.py:244-254`; `skills/optimax/scripts/identity.py:56-59`
+- **Problem:** `glab_config_dir` has no platform argument and no Windows branch. It returns `~/.config/glab-cli` when no explicit or XDG directory is set. `gh_config_dir` at lines 56 to 59 does have a Windows APPDATA branch. On Windows a signed-in `glab` login can therefore be missed and detection falls through to asking the user. This is static trace only.
+- **Fix:** Add a platform argument and a Windows APPDATA `glab-cli` branch before the `~/.config` fallback, matching the `gh` resolver order. Add a Windows `glab_config_dir` test with APPDATA set asserting the APPDATA path.
+
+### L193. Changelog unwired opt-in bullets omit the CI qualifier (S4)
+
+- **Source:** `r7ehi/F-P3-1`
+- **Where:** `CHANGELOG.md:478-479`; `skills/context-stack/scripts/stack.py:2223`; `skills/context-stack/scripts/stack.py:2279`; `skills/context-stack/scripts/stack.py:2333`
+- **Problem:** The bullets at CHANGELOG.md:478-479 state the fresh opt-in withdrawals for unwired tools with no CI qualifier. The code guards those marks with `not ci` at stack.py:2223, 2279 and 2333. Under CI a fresh opt-in is kept, because a CI skip is a reported skip at stack.py:2221.
+- **Fix:** Add the CI qualifier to both bullets at CHANGELOG.md:478-479. Add doc tests scoped to each bullet asserting the qualifier.
+
+### L194. Status retired tier exclusion does not match the ladder docstring (S4)
+
+- **Source:** `r7exh/F-P1-1`
+- **Where:** `skills/optimax/scripts/performance.py:2008-2009`; `skills/optimax/scripts/performance.py:2994-2999`; `skills/optimax/scripts/ladder.py:319-320`
+- **Problem:** Status falls back to a retired track and builds its view like a live track. The ladder then leaves out a tier `prepare` would accept, because the retired branch at performance.py:2994-2999 has no revert check. Leaving out an unprovable tier is the documented conservative rule. The mismatch is only with the unqualified docstring claim at ladder.py:319-320.
+- **Fix:** Qualify ladder.py:319-320 for live tracks and say a retired tier may be left out. Add a retired track status test pinning the chosen offer and the docstring wording.
+
+### L195. Policy enabled-session paragraph omits abandoned helpers for follow-up denial (S4)
+
+- **Source:** `r7exh/F-P4a2-1`
+- **Where:** `skills/optimax/references/policy.md:87`; `skills/optimax/scripts/dispatch_guard.py:1813`; `skills/optimax/references/calculator.md:98`
+- **Problem:** Policy.md:87 names only a helper whose run is already assessed for the follow-up deny. The guard at dispatch_guard.py:1813 also denies an abandoned helper. Calculator.md:98 states assessed or abandoned. This wording gap is static trace only.
+- **Fix:** Say assessed or abandoned in the policy.md:87 follow-up sentence. Add a doc test asserting abandoned helpers are named there.
+
+### L196. Policy session-mode paragraph omits abandoned helpers for follow-up denial (S4)
+
+- **Source:** `r7emx/F-P1-1`
+- **Where:** `skills/optimax/references/policy.md:160`; `skills/optimax/references/calculator.md:98`; `skills/optimax/scripts/dispatch_guard.py:1813`
+- **Problem:** Policy.md:160 names only follow-ups to assessed helpers for the dispatch guard. The guard also denies a follow-up to an abandoned helper at dispatch_guard.py:1813. Calculator.md:98 states assessed or abandoned. This is a separate line from policy.md:87 and is static trace only.
+- **Fix:** Say follow-ups to assessed or abandoned helpers at policy.md:160. Add a doc test scoped to that sentence asserting abandoned helpers are named.
+
+### L197. Incomplete scan note omits the enumeration failure (S4)
+
+- **Source:** `r7emx/F-P2b-3`
+- **Where:** `skills/optimax/scripts/activation.py:1592-1593`; `skills/optimax/scripts/activation.py:1003-1004`; `skills/optimax/scripts/activation.py:1143`
+- **Problem:** The note at activation.py:1592-1593 names only more than 256 ledgers or the time budget. The listing keeps partial names and reports incomplete on an enumeration OSError at lines 1003-1004, fed into line 1143. An enumeration failure is therefore misdescribed in the note. The pass `--user` advice that follows stays correct.
+- **Fix:** Name an enumeration or listing failure in the note at activation.py:1592-1593. Add a hook test with a patched mid-listing OSError asserting the note mentions enumeration.
+
+### L198. Testing page skip list omits the node skip (S4)
+
+- **Source:** `r7emx/F-P4b-1`
+- **Where:** `site/content/docs/testing-and-verification.md:73-77`; `tests/test_dispatch_guard.py:5394-5397`; `tests/test_dispatch_guard.py:5419`
+- **Problem:** The page says the skip reasons are the ones the test files give. The tools bullet names git, FIFO and `os.getuid`, but not the node skip. The dispatch guard tests skip the JavaScript cross-check at line 5419 when node is not available. A missing item in a skip list leads nobody to a wrong action.
+- **Fix:** Add the node not available reason to the tools bullet in the skip list. Extend the doc test for the skip section to require node.
 
 ## Could do later (hardening and test coverage)
 
