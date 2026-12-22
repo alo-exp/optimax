@@ -1642,6 +1642,19 @@ class ChangelogRound6DocTests(DocTestCase):
         text = self.bullet("`receipt.py claude --run-id`")
         self.assertDocHasAll(text, ("no longer stops after 4,096 project folders with exit 5; it searches every project folder, as `--agent-id` does",), "the CHANGELOG bullet")
 
+
+class ChangelogRound7DocTests(DocTestCase):
+    """0.7.6 round 7: each user-visible fix is a plain sentence in its own CHANGELOG bullet."""
+
+    def bullet(self, start):
+        lines = [line for line in ChangelogDocTests().section().splitlines() if line.startswith("- " + start)]
+        self.assertEqual(len(lines), 1, f"expected exactly one bullet starting with {start!r}, found {len(lines)}")
+        return normal(lines[0])
+
+    def test_d1_prepare_example_and_status_templates_offer_no_refusable_tier(self):
+        text = self.bullet("The guard's printed `prepare` example and the `status` Executor template")
+        self.assertDocHasAll(text, ("neither offers a tier whose own track would refuse it", "no template prefills a model map `prepare` refuses"), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
