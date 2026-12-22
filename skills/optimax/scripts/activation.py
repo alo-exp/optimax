@@ -1140,10 +1140,7 @@ def _scan_session_detail(root, session, *, latest=False):
         with _ledger_directory(directory) as dir_fd:
             listed, listing_incomplete = _bounded_ledger_names(directory, dir_fd, deadline)
             names = sorted(listed)
-            if listing_incomplete:
-                holders, incomplete, byte_limited = [], True, False
-                return holders, incomplete, byte_limited
-            incomplete = len(names) > _HOLDER_FILES
+            incomplete = listing_incomplete or len(names) > _HOLDER_FILES
             for name in names[:_HOLDER_FILES]:
                 if time.monotonic() > deadline:
                     incomplete = True
@@ -1165,10 +1162,8 @@ def _scan_session_detail(root, session, *, latest=False):
                     incomplete = True  # the file may have been cut short by the deadline
     except (FileNotFoundError, NotADirectoryError):
         return [], False, False
-    except TimeoutError:
-        return [], True, False
     except OSError:
-        return [], True, False
+        return holders, True, byte_limited
     except Exception:
         return [], False, False
     return holders, incomplete, byte_limited
