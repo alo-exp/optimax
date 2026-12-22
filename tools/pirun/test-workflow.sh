@@ -80,6 +80,20 @@ t=open(sys.argv[1]).read()
 m=[l for l in t.splitlines() if \"*_timing_*\" in l]
 print(1 if m and m[0].count(\"&&\")>=2 else 0)
 ' \"\$WF\" | grep -qx 1"
+check "timing x3 step timeout-minutes at least 30" "python3 -I -B -c '
+import sys,re
+t=open(sys.argv[1]).read()
+parts=re.split(r\"(?m)^(?=      - name:)\", t)
+steps=[p for p in parts if p.startswith(\"      - name:\")]
+target=[s for s in steps if any(l.lstrip().startswith(\"run:\") and \"test-fixes.sh -k \x27*_timing_*\x27\" in l for l in s.splitlines())]
+v=None
+if target:
+    m=re.search(r\"(?m)^\s*timeout-minutes:\s*(\d+)(?![\d.])\", target[0])
+    if m: v=int(m.group(1))
+if v is None: print(\"timing x3 step timeout-minutes not found\", file=sys.stderr)
+elif v<30: print(\"timing x3 step timeout-minutes found=%d\" % v, file=sys.stderr)
+print(1 if v is not None and v>=30 else 0)
+' \"\$WF\" | grep -qx 1"
 check "upload on failure" "grep -q 'if: failure()' \"\$WF\""
 check "upload-artifact pinned v7.0.2" "grep -q 'uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2' \"\$WF\""
 check "PIRUN_KEEP set for case dirs" "grep -q 'PIRUN_KEEP' \"\$WF\""
