@@ -16,8 +16,8 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 |---|---|---|---|---|
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
-| S3 Medium | 13 | 0 | 0 | 13 |
-| S4 Low | 17 | 109 | 5 | 131 |
+| S3 Medium | 16 | 0 | 0 | 16 |
+| S4 Low | 28 | 185 | 5 | 218 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -274,6 +274,118 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** Line 30 says the code needs Python 3, omitting the 3.9 floor. The graphlib import already needed 3.9, so this is a pre-existing wording gap with no supported-path impact.
 - **Why deferred:** The sentence is identical in 0.7.5 and graphlib already needed Python 3.9 there.
 - **Fix:** Say Python 3.9 or newer in the setup section. Add a docs test asserting the floor is stated.
+
+### D32. Architecture table has no `receipt.py` row (S4)
+
+- **Source:** `r4ehi/F-P4b-3`
+- **Where:** `site/content/docs/architecture.md:27-43`; `site/content/docs/contributing.md:15`
+- **Problem:** The component table has no `receipt.py` row, although the contributing page lists it among the shipped scripts.
+- **Why deferred:** `receipt.py` was already missing from the table in 0.7.5, and 0.7.6 does not claim to complete the table.
+- **Fix:** Add a `receipt.py` row to the table. Add a doc test asserting the row.
+
+### D33. Instruction audit tests patch no home at all (S4)
+
+- **Source:** `r4ehi/F-PXb-2`
+- **Where:** `tests/test_instruction_audit.py:22-26`; `skills/optimax/scripts/performance.py:1144`
+- **Problem:** The setUp patches neither HOME nor USERPROFILE, so Windows Engine writes leave lock files in the real profile.
+- **Why deferred:** The setUp with no home patch exists in 0.7.5, and 0.7.5 already locked under `Path.home()`, so it predates 0.7.6.
+- **Fix:** Patch HOME and USERPROFILE to a temp home in setUp.
+
+### D34. Wire skips a tool whose recorded off-PATH command resolves (S3)
+
+- **Source:** `r4exh/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack.py:1650`
+- **Problem:** A tool with a recorded absolute command off PATH is skipped as not installed, even though that command resolves.
+- **Why deferred:** The same line exists in 0.7.5, as do `cli_path` and `manifest_env`, so it predates 0.7.6.
+- **Fix:** Treat a resolving recorded command as installed. Add a wire test with an off-PATH absolute manifest command.
+
+### D35. Context-stack help omits the npm fallback for LeanCTX (S4)
+
+- **Source:** `r4exh/F-P4b-1`
+- **Where:** `site/content/help/context-stack.md:27`; `skills/context-stack/scripts/stack_install.py:751-755`
+- **Problem:** The prerequisites list only Homebrew or cargo for LeanCTX. The installer also accepts npm as a last resort, and the plan shows that step.
+- **Why deferred:** The help line and the npm last-resort fallback are both unchanged from 0.7.5.
+- **Fix:** Name the npm fallback in the prerequisites. Add a doc test asserting it.
+
+### D36. Home as project root is not found from a subdirectory (S3)
+
+- **Source:** `r4emx/F-P2b-1`
+- **Where:** `skills/optimax/scripts/activation.py:306-313`; `skills/optimax/references/calculator.md:70`
+- **Problem:** The root walk stops at home before checking home for `.git`, so a subdirectory of a home-rooted project does not normalise to home.
+- **Why deferred:** The function is identical in 0.7.5 and 0.7.6 does not claim to change it.
+- **Fix:** Check home for `.git` before stopping. Add a test with home as the git root and a subdirectory as the given root.
+
+### D37. Install clear-default command uses a relative script path (S4)
+
+- **Source:** `r4emx/F-P4a1-2`
+- **Where:** `INSTALL.md:121`; `skills/optimax/scripts/activation.py:1905`
+- **Problem:** The relative path resolves against the caller working directory and fails outside the plugin tree. A wrong directory fails visibly.
+- **Why deferred:** The relative path is unchanged from 0.7.5, and the quoted forms do not contradict each other.
+- **Fix:** Use the installed plugin path form as the hook prints it. Add a doc test rejecting the bare relative path.
+
+### D38. Skill and platforms edit-capable sentence lacks the review exception (S4)
+
+- **Source:** `r4emx/F-C3-1`
+- **Where:** `skills/optimax/SKILL.md:124`; `skills/optimax/references/platforms.md:34`; `skills/optimax/scripts/dispatch_guard.py:1327`
+- **Problem:** Both texts say an edit-capable agent must be prepared, with no note that review is allowed for any agent type.
+- **Why deferred:** The sentence is word for word in 0.7.5 in both places and is not claimed by 0.7.6, while the guard allows review for any agent type.
+- **Fix:** Add the review exception to both sentences. Add doc tests asserting it in each place.
+
+### D39. Stylesheet dims text with opacity against the design rule (S4)
+
+- **Source:** `r5exh/F-P4b-3`
+- **Where:** `site/src/styles.css:243`; `site/src/styles.css:586`; `site/DESIGN-SYSTEM.md:45`
+- **Problem:** Text uses opacity for dimming, against the rule that text is never dimmed with opacity. It is cosmetic.
+- **Why deferred:** The opacity uses and the design rule are unchanged from 0.7.5.
+- **Fix:** Remove opacity from the text uses, or state the reveal exception in the design notes. Add a style test for text opacity.
+
+### D40. Activation CLI tests use a HOME-only child env (S4)
+
+- **Source:** `r5emx/F-PXb-2`
+- **Where:** `tests/test_activation.py:1772`; `tests/test_activation.py:1842`; `tests/test_activation.py:1855`; `skills/optimax/scripts/activation.py:222`
+- **Problem:** The child env ignores USERPROFILE for `Path.home()` on Windows, so the fixture home can be missed.
+- **Why deferred:** The same HOME-only setup is in 0.7.5, so it predates 0.7.6.
+- **Fix:** Set USERPROFILE alongside HOME in these envs. Assert both keys are set.
+
+### D41. Verify hook checks pass on a corrupt hooks file (S4)
+
+- **Source:** `r6exh/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack.py:2776-2777`; `skills/context-stack/scripts/stack.py:2801-2802`; `skills/context-stack/scripts/stack.py:233-241`
+- **Problem:** A corrupt settings or hooks file reads as empty, so the hook checks pass for a file they never read.
+- **Why deferred:** The checks are identical in 0.7.5, the changelog line concerns the Context Mode state, and the host cannot load hooks from a corrupt file either.
+- **Fix:** Report these checks as unknown when the file cannot be read. Add a verify test with a corrupt settings file.
+
+### D42. `native_context` pair check raises before the inactive baseline (S3)
+
+- **Source:** `r6exh/F-P5-1`
+- **Where:** `skills/optimax/scripts/session_policy.py:50-51`; `skills/optimax/references/calculator.md:165`
+- **Problem:** Supplying only one of the pair with `active` false raises before the baseline return, against the documented false behaviour.
+- **Why deferred:** The code is unchanged from 0.7.5, as with the deferred pair-check finding it parallels.
+- **Fix:** Run the pair check only when `active` is not false. Add a test that inactive with one field returns the baseline.
+
+### D43. Verify passes when an instruction file cannot be decoded (S4)
+
+- **Source:** `r6emx/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack.py:1320-1328`; `skills/context-stack/scripts/stack.py:220-224`
+- **Problem:** An undecodable instruction file reads as no block, so verify passes instead of reporting unknown.
+- **Why deferred:** The behaviour is identical in 0.7.5, and the doc quotes cited concern other files.
+- **Fix:** Warn unknown when an instruction file cannot be read. Add a verify test with a non-UTF-8 instruction file.
+
+### D44. Verify duplicates check passes on corrupt Claude JSON (S4)
+
+- **Source:** `r6emx/F-P3-3`
+- **Where:** `skills/context-stack/scripts/stack.py:2740-2749`; `skills/context-stack/scripts/stack.py:233-241`
+- **Problem:** Corrupt Claude registration JSON reads as empty, so duplicates passes whenever the Codex side is readable. There is no Claude unknown flag.
+- **Why deferred:** The Claude side already passed that way in 0.7.5, and 0.7.6 only added the Codex unknown flag.
+- **Fix:** Add a Claude unreadable unknown warning like the Codex one. Add a verify test with corrupt Claude JSON.
+
+### D45. Help pages say Python 3 without the 3.9 floor (S4)
+
+- **Source:** `r6emx/F-P4b-2`
+- **Where:** `site/content/help/cloud-and-projects.md:62`; `site/content/help/what-is-optimax.md:42`; `skills/optimax/scripts/work_breakdown.py:6`
+- **Problem:** Both pages say only a Python 3 interpreter. The controller code needs Python 3.9 for the graphlib import.
+- **Why deferred:** Both sentences are unchanged from 0.7.5.
+- **Fix:** Say Python 3.9 or newer on both pages. Add a doc test asserting the floor on each page.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -860,6 +972,7 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 ### L88. Bare unscored denial omits the native category (S4)
 
 - **Source:** `r3ehi/F-P4a2-2`
+- **Also found by:** round 4 XHigh rung (`r4exh/F-P2a-3`).
 - **Where:** `skills/optimax/scripts/dispatch_guard.py:1494`
 - **Problem:** Line 1494 says a bare unscored marker needs a category of review or research, while the accepted pattern also allows native. Research still works for the same types, so nobody is misled.
 - **Fix:** Add native to the bare-category denial text. Extend the bare-category test to require native in the deny text.
@@ -1000,6 +1113,7 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 ### L108. Changelog lists the same verify guidance fix twice (S4)
 
 - **Source:** `r3emx/F-C3-1`
+- **Also found by:** round 4 High rung (`r4ehi/F-P4a1-1`); round 5 XHigh rung (`r5exh/F-P4a1-4`).
 - **Where:** `CHANGELOG.md:587`; `CHANGELOG.md:586`
 - **Problem:** Lines 586 and 587 list the same context-stack verify guidance fix twice, with line 587 a fuller superset of line 586. This is cosmetic redundancy only.
 - **Fix:** Delete line 586 or merge it into line 587. Add a doc test asserting no two 0.7.6 bullets share the same opening clause.
@@ -1010,6 +1124,548 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `site/src/styles.css:143`; `site/DESIGN-SYSTEM.md:10`
 - **Problem:** DESIGN-SYSTEM.md:10 says nothing else changes, omitting the badge that DESIGN-SYSTEM.md:89 says to remove when the stage ends. It is a wording gap with no wrong behaviour in Optimax.
 - **Fix:** List the badge and its stage wording as a per-project change to remove or rename. Add a doc test asserting the reuse list mentions badge-alpha.
+
+### L110. Pending-run denial count omits runs outside the usable list (S4)
+
+- **Source:** `r4e0/F-C1-1`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1639-1651`; `skills/optimax/references/platforms.md:74`
+- **Problem:** The count uses only the narrowed `usable` list, so a pending run outside it is neither named nor counted. `status` still lists every run.
+- **Fix:** Base the named runs and the more count on all pending runs of the session. Add a guard test with a run filtered out of `usable`.
+
+### L111. Upgrade docs say `wire` removes overlap names without the opt-in gate (S4)
+
+- **Source:** `r4e0/F-C3-1`
+- **Where:** `INSTALL.md:99`; `README.md:145`; `skills/context-stack/scripts/stack.py:2220`
+- **Problem:** Both texts say plain `wire` removes the names, but the code gates removal on `repair_tool_config`. The command in the same text already includes the opt-in.
+- **Fix:** Add the `repair_tool_config` qualifier to both sentences. Add doc tests asserting the qualifier in each.
+
+### L112. Upgrading page says rewiring removes overlap names without the opt-in gate (S4)
+
+- **Source:** `r4el/F-C3-1`
+- **Where:** `site/content/help/upgrading-from-0-6.md:50`; `site/content/help/upgrading-from-0-6.md:53`; `skills/context-stack/scripts/stack.py:2220`
+- **Problem:** The sentence says plain rewiring removes the names, with no `repair_tool_config` gate. The command in the same step already includes the opt-in.
+- **Fix:** Qualify the sentence with the gate. Scope a doc test to this step and assert the qualifier.
+
+### L113. Site review-ladder doc test reads the whole file (S4)
+
+- **Source:** `r4el/F-C3-3`
+- **Where:** `tests/test_doc_commands.py:3575-3580`; `site/content/docs/review-ladder.md:33`
+- **Problem:** The site half reads the whole file, unlike the scoped skill half. Moving the unavailable phrases out of the stack paragraph would still pass.
+- **Fix:** Scope the site assertions to the stack paragraph. Deleting the rule there must then fail the test.
+
+### L114. Calculator promises a pending list for a bad-label spawn that skips it (S4)
+
+- **Source:** `r4emd/F-C3-3`
+- **Where:** `skills/optimax/references/calculator.md:88`; `skills/optimax/scripts/dispatch_guard.py:1425`; `skills/optimax/scripts/dispatch_guard.py:1638`
+- **Problem:** The text says a spawn with no usable name names up to four pending runs. A bad-label escape name skips the pending list and only names the label fault.
+- **Fix:** Qualify the calculator sentence for bad-label names. Add a doc test asserting the qualifier.
+
+### L115. Skill says hidden values show as `<redacted>` but diffs use `***` (S4)
+
+- **Source:** `r4ehi/F-P3-3`
+- **Where:** `skills/context-stack/scripts/stack.py:253`; `skills/context-stack/scripts/stack.py:462`; `skills/context-stack/scripts/stack.py:475`; `skills/context-stack/SKILL.md:93`
+- **Problem:** `.env` and service values are masked as `***` while the skill says `<redacted>`. The values stay hidden.
+- **Fix:** Use one token for these paths, in code or in the skill. Add a diff test asserting the agreed token.
+
+### L116. Help review-ladder page omits the `unavailable` rule (S4)
+
+- **Source:** `r4ehi/F-P4b-1`
+- **Where:** `site/content/help/review-ladder.md:53`; `skills/review-ladder/SKILL.md:47`
+- **Problem:** The page gives only the graph path form. It omits the rule that a tool the guard does not require says `unavailable`.
+- **Fix:** Add the unavailable rule to the page. Add a doc test asserting it there.
+
+### L117. Limits page narrows post-upgrade trust to changed hooks only (S4)
+
+- **Source:** `r4ehi/F-P4b-2`
+- **Where:** `site/content/help/limits.md:36`; `site/content/help/install.md:59`
+- **Problem:** The page says to trust each changed hook. Codex also resets trust for a byte-identical hooks file after an upgrade.
+- **Fix:** Say every hook needs trust again after an upgrade. Add a doc test for the byte-identical case.
+
+### L118. Pending tests set HOME but not USERPROFILE (S4)
+
+- **Source:** `r4ehi/F-PXb-1`
+- **Where:** `tests/test_performance_pending.py:42-43`; `skills/optimax/scripts/performance.py:1144`
+- **Problem:** On Windows the lock file still goes under the real profile, because `Path.home()` reads USERPROFILE. The tests still pass.
+- **Fix:** Set USERPROFILE to the fixture home as well. Assert both keys are patched in setUp.
+
+### L119. Pending-runs doc test passes from anywhere in the file (S4)
+
+- **Source:** `r4ehi/F-PXb-3`
+- **Also found by:** round 4 High rung (`r4ehi/F-C3-3`).
+- **Where:** `tests/test_doc_commands.py:1026-1029`; `skills/optimax/references/platforms.md:74`
+- **Problem:** The test reads each whole file and asserts the phrase anywhere. Moving the sentence out of the deny paragraph would still pass.
+- **Fix:** Scope the assertion to the deny paragraph. Moving the phrase out must then fail the test.
+
+### L120. Gated phrase count test passes by duplication elsewhere (S4)
+
+- **Source:** `r4ehi/F-C3-4`
+- **Where:** `tests/test_doc_commands.py:326-328`; `site/content/docs/context-stack.md:32`; `site/content/docs/context-stack.md:162`
+- **Problem:** The test counts the phrase file-wide as two. Deleting it at one promised site and duplicating it elsewhere would still pass.
+- **Fix:** Assert the phrase in each promised paragraph separately. Drop the file-wide count.
+
+### L121. Calculator says exit 1 for `sync` only (S4)
+
+- **Source:** `r4exh/F-P1-3`
+- **Where:** `skills/optimax/references/calculator.md:110`; `skills/optimax/scripts/performance.py:4264`
+- **Problem:** The doc singles out `sync` for exit 1. The code applies the same exit 1 rule to `reconcile` as well.
+- **Fix:** Say exit 1 for `sync` and `reconcile`. Add a doc test asserting `reconcile` is named.
+
+### L122. README edit-capable sentence reads as if it covers review (S4)
+
+- **Source:** `r4exh/F-P4a1-1`
+- **Where:** `README.md:79`; `skills/optimax/scripts/dispatch_guard.py:1327-1328`
+- **Problem:** The edit-capable sentence follows the research and native restriction, so it can read as qualifying the review escape too. The guard allows review for any agent type.
+- **Fix:** State that review is allowed for any type and only research and native are restricted. Add a doc test for that reading.
+
+### L123. Skill says startup hint reads no ledger contents, but competing roots scan does (S4)
+
+- **Source:** `r4exh/F-P4a2-1`
+- **Where:** `skills/optimax/SKILL.md:18`; `skills/optimax/scripts/activation.py:1519`
+- **Problem:** On startup or clear with competing roots, the scan reads ledger bytes. The skill sentence says the status-only hint does not read ledger contents.
+- **Fix:** Name the competing-roots scan exception in the skill, or avoid the scan on that path. Add a doc test for the exception.
+
+### L124. Native dispatch guard tests set HOME but not USERPROFILE (S4)
+
+- **Source:** `r4exh/F-PXb-1`
+- **Where:** `tests/test_native_dispatch.py:483-488`; `skills/optimax/scripts/performance.py:1144`
+- **Problem:** The new test class keeps the real USERPROFILE, so on Windows lock files land in the real profile.
+- **Fix:** Set USERPROFILE to the fixture home as well. Assert both keys are patched.
+
+### L125. Standing-default doc test passes from anywhere in the file (S4)
+
+- **Source:** `r4exh/F-PXb-2`
+- **Where:** `tests/test_doc_commands.py:1692-1695`; `skills/optimax/references/platforms.md:48`
+- **Problem:** The pin reads the whole file, so moving the qualified phrase away from the non-interactive paragraph would still pass.
+- **Fix:** Scope the pin to that paragraph. Moving the phrase out must then fail the test.
+
+### L126. Changelog LeanCTX repair line leaves the gate unclear (S4)
+
+- **Source:** `r4exh/F-C3-1`
+- **Where:** `CHANGELOG.md:447`; `skills/context-stack/scripts/stack.py:2220`
+- **Problem:** The bullet reads as the gated config repair, so it is unclear whether plain repair removes the names. The code gates removal on `repair_tool_config`.
+- **Fix:** Name the gate in the bullet. Add a doc test asserting the gated wording in that bullet.
+
+### L127. Round 4 changelog pins check the whole newest section (S4)
+
+- **Source:** `r4exh/F-C3-3`
+- **Where:** `tests/test_doc_commands.py:1559-1573`
+- **Problem:** The pins check phrases anywhere in the newest section, not inside their own bullets. Relocating a phrase to another bullet would still pass.
+- **Fix:** Scope each phrase to its bullet. Add bullet-scoped assertions for these pins.
+
+### L128. Platforms says every denial names `prepare`, but the pending branch names a task (S4)
+
+- **Source:** `r4exh/F-C3-4`
+- **Where:** `skills/optimax/references/platforms.md:74`; `skills/optimax/scripts/dispatch_guard.py:1638-1652`
+- **Problem:** The pending-run branch names a pending task name instead of a `prepare` command. That is still the correct action.
+- **Fix:** Qualify the platforms sentence for the pending-run branch. Add a doc test asserting the qualifier.
+
+### L129. Changelog says the deny lists the pending runs without the four-run limit (S4)
+
+- **Source:** `r4emx/F-P4a1-1`
+- **Where:** `CHANGELOG.md:79`; `skills/optimax/scripts/dispatch_guard.py:1646-1651`
+- **Problem:** The bullet says the deny lists the pending runs. The code names at most four runs plus a count.
+- **Fix:** Say up to four runs plus the count and the `status` pointer. Add a doc test for the qualified bullet.
+
+### L130. Pages docs slug rule drops underscores and hyphens on paper only (S4)
+
+- **Source:** `r4emx/F-P4a1-3`
+- **Where:** `docs/GITHUB-PAGES.md:42`; `site/scripts/content.mjs:50`
+- **Problem:** The docs say spaces become hyphens and punctuation is dropped. The slugger keeps underscore and hyphen and hyphenates all whitespace.
+- **Fix:** Describe the kept characters and all-whitespace rule. Add a doc test for the slug sentence.
+
+### L131. Platforms says the hook checks the first prompt only (S4)
+
+- **Source:** `r4emx/F-P4a2-1`
+- **Where:** `skills/optimax/references/platforms.md:76`; `skills/optimax/scripts/dispatch_guard.py:2336-2338`
+- **Problem:** The doc scopes the check to the first prompt. The code checks every prompt carrying the review marker.
+- **Fix:** Say the hook checks a prompt carrying the review marker. Add a doc test for that wording.
+
+### L132. Marker rules doc is stricter than the guard (S4)
+
+- **Source:** `r4emx/F-P4a2-2`
+- **Where:** `skills/optimax/references/platforms.md:36`; `skills/optimax/scripts/dispatch_guard.py:407-415`
+- **Problem:** The doc forbids trailing text on the marker line. The guard also accepts up to three leading spaces, trailing whitespace and wrapping backticks.
+- **Fix:** Align the doc with those allowances. Add a doc test asserting them.
+
+### L133. Activation user tests set HOME but not USERPROFILE for children (S4)
+
+- **Source:** `r4emx/F-PXb-2`
+- **Where:** `tests/test_activation_user.py:2143`; `tests/test_activation_user.py:2163`; `tests/test_activation_user.py:2185`; `tests/test_activation_user.py:2192`; `skills/optimax/scripts/performance.py:1144`
+- **Problem:** On Windows the child lock files land under the real profile, because USERPROFILE is kept.
+- **Fix:** Set USERPROFILE to the fixture home in each child env. Assert both keys are present.
+
+### L134. Ledger parse tests patch no home at all (S4)
+
+- **Source:** `r4emx/F-PXb-3`
+- **Where:** `tests/test_performance_ledger_parse.py:19`; `tests/test_performance_ledger_parse.py:33`; `tests/test_performance_ledger_parse.py:50`; `skills/optimax/scripts/performance.py:1144`
+- **Problem:** On Windows, Engine writes in these tests leave lock files under the real profile.
+- **Fix:** Patch HOME and USERPROFILE to a fixture home. Assert no lock file is created in the real profile path logic.
+
+### L135. Case 2 offers ordinary tiers with older-policy models against the stated rule (S4)
+
+- **Source:** `r5e0/F-C1b-1`
+- **Where:** `skills/optimax/scripts/ladder.py:216`; `skills/optimax/scripts/ladder.py:245-249`; `CHANGELOG.md:151`
+- **Problem:** The fallback offers ordinary tiers from an older-policy run models, against the changelog and docstring rule. Those models cover every current family, so the template still fills.
+- **Fix:** Make case 2 match the stated rule, or reword the changelog and docstring to name the exception. Add a ladder test pinning the chosen behaviour.
+
+### L136. Calculator mapping for older-policy models omits the design offer (S4)
+
+- **Source:** `r5emd/F-C3-2`
+- **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:245-249`; `CHANGELOG.md:151`
+- **Problem:** The parenthetical maps design to design-run models only. The code also offers design for an older-policy Claude ordinary run, with placeholder steps.
+- **Fix:** Correct the parenthetical to match the offered tiers. Add a ladder test for an older-policy Claude ordinary run.
+
+### L137. README template summary omits the legacy exception (S4)
+
+- **Source:** `r5ehi/F-P4a1-2`
+- **Where:** `README.md:89`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The summary states the on-session template rule with no legacy exception. A legacy id gets only the assess templates.
+- **Fix:** Add the legacy exception to the summary. Add a doc test asserting it.
+
+### L138. Changelog wire withdrawal bullet omits the CI qualifier (S4)
+
+- **Source:** `r5ehi/F-P4a1-3`
+- **Where:** `CHANGELOG.md:487`; `skills/context-stack/scripts/stack.py:2256-2266`
+- **Problem:** The bullet states the withdrawal with no CI qualifier. The code guards it with `not ci`, so under CI the opt-in is kept.
+- **Fix:** Add the CI qualifier to the bullet. Add a doc test asserting it in that bullet.
+
+### L139. Damaged-off test checks only that `activation` has a key (S4)
+
+- **Source:** `r5ehi/F-PXb-2`
+- **Where:** `tests/test_performance_controller.py:890`; `tests/test_performance_controller.py:867`
+- **Problem:** The no-prefix branch checks key membership only, while the healthy branches pin equality with `status`. A wrong activation value would pass.
+- **Fix:** Assert equality with the `status` activation here too. Extend that subtest with the equality check.
+
+### L140. Comment says any parseable row counts a legacy id, but only session rows do (S4)
+
+- **Source:** `r5ehi/F-C1a-3`
+- **Where:** `skills/optimax/scripts/performance.py:2511-2525`; `CHANGELOG.md:245`
+- **Problem:** The comment overstates the scan. A parseable launch row naming the id is ignored when the session row is damaged.
+- **Fix:** Reword the comment to say a parseable session row. Add a damaged session plus parseable launch case pinning the refusal.
+
+### L141. Skill json-template promise omits the legacy exception (S4)
+
+- **Source:** `r5ehi/F-C3-1`
+- **Where:** `skills/optimax/SKILL.md:128`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The bullet promises the one-line templates for an on session with no exception. A legacy id gets only the assess templates, and `prepare` is refused anyway.
+- **Fix:** Add the legacy exception to the bullet. Add a doc test scoped to that bullet.
+
+### L142. Platforms required-tool definition omits the no-manifest case (S4)
+
+- **Source:** `r5ehi/F-C3-2`
+- **Where:** `skills/optimax/references/platforms.md:76`; `skills/optimax/scripts/dispatch_guard.py:546-555`
+- **Problem:** The definition omits the case with no manifest, where the guard requires nothing. Following the doc still passes.
+- **Fix:** Add the missing or unusable manifest exception to the definition. Add a doc test in that paragraph.
+
+### L143. Unverified hint names `receipt_command` for the next runs (S4)
+
+- **Source:** `r5exh/F-P1-1`
+- **Where:** `skills/optimax/scripts/performance.py:2080-2083`; `skills/optimax/scripts/performance.py:2040`; `skills/optimax/references/calculator.md:65`
+- **Problem:** The hint speaks of the next runs, which need an on session. An on `status` prints `receipt_command`, so nobody is led to a wrong action.
+- **Fix:** Qualify the hint to the on-session route. Add a status test for the hint wording when off.
+
+### L144. Changelog template bullet omits the legacy exception (S4)
+
+- **Source:** `r5exh/F-P4a1-1`
+- **Where:** `CHANGELOG.md:171`; `skills/optimax/scripts/performance.py:2029-2030`; `CHANGELOG.md:245`
+- **Problem:** The bullet states the on-session template rule with no legacy exception, while the legacy bullet in the same release states it.
+- **Fix:** Add the legacy exception to the bullet. Add a doc test scoped to that bullet.
+
+### L145. Install headless templates omit the legacy exception (S4)
+
+- **Source:** `r5exh/F-P4a1-2`
+- **Where:** `INSTALL.md:65`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The install text names three one-line templates for an on session. A legacy id gets no prepare one-line template.
+- **Fix:** Add the legacy exception to the install sentence. Add a doc test asserting it.
+
+### L146. Changelog install bullet omits the CI qualifier (S4)
+
+- **Source:** `r5exh/F-P4a1-3`
+- **Where:** `CHANGELOG.md:486`; `skills/context-stack/scripts/stack.py:2256-2266`
+- **Problem:** The bullet states the withdrawal with no CI qualifier. The code guards that outcome with `not ci`.
+- **Fix:** Add the CI qualifier to the bullet. Add a doc test asserting it there.
+
+### L147. Site build decode crash does not name the file (S4)
+
+- **Source:** `r5exh/F-P4b-2`
+- **Where:** `site/scripts/content.mjs:269`; `site/scripts/content.mjs:244`; `site/content/docs/website.md:39`
+- **Problem:** A malformed escape in a link fails with a bare URI error and names neither file nor link. The website docs promise the build names the file and the problem.
+- **Fix:** Catch decode errors and report them with the page and link. Add a site test with a malformed escape link.
+
+### L148. Guard header allows `unavailable` for unconsented tools too loosely (S4)
+
+- **Source:** `r5exh/F-PXa-2`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:96`; `skills/optimax/references/platforms.md:76`
+- **Problem:** The header says absent or unconsented tools may say `unavailable`. An installed tool with no consent file is required under the platforms definition.
+- **Fix:** Reword the header to match the required definition. Add a doc test pinning the header wording.
+
+### L149. Own-row-bad subtest never pins the cut (S4)
+
+- **Source:** `r5exh/F-PXb-1`
+- **Where:** `tests/test_performance_controller.py:2812-2824`
+- **Problem:** The subtest pins only the response and the last row. An append-without-cut regression would pass, unlike the sibling subtest that pins the row count.
+- **Fix:** Assert the repaired row count and a healthy status reload in this subtest.
+
+### L150. Damaged-ledger helper accepts append-only for valid-prefix cases (S4)
+
+- **Source:** `r5exh/F-PXb-2`
+- **Where:** `tests/test_performance.py:146-156`; `tests/test_performance.py:1397`
+- **Problem:** The no-valid-prefix fallback accepts append-only. The corrupt-launch loop has a valid prefix but passes none, so an append-only regression would pass.
+- **Fix:** Pass the valid prefix for those loop cases, or require the cut branch there. Update the helper callers and assertions.
+
+### L151. Round 5 changelog pins check the whole newest section (S4)
+
+- **Source:** `r5exh/F-PXb-3`
+- **Where:** `tests/test_doc_commands.py:1578-1601`
+- **Problem:** `newest()` returns the whole section with no tie to each phrase bullet. Moving a phrase within the section would still pass.
+- **Fix:** Scope each phrase to its bullet. Replace the section-wide asserts with bullet-scoped ones.
+
+### L152. Holder scan stops at a bad first row and misses the named holder (S4)
+
+- **Source:** `r5exh/F-C1a-1`
+- **Where:** `skills/optimax/scripts/activation.py:1092-1094`; `skills/optimax/scripts/performance.py:2657-2665`; `skills/optimax/references/calculator.md:71`
+- **Problem:** The early return on a bad first row lets the grammar error surface instead of naming the other holder. The `off` is refused either way.
+- **Fix:** Continue the holder scan past a bad first row, or report the holder from later rows. Add a test with a damaged first metadata row naming bob.
+
+### L153. Skill receipt promise omits the legacy exception (S4)
+
+- **Source:** `r5exh/F-C3-1`
+- **Where:** `skills/optimax/SKILL.md:91`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The skill promises an on-session `receipt_command`. A legacy id returns only the assess templates.
+- **Fix:** Add the legacy exception to the skill sentence. Add a doc test asserting it.
+
+### L154. Site template lists omit the legacy exception (S4)
+
+- **Source:** `r5exh/F-C3-2`
+- **Where:** `site/content/docs/ledger-and-controller.md:108`; `site/content/help/session-controls.md:104`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** Both pages list every template with only the off or unset exception. A legacy id gets only the assess templates.
+- **Fix:** Add the legacy exception on both pages. Add doc tests asserting it on each page.
+
+### L155. Changelog complete-templates bullet omits the legacy exception (S4)
+
+- **Source:** `r5emx/F-P4a1-1`
+- **Also found by:** round 5 Max rung (`r5emx/F-C3-4`).
+- **Where:** `CHANGELOG.md:191`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The bullet states the full on-session set with no legacy exception. A legacy id gets only the assess templates.
+- **Fix:** Qualify the bullet with the legacy exception. Add a doc test scoped to that bullet.
+
+### L156. Changelog headless step omits the legacy exception (S4)
+
+- **Source:** `r5emx/F-P4a1-3`
+- **Where:** `CHANGELOG.md:68`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The step points headless runs at the one-line templates that `on` and `status` print. A legacy id gets no prepare one-line template.
+- **Fix:** Qualify the step for a legacy id. Add a doc test asserting the qualifier.
+
+### L157. Changelog keep and withdraw bullet omits the CI qualifier (S4)
+
+- **Source:** `r5emx/F-P4a1-4`
+- **Where:** `CHANGELOG.md:488`; `skills/context-stack/scripts/stack.py:2240-2257`
+- **Problem:** The bullet states the keep and withdraw outcomes with no CI qualifier. The code imposes `not ci` on both outcomes.
+- **Fix:** Add the CI qualifier to the bullet. Add a doc test asserting it there.
+
+### L158. Skill names only `spawn_agent` for Codex dispatch (S4)
+
+- **Source:** `r5emx/F-P4a2-2`
+- **Where:** `skills/optimax/SKILL.md:112`; `hooks/hooks.json:19`
+- **Problem:** The skill names only `spawn_agent` as the Codex dispatch. The guard also judges the flattened collaboration spawn name.
+- **Fix:** Name both Codex spellings in the skill sentence. Add a doc test asserting both names there.
+
+### L159. Platforms headless templates omit the legacy exception (S4)
+
+- **Source:** `r5emx/F-C3-3`
+- **Where:** `skills/optimax/references/platforms.md:48`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The paragraph names all three one-line templates with no legacy exception. A legacy id gets no prepare one-line template.
+- **Fix:** Add the legacy exception to that sentence. Add a doc test scoped to the paragraph.
+
+### L160. Executor case 2 offers empty model ids (S4)
+
+- **Source:** `r6e0/F-C1a-2`
+- **Where:** `skills/optimax/scripts/ladder.py:245-249`; `skills/optimax/scripts/performance.py:253-257`
+- **Problem:** The fallback checks only family keys, not whether ids are nonempty. Models with empty ids can be offered, and `prepare` refuses them.
+- **Fix:** Require nonempty string values in case 2 as in case 1. Add a ladder test with empty covering values falling back to placeholders.
+
+### L161. Advisor case 2 offers empty model ids (S4)
+
+- **Source:** `r6el/F-C1a-1`
+- **Where:** `skills/optimax/scripts/ladder.py:320-323`; `skills/optimax/scripts/ladder.py:278`
+- **Problem:** Advisor case 2 checks only key coverage while case 1 checks every value. Empty ids are prefilled that `prepare` rejects.
+- **Fix:** Apply the same all-values check in case 2. Add an advisor template test with empty covering values.
+
+### L162. Receipt folder-count test depends on scandir order (S4)
+
+- **Source:** `r6el/F-C1a-2`
+- **Where:** `tests/test_receipt.py:332-350`; `skills/optimax/scripts/receipt.py:324-334`
+- **Problem:** The test creates 4,101 folders with no control over scan order. Whether the match is scanned past the old bound depends on the filesystem.
+- **Fix:** Force the empty folders to be scanned before the matching folder. Make the test fail on the old count bound.
+
+### L163. Heredoc scanner exempts a function on any `windows=` substring (S4)
+
+- **Source:** `r6el/F-C1b-2`
+- **Where:** `tests/test_platform_guards.py:1453-1462`
+- **Problem:** A comment containing `windows=` can hide an unguarded POSIX heredoc assertion. No current test is affected.
+- **Fix:** Require the `windows=` argument that drives the asserted template, not any substring. Add scanner cases with a comment-only mention.
+
+### L164. Calculator off-refusal sentence is broader than the code (S4)
+
+- **Source:** `r6el/F-C3-2`
+- **Where:** `skills/optimax/references/calculator.md:65`; `skills/optimax/scripts/performance.py:3152-3164`; `CHANGELOG.md:246`
+- **Problem:** The last sentence says an off or unset refusal names the fields and the forms. A receipt-field gap instead gets the receipt command.
+- **Fix:** Qualify the sentence to gaps with no receipt field missing. Add a doc test asserting the qualifier in that paragraph.
+
+### L165. Assess-refusal doc test passes if the branches swap (S4)
+
+- **Source:** `r6el/F-C3-3`
+- **Where:** `tests/test_doc_commands.py:4566-4572`; `skills/optimax/scripts/performance.py:3152-3155`
+- **Problem:** The test asserts substrings across the whole file. Swapping the on and off branches would still pass.
+- **Fix:** Scope the assertions to the refusal branches and their state conditions. Add branch-order assertions.
+
+### L166. Testing page guard row omits the other-lane files (S4)
+
+- **Source:** `r6el/F-C4-1`
+- **Where:** `site/content/docs/testing-and-verification.md:27`; `tests/test_platform_guards.py:23-24`
+- **Problem:** The row claims coverage for each test needing a POSIX feature. Three files are left to other lanes and are not read by this guard.
+- **Fix:** Qualify the row with the other-lane exclusion. Add a doc test asserting the exclusion is named.
+
+### L167. Damaged-ledger helper misses a launch row with a garbled event type (S4)
+
+- **Source:** `r6emd/F-C1a-2`
+- **Where:** `skills/optimax/scripts/performance.py:217-230`; `skills/optimax/references/calculator.md:66`
+- **Problem:** The helper looks only at rows whose event type is exactly session or launch. A cut launch row with a garbled event type but session data is missed.
+- **Fix:** Inspect discarded row data even when the event type column is garbled. Add a damaged `off` test asserting a null result.
+
+### L168. Advisor case 1 omits the 4096-character model cap (S4)
+
+- **Source:** `r6emd/F-C1a-3`
+- **Where:** `skills/optimax/scripts/ladder.py:278-279`; `skills/optimax/scripts/performance.py:186-187`; `skills/optimax/references/calculator.md:64`
+- **Problem:** The all-values check tests only nonempty strings. An over-long hand-written id is offered and `prepare` refuses it.
+- **Fix:** Add the 4096-character cap to the all-values check. Add an advisor test with an over-long unlisted value.
+
+### L169. Heredoc scanner skips helper functions (S4)
+
+- **Source:** `r6emd/F-C1b-2`
+- **Where:** `tests/test_platform_guards.py:1460-1462`; `tests/test_performance_controller.py:2151-2161`
+- **Problem:** The scanner skips every function not named `test_`, `setUp`, `fake_git` or `git_returns`. A helper such as `body()` reverted to a POSIX-only assertion would pass.
+- **Fix:** Scan helpers used by tests as well. Add a scanner case naming such a helper.
+
+### L170. Legacy receipt doc test ignores the gating conditions (S4)
+
+- **Source:** `r6emd/F-C3-4`
+- **Where:** `tests/test_doc_commands.py:4595-4601`; `skills/optimax/scripts/performance.py:349`; `skills/optimax/scripts/performance.py:3159-3160`
+- **Problem:** The test only checks that two strings appear anywhere in the file. Removing or inverting the legacy conditions would still pass.
+- **Fix:** Scope the assertions to the receipt command builder and the refusal fallback. Assert their legacy conditions.
+
+### L171. Executor case 1 omits the 4096-character model cap (S4)
+
+- **Source:** `r6ehi/F-P1-1`
+- **Also found by:** round 6 High rung (`r6ehi/F-C1a-1`).
+- **Where:** `skills/optimax/scripts/ladder.py:202-204`; `skills/optimax/scripts/performance.py:186-187`; `skills/optimax/references/calculator.md:64`
+- **Problem:** A listed-step model id is checked only for nonemptiness. An over-long id is offered and `prepare` refuses it under the 4096 cap.
+- **Fix:** Add the length cap to the listed-step check. Add an executor test with an over-long listed id.
+
+### L172. Unverified notice points to a `receipt_command` off status does not print (S4)
+
+- **Source:** `r6ehi/F-P1-2`
+- **Where:** `skills/optimax/scripts/performance.py:298-300`; `skills/optimax/scripts/performance.py:3113-3114`; `skills/optimax/references/calculator.md:65`
+- **Problem:** The notice tells the user to use the `receipt_command` of `status`. Off or legacy status prints none, although the working route is documented.
+- **Fix:** Reword the notice for those states to name the working route. Add an assess test for the off-state wording.
+
+### L173. Startup ledger check treats a timed-out enumeration as no ledger (S4)
+
+- **Source:** `r6ehi/F-P2b-2`
+- **Where:** `skills/optimax/scripts/activation.py:990-995`; `skills/optimax/scripts/activation.py:1488-1497`; `skills/optimax/references/calculator.md:57`
+- **Problem:** The enumeration cap raises TimeoutError, which the check catches as no ledger. The startup hint is then lost.
+- **Fix:** Report the enumeration as incomplete instead of absent. Add a test with more entries than the cap before a ledger.
+
+### L174. Receipt deadline test stops at the first check only (S4)
+
+- **Source:** `r6ehi/F-PXb-4`
+- **Where:** `tests/test_receipt.py:352-369`; `skills/optimax/scripts/receipt.py:319`; `skills/optimax/scripts/receipt.py:326`; `skills/optimax/scripts/receipt.py:334`
+- **Problem:** The test passes an always-expired callback, so the scan stops before any folder is read. Removing the in-scan checks would still pass.
+- **Fix:** Expire the callback only after some folders are scanned. Assert the mid-scan stop.
+
+### L175. Damaged-ledger helper misses a session row whose data names no session (S4)
+
+- **Source:** `r6ehi/F-C1a-2`
+- **Where:** `skills/optimax/scripts/performance.py:224-227`; `skills/optimax/references/calculator.md:66`
+- **Problem:** A discarded session or launch row with parseable dict data naming no session returns false. Damaged `off` can then report the kept-prefix list instead of null.
+- **Fix:** Treat such a row as touching the session. Add a damaged `off` test asserting a null result.
+
+### L176. Run-id scan lets a file error escape instead of skipping that folder (S4)
+
+- **Source:** `r6exh/F-P2b-1`
+- **Where:** `skills/optimax/scripts/receipt.py:332-344`; `skills/optimax/scripts/receipt.py:288`; `skills/optimax/references/platforms.md:134`
+- **Problem:** An OSError from scanning, stating or opening a transcript escapes the narrow catch and exits 6. The trigger replayed was a hand-made unreadable transcript.
+- **Fix:** Skip a folder or entry on OSError and keep searching. Add a run-id test with an unreadable transcript beside a complete match.
+
+### L177. Withdraw prompt speaks of recording consent (S4)
+
+- **Source:** `r6exh/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack.py:2401`; `skills/context-stack/scripts/stack.py:1301`; `skills/context-stack/scripts/stack.py:1304`
+- **Problem:** Withdrawal reuses the approve prompt and abort text, which speak of recording consent. A withdrawal records a revocation, and nothing changes on refusal.
+- **Fix:** Use withdrawal wording for this prompt and abort text. Add a CLI test asserting the withdrawal wording.
+
+### L178. Changelog assess-refusal bullet states the forms unconditionally (S4)
+
+- **Source:** `r6exh/F-P4a1-2`
+- **Where:** `CHANGELOG.md:246`; `skills/optimax/scripts/performance.py:3152-3155`; `skills/optimax/scripts/performance.py:3161-3164`
+- **Problem:** The bullet says the forms are named unconditionally. The code names them only when no receipt field is missing.
+- **Fix:** Qualify the bullet to that case. Add a doc test asserting the qualifier in the bullet.
+
+### L179. Torn CSV tail is invisible to the discarded-rows check (S4)
+
+- **Source:** `r6exh/F-PXa-2`
+- **Where:** `skills/optimax/scripts/performance.py:2585-2586`; `skills/optimax/references/calculator.md:66`
+- **Problem:** A torn tail never becomes a row, so the discarded slice is empty. Damaged `off` can report the kept-prefix list instead of null.
+- **Fix:** Treat a torn tail in the cut region as unknown discarded rows. Add a torn-tail damaged `off` test asserting null.
+
+### L180. Lenient-off doc test anchors pass anywhere in the file (S4)
+
+- **Source:** `r6exh/F-PXb-3`
+- **Where:** `tests/test_doc_commands.py:4439-4444`; `skills/optimax/scripts/performance.py:2584-2588`; `skills/optimax/scripts/performance.py:2608`
+- **Problem:** The test asserts five anchors anywhere in the file without scoping to the lenient-off builder. Detached copies would pass.
+- **Fix:** Split the source to that builder and assert the anchors inside it. Add the scoped assertions.
+
+### L181. User tests override HOME only for subprocesses (S4)
+
+- **Source:** `r6exh/F-PXb-4`
+- **Where:** `tests/test_performance_user.py:448-449`; `tests/test_performance_user.py:466`; `skills/optimax/scripts/performance.py:1144`
+- **Problem:** On Windows the subprocess lock files stay under the real USERPROFILE, because only HOME is overridden.
+- **Fix:** Set USERPROFILE to the fixture directory in both envs. Assert both keys are set.
+
+### L182. Changelog legacy bullet omits the while-on qualifier (S4)
+
+- **Source:** `r6exh/F-C3-1`
+- **Where:** `CHANGELOG.md:245`; `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/performance.py:2087-2088`
+- **Problem:** The bullet omits the while-on qualifier for the kept templates. The calculator states the off case and the off refusal names the forms.
+- **Fix:** Add the while-on qualifier to the bullet. Add a doc test asserting it there.
+
+### L183. Your-data page defines the Stop hook only for an on session (S4)
+
+- **Source:** `r6emx/F-P4b-3`
+- **Where:** `site/content/help/your-data.md:61`; `skills/optimax/scripts/dispatch_guard.py:2354-2358`
+- **Problem:** The page defines the Stop hook only in a session that is on. The code also blocks an unset session under a standing default.
+- **Fix:** Add the unset-session block to the page. Add a doc test asserting that case is named.
+
+### L184. Faq and glossary name only assessed helpers for follow-up denial (S4)
+
+- **Source:** `r6emx/F-P4b-4`
+- **Where:** `site/content/help/faq.md:25`; `site/content/help/glossary.md:64`; `skills/optimax/scripts/dispatch_guard.py:71`
+- **Problem:** Both pages name only assessed helpers. The guard also denies messages to abandoned helpers, with the same remedy.
+- **Fix:** Say assessed or abandoned on both pages. Add doc tests asserting abandoned is named beside assessed.
+
+### L185. Legacy-template doc test anchors pass anywhere in the file (S4)
+
+- **Source:** `r6emx/F-C3-1`
+- **Where:** `tests/test_doc_commands.py:4410-4417`; `skills/optimax/scripts/performance.py:2029-2030`
+- **Problem:** The test asserts three anchors over the whole file with no split to the template builder. Relocating them would defeat the pin.
+- **Fix:** Scope the assertions to the legacy branch in the template builder. Add the scoped assertions.
+
+@@ALSO r4ehi/F-P4a1-1 L108
+@@ALSO r4ehi/F-C3-3 L119
+@@ALSO r4exh/F-P2a-3 L88
+@@ALSO r5exh/F-P4a1-4 L108
+@@ALSO r5emx/F-C3-4 L155
+@@ALSO r6ehi/F-C1a-1 L171
 
 ## Could do later (hardening and test coverage)
 
