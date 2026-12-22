@@ -1655,6 +1655,11 @@ class ChangelogRound7DocTests(DocTestCase):
         text = self.bullet("The guard's printed `prepare` example and the `status` Executor template")
         self.assertDocHasAll(text, ("neither offers a tier whose own track would refuse it", "no template prefills a model map `prepare` refuses"), "the CHANGELOG bullet")
 
+    def test_d2_unfinished_listing_still_counts_a_ledger_listed_before_the_cut(self):
+        text = self.bullet("When the `model-perf/` listing cannot be finished")
+        self.assertDocHasAll(text, ("a ledger listed before the cut still counts",), "the CHANGELOG bullet")
+        self.assertFalse(text.endswith("starting a second ledger."), "the CHANGELOG bullet still ends with the old ending")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
