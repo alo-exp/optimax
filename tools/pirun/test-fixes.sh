@@ -2743,12 +2743,14 @@ _stubborn_child_pids() {
 }
 
 t_timeout_timing_stubborn_child_killed() {
+  # Bound 200 x 0.2 s = 40 s pins the -k 30 grace for TO=2 (2 + 30 + slack):
+  # a mutant -k 45 (2 + 45 + slack > 40 s) fails the exited check.
   local bg rc i childpid fakepid gone ppid exited
   runp --out "$C/out" --timeout 2 --prompt termignore >"$C/run.log" 2>&1 &
   bg=$!; echo "$bg" >> "$C/pids"
   _stubborn_child_pids "$C/out" "$bg" "$C/pids" 50
   exited=0; i=0
-  while [ $i -lt 250 ]; do if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi; sleep 0.2; i=$((i+1)); done
+  while [ $i -lt 200 ]; do if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi; sleep 0.2; i=$((i+1)); done
   if [ $exited = 0 ]; then
     if [ -n "$ppid" ]; then kill -TERM "$ppid" 2>/dev/null; fi
     i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
@@ -2759,7 +2761,7 @@ t_timeout_timing_stubborn_child_killed() {
   while [ $i -lt 50 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
   if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
   check "timeout stubborn: fake pid seen" '[ -n "$fakepid" ]' "$C/out"
-  check "timeout stubborn: exited within 50s bound" '[ "$exited" = 1 ]' "$C/out"
+  check "timeout stubborn: exited within 40s bound" '[ "$exited" = 1 ]' "$C/out"
   check "timeout stubborn: .exit 137 reason timeout" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$(field $C/out reason)" = timeout ] && [ "$rc" = 137 ]' "$C/out"
   check "timeout stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
 }
@@ -3186,11 +3188,17 @@ t_doc_resume_only_when_retried_or_held() {
 }
 
 t_resume_not_without_retry_or_hold() {
-  # Retrospective coverage: pins current code (passes before and after the doc fix).
-  local rc1 rc2
-  cat > "$C/resumefail.sh" <<'RFEOF'
+  # Retrospective coverage: pins current code. resumefail.sh now logs its argv
+  # to $C/resumefail.argvlog (one line per run, run-prefixed), so the
+  # --continue checks below read real argv and can actually fail.
+  local rc1 rc2 l1 l2
+  cat > "$C/resumefail.sh" <<RFEOF
 #!/bin/bash
 cat > /dev/null
+_n=0
+[ -f "$C/resumefail.n" ] && _n=\$(cat "$C/resumefail.n")
+_n=\$((_n+1)); echo "\$_n" > "$C/resumefail.n"
+printf 'run%s:%s\n' "\$_n" "\$*" >> "$C/resumefail.argvlog"
 echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
 echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
 exit 1
@@ -3199,12 +3207,125 @@ RFEOF
   runp --out "$C/r1" --pi "$C/resumefail.sh" --prompt go; rc1=$?
   runp --out "$C/r2" --pi "$C/resumefail.sh" --prompt go --retry-on 503 --tries 2 --backoff 1; rc2=$?
   echo "     rc1=$rc1 rc2=$rc2"
-  echo "     args.all:"; cat "$FAKELOG.args.all" 2>/dev/null | sed 's/^/       /'
+  echo "     resumefail argvlog:"; sed 's/^/       /' "$C/resumefail.argvlog" 2>/dev/null
+  l1=$(grep '^run1:' "$C/resumefail.argvlog" 2>/dev/null)
+  l2=$(grep '^run3:' "$C/resumefail.argvlog" 2>/dev/null)
   check "resume pin: no-retry rc 1 tries 1" '[ "$rc1" = 1 ] && [ "$(field $C/r1 tries)" = 1 ]' "$C/r1"
-  check "resume pin: no-retry no --continue" '! grep -q -- "--continue" "$C/r1.events.jsonl" 2>/dev/null && ! grep -q "resumes the session" "$C/r1.model" 2>/dev/null' "$C/r1"
+  check "resume pin: no-retry first argv no --continue" '[ -n "$l1" ] && ! printf "%s" "$l1" | grep -q -- "--continue"' "$C/r1"
+  check "resume pin: no-retry no resumes-session model line" '! grep -q "resumes the session" "$C/r1.model" 2>/dev/null' "$C/r1"
   check "resume pin: retried run resumes (model line + tries 2)" '[ "$(field $C/r2 tries)" = 2 ] && grep -q "resumes the session" "$C/r2.model" 2>/dev/null' "$C/r2"
+  check "resume pin: retried run second argv has --continue" '[ -n "$l2" ] && printf "%s" "$l2" | grep -q -- "--continue"' "$C/r2"
 }
 
+
+t_resume_after_hold() {
+  # Retrospective: a held try is resumed. The fake answers run 1 with an
+  # assistant turn and a hold-matching 503 finalError (the --hold-on 503 /
+  # --hold 1 / --max-hold 5 capacity-hold shape the hold cases use, so the
+  # hold is 1 s), and run 2 with success. The gate sets NEXT=resume before
+  # the hold branch continues, so try 2 must carry --continue and .model must
+  # say "resumes the session".
+  local rc l2
+  cat > "$C/holdfake.sh" <<HOEOF
+#!/bin/bash
+cat > /dev/null
+_n=0
+[ -f "$C/holdfake.n" ] && _n=\$(cat "$C/holdfake.n")
+_n=\$((_n+1)); echo "\$_n" > "$C/holdfake.n"
+printf 'run%s:%s\n' "\$_n" "\$*" >> "$C/holdfake.argvlog"
+if [ "\$_n" = 1 ]; then
+  echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
+  exit 1
+fi
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+HOEOF
+  chmod +x "$C/holdfake.sh"
+  runp --out "$C/out" --pi "$C/holdfake.sh" --prompt go --hold-on 503 --hold 1 --max-hold 5; rc=$?
+  echo "     rc=$rc"
+  echo "     holdfake argvlog:"; sed 's/^/       /' "$C/holdfake.argvlog" 2>/dev/null
+  echo "     out.model:"; sed 's/^/       /' "$C/out.model" 2>/dev/null
+  l2=$(grep '^run2:' "$C/holdfake.argvlog" 2>/dev/null)
+  check "resume after hold: exit 0" '[ "$rc" = 0 ]' "$C/out"
+  check "resume after hold: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "resume after hold: hold path taken (capacity hold line)" 'grep -q "hold until" "$C/out.model" 2>/dev/null && grep -q "(capacity)" "$C/out.model" 2>/dev/null' "$C/out"
+  check "resume after hold: try2 ran" '[ -n "$l2" ]' "$C/out"
+  check "resume after hold: try2 argv has --continue" '[ -n "$l2" ] && printf "%s" "$l2" | grep -q -- "--continue"' "$C/out"
+  check "resume after hold: model resumes-session line" 'grep -q "resumes the session" "$C/out.model" 2>/dev/null' "$C/out"
+}
+
+t_resume_not_after_user_turn_only() {
+  # Retrospective: only an assistant turn makes a try resumable. This fake's
+  # events carry a message_end with role user (no assistant message_end) plus
+  # a 503, so the retry path runs but the gate's assistant grep must not set
+  # NEXT=resume: try 2's argv (logged by the fake) must have no --continue.
+  local rc l2
+  cat > "$C/useronly.sh" <<UOEOF
+#!/bin/bash
+cat > /dev/null
+_n=0
+[ -f "$C/useronly.n" ] && _n=\$(cat "$C/useronly.n")
+_n=\$((_n+1)); echo "\$_n" > "$C/useronly.n"
+printf 'run%s:%s\n' "\$_n" "\$*" >> "$C/useronly.argvlog"
+echo '{"type":"message_end","message":{"role":"user","stopReason":"toolUse"}}'
+echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
+exit 1
+UOEOF
+  chmod +x "$C/useronly.sh"
+  runp --out "$C/out" --pi "$C/useronly.sh" --prompt go --retry-on 503 --tries 2 --backoff 1; rc=$?
+  echo "     rc=$rc"
+  echo "     useronly argvlog:"; sed 's/^/       /' "$C/useronly.argvlog" 2>/dev/null
+  l2=$(grep '^run2:' "$C/useronly.argvlog" 2>/dev/null)
+  check "user-only: rc 1 tries 2" '[ "$rc" = 1 ] && [ "$(field $C/out tries)" = 2 ]' "$C/out"
+  check "user-only: retry path taken (try1 503 line)" 'grep -q "try 1 ended on 503" "$C/out.model" 2>/dev/null' "$C/out"
+  check "user-only: try2 ran" '[ -n "$l2" ]' "$C/out"
+  check "user-only: try2 argv no --continue" '[ -n "$l2" ] && ! printf "%s" "$l2" | grep -q -- "--continue"' "$C/out"
+  check "user-only: no resumes-session model line" '! grep -q "resumes the session" "$C/out.model" 2>/dev/null' "$C/out"
+}
+
+t_resume_timing_timeout_term_ignored_not_resumed() {
+  # A try that ran into --timeout is never resumed, even when pi ignores TERM
+  # (so timeout -k 30 KILLs it at TO+30 s and rc is 137, not 124). The fake
+  # prints an assistant turn and a 503 finalError (so the retry path and the
+  # resume gate both engage), then ignores TERM and sleeps 60. Prints flush
+  # via the echo builtin before the sleep, so FL sees the 503 and try 1 is
+  # really retried. The sleep subshell inherits the ignored TERM (ignored
+  # dispositions survive fork+exec), so timeout's TERM at TO does not end it.
+  # Wall time ~2 x (2+30) + backoff 1 + startup ~= 66 s.
+  local rc s e took l2
+  cat > "$C/timeoutfake.sh" <<TOFEOF
+#!/bin/bash
+cat > /dev/null
+_n=0
+[ -f "$C/timeoutfake.n" ] && _n=\$(cat "$C/timeoutfake.n")
+_n=\$((_n+1)); echo "\$_n" > "$C/timeoutfake.n"
+printf 'run%s:%s\n' "\$_n" "\$*" >> "$C/timeoutfake.argvlog"
+echo \$\$ >> "$C/pids"
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
+echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
+trap '' TERM
+( exec sleep 60 ) &
+echo \$! >> "$C/pids"
+wait
+TOFEOF
+  chmod +x "$C/timeoutfake.sh"
+  s=$(date +%s)
+  runp --pi "$C/timeoutfake.sh" --timeout 2 --retry-on 503 --tries 2 --backoff 1 --prompt go; rc=$?
+  e=$(date +%s); took=$((e-s))
+  # kill only pids this fake recorded in $C/pids (they ignore TERM, so KILL)
+  while read -r _tp; do case $_tp in ''|*[!0-9]*) continue;; esac; kill -KILL "$_tp" 2>/dev/null; done < "$C/pids"
+  echo "     timeout-term-ignored: wall ${took}s rc=$rc"
+  echo "     argvlog:"; sed 's/^/       /' "$C/timeoutfake.argvlog" 2>/dev/null
+  echo "     out.model:"; sed 's/^/       /' "$C/out.model" 2>/dev/null
+  l2=$(grep '^run2:' "$C/timeoutfake.argvlog" 2>/dev/null)
+  check "timeout ignored: exit 137" '[ "$rc" = 137 ]' "$C/out"
+  check "timeout ignored: reason timeout" '[ "$(field $C/out reason)" = timeout ]' "$C/out"
+  check "timeout ignored: tries 2" '[ "$(field $C/out tries)" = 2 ]' "$C/out"
+  check "timeout ignored: retry path taken (try1 503 line)" 'grep -q "try 1 ended on 503" "$C/out.model" 2>/dev/null' "$C/out"
+  check "timeout ignored: try2 ran" '[ -n "$l2" ]' "$C/out"
+  check "timeout ignored: try2 argv no --continue" '[ -n "$l2" ] && ! printf "%s" "$l2" | grep -q -- "--continue"' "$C/out"
+  check "timeout ignored: no resumes-session model line" '! grep -q "resumes the session" "$C/out.model" 2>/dev/null' "$C/out"
+}
 
 t_watcher_timing_survives_unrunnable_ps() {
   # Link farm with everything pirun needs but no ps: alive() must treat an
