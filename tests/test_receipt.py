@@ -333,6 +333,11 @@ class ClaudeReceiptTests(ReceiptTestCase):
         # r5emx/F-P2b-2: the --run-id scan must not stop after a count budget and
         # exit 5 (incomplete: still running or stopped) when a unique match sits
         # in a later folder. The --agent-id glob has no such bound.
+        # r6el/F-C1a-2: os.scandir order is unspecified, and on this filesystem the
+        # fixture folder sits at position 1714 of 4107, inside the rejected 4,096
+        # bound, so creating the empty folders alone would pass with the bound
+        # restored. Run the lookup in-process with scan order forced instead: the
+        # 4,101 empty folders first and the matching folder last.
         run = "e" * 32
         marker = "optimax-run: " + run
         path = self.live_path()
@@ -343,11 +348,43 @@ class ClaudeReceiptTests(ReceiptTestCase):
         path.write_bytes(b"\n".join(lines))
         for index in range(4101):
             (self.projects / f"empty-project-{index}").mkdir()
-        code, out, err = self.run_script("claude", "--session-id", LIVE_SESSION, "--run-id", run,
-                                         "--projects-dir", str(self.projects))
-        self.assertEqual(code, 0, err)
-        self.assertEqual(out["execution_id"], LIVE_AGENT)
-        self.assertEqual(out["source_path"], str(path))
+        spec = importlib.util.spec_from_file_location("receipt_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        fixture_project = "-fixture-live-r2"
+        scanned = []
+        real_scandir = os.scandir
+
+        @contextlib.contextmanager
+        def ordered_scandir(directory):
+            with real_scandir(directory) as iterator:
+                entries = list(iterator)
+            if Path(directory).resolve() == self.projects:
+
+                def rank(entry):
+                    if entry.name.startswith("empty-project-"):
+                        return (0, entry.name)
+                    if entry.name == fixture_project:
+                        return (2, entry.name)
+                    return (1, entry.name)
+
+                entries.sort(key=rank)
+                scanned.extend(entry.name for entry in entries)
+            yield iter(entries)
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(os, "scandir", ordered_scandir), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main(["claude", "--session-id", LIVE_SESSION, "--run-id", run,
+                                "--projects-dir", str(self.projects)])
+        # The match was scanned only after every empty folder: a 4,096 bound stops first.
+        self.assertIn(fixture_project, scanned)
+        self.assertGreaterEqual(scanned.index(fixture_project), 4101)
+        self.assertEqual(scanned[-1], fixture_project)
+        self.assertEqual(code, 0, err.getvalue())
+        receipt = json.loads(out.getvalue())
+        self.assertEqual(receipt["execution_id"], LIVE_AGENT)
+        self.assertEqual(receipt["source_path"], str(path))
 
     def test_run_lookup_expired_deadline_still_stops_the_scan(self):
         # Pin for r5emx/F-P2b-2: removing the count bound keeps the time bound for
