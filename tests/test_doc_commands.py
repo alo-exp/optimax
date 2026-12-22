@@ -1660,6 +1660,10 @@ class ChangelogRound7DocTests(DocTestCase):
         self.assertDocHasAll(text, ("a ledger listed before the cut still counts",), "the CHANGELOG bullet")
         self.assertFalse(text.endswith("starting a second ledger."), "the CHANGELOG bullet still ends with the old ending")
 
+    def test_d3_competing_roots_sessionstart_uses_holders_listed_before_a_cut(self):
+        text = self.bullet("With competing roots, SessionStart uses the holders listed before a listing cut")
+        self.assertDocHasAll(text, ("with competing roots, sessionstart uses the holders listed before a listing cut", "an active session found there still wins over a standing default"), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
