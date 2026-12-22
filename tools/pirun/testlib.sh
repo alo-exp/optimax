@@ -281,3 +281,18 @@ assert_clean() { # assert_clean PFX [EXIT]
   check "clean: slot and lock owners" '! _clean_owns_bad $owners' "$pfx"
   check "clean: holds" '! _clean_holds_bad' "$pfx"
 }
+
+# park helper (H1). STUB for RED-2: pass-through shims only (no parking).
+park() {
+  local name=$1 cmd=$2 real= pb=$C/parkbin
+  mkdir -p "$pb"
+  [ -n "$C" ] || { echo "park: no case dir" >&2; return 1; }
+  real=$(PATH=${PATH/"$C/parkbin:"/} command -v "$cmd" 2>/dev/null) || real=$(command -v "$cmd")
+  [ -n "$real" ] || { echo "park: cannot find real $cmd" >&2; return 1; }
+  printf '#!/bin/bash\nexec %s "$@"\n' "$real" > "$pb/$cmd"
+  chmod +x "$pb/$cmd"
+}
+park_path() { printf '%s' "$C/parkbin:$PATH"; }
+park_wait() { local n=$1 s=${2:-10} i=0; while [ $i -lt $((s*10)) ]; do [ -e "$C/park/$n.hit" ] && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
+park_go() { : > "$C/park/$1.go"; }
+park_pid() { cat "$C/park/$1.pid" 2>/dev/null; }

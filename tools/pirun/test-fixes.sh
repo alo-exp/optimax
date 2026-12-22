@@ -3829,6 +3829,46 @@ t_testlib_clean_catches() {
   check "clean catches: clean again passes" '[ "$_cp" = 7 ] && [ "$_cf" = 0 ]' "$pfx"
 }
 
+
+t_testlib_park_holds() {
+  local rc bg ppid st i gone
+  park cpu1 mkdir "*/cpu.lock"
+  PATH=$(park_path) runp --out "$C/o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  check "park holds: park_wait sees the hit" 'park_wait cpu1 10' "$C/o"
+  ppid=$(cat "$C/o.lock/pid" 2>/dev/null); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "park holds: no .exit while parked" '[ ! -e "$C/o.exit" ]' "$C/o"
+  st=$(python3 -I -B -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state",""))' "$C/o.stop" 2>/dev/null)
+  check "park holds: .stop not ended while parked" '[ "$st" != ended ]' "$C/o"
+  check "park holds: cpu.lock not yet created" '[ ! -e "$PISTATE/cpu.lock" ]' "$C/o"
+  park_go cpu1
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  check "park holds: run rc 0 after go" '[ $rc = 0 ]' "$C/o"
+  assert_clean "$C/o" 0
+  gone=0; i=0
+  while [ $i -lt 15 ]; do [ ! -e "$PISTATE/cpu.lock" ] && { gone=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "park holds: cpu.lock released at end" '[ "$gone" = 1 ]' "$C/o"
+}
+
+t_testlib_park_parent_dies() {
+  local bg ppid spid i gone
+  park cpu2 mkdir "*/cpu.lock"
+  PATH=$(park_path) runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  check "park parent dies: park_wait sees the hit" 'park_wait cpu2 10' "$C/o2"
+  ppid=$(cat "$C/o2.lock/pid" 2>/dev/null)
+  check "park parent dies: pirun pid in lock file" '[ -n "$ppid" ]' "$C/o2"
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  spid=$(park_pid cpu2)
+  check "park parent dies: shim pid recorded" '[ -n "$spid" ] && kill -0 "$spid" 2>/dev/null' "$C/o2"
+  [ -n "$spid" ] && echo "$spid" >> "$C/pids"
+  kill -KILL "$ppid" 2>/dev/null
+  gone=0; i=0
+  while [ $i -lt 30 ]; do kill -0 "$spid" 2>/dev/null || { gone=1; break; }; sleep 0.1; i=$((i+1)); done
+  check "park parent dies: shim gone within 3s" '[ "$gone" = 1 ]' "$C/o2"
+  check "park parent dies: cpu.lock NOT created by shim" '[ ! -e "$PISTATE/cpu.lock" ]' "$C/o2"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
