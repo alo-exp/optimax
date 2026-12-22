@@ -3771,7 +3771,7 @@ main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
     case $1 in
-      -k) filter=$2; shift 2;;
+      -k) if [ $# -lt 2 ]; then echo "test-fixes.sh: -k needs a glob" >&2; exit 2; fi; filter=$2; shift 2;;
       -l) list_only=1; shift;;
       *) echo "test-fixes.sh: unknown arg $1" >&2; exit 2;;
     esac
