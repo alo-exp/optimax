@@ -597,6 +597,81 @@ class LadderTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "timezone-aware ISO8601"):
                 ladder._timestamp(text)
 
+    def test_ladder_exports_the_shared_acceptance_and_history(self):
+        # QA02-A1-extract anchor (green-to-green refactor): ladder owns prepare's
+        # side-effect-free acceptance check, the migrated-step mapping and the
+        # per-family history; performance re-exports the mapping and prepare
+        # calls ladder.accept inside its lock before any transition, so the
+        # status templates and the dispatch guard can share the one rule
+        # without importing performance. No behaviour changes here; every
+        # QA01 pin and Keep-green test must pass before and after.
+        import tempfile
+        from pathlib import Path as _Path
+        from unittest.mock import patch as _patch
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/optimax/scripts"))
+        import performance as _perf
+        _perf_ladder = sys.modules.get("ladder")
+        self.assertIsNotNone(_perf_ladder, "performance imports the ladder module")
+        for name in ("accept", "family_history", "_migrated_step"):
+            with self.subTest(export=name):
+                self.assertTrue(callable(getattr(ladder, name, None)), name)
+        for name, view in (
+                ("live revert and unavailable rung", (5, {"sol": "sol-v2"},
+                 {"terra": ["terra-v1"], "sol": ["sol-v1", "sol-v2"]})),
+                ("live unavailable rung", (5, {"sol": "sol-v2"}, {"sol": ["sol-v2"]}))):
+            with self.subTest(view=name):
+                with self.assertRaises(ValueError):
+                    ladder.accept(view, "executor", "codex", "low",
+                                  {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2, 3, 4])
+        # An unknown view still refuses a request whose steps reach no rung at
+        # or above the tier floor (codex high starts at 2): the fresh-track
+        # recommendation prepare runs before any transition.
+        with self.assertRaises(ValueError):
+            ladder.accept(None, "executor", "codex", "high",
+                          {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1])
+        retired = dict(platform="codex", role="executor", tier="high", step=5,
+                       policy_version=ladder.SIXTH_POLICY_VERSION)
+        # Retired exemption (P1): no revert check on the retired source, and
+        # v6 sol xhigh (step 5) migrates to v7 sol max (step 5).
+        ladder.accept(("retired", retired), "executor", "codex", "high",
+                      {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}, list(range(6)))
+        ladder.accept("unknown", "executor", "codex", "low",
+                      {"terra": "terra-v1", "sol": "sol-v1"}, list(range(6)))
+        ladder.accept(None, "executor", "codex", "low",
+                      {"terra": "terra-v1", "sol": "sol-v1"}, list(range(6)))
+        payloads = [
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id="terra-v0", models={"terra": "terra-v1", "sol": "sol-v1"}),
+            dict(platform="codex", role="executor", tier="low", family="sol",
+                 model_id="sol-v2", models={"terra": "terra-v2"}),
+            dict(platform="codex", role="executor", tier="medium", family="terra",
+                 model_id="terra-v9", models={"terra": "terra-v9"}),
+            dict(platform="claude", role="executor", tier="low", family="terra",
+                 model_id="terra-v8", models={"terra": "terra-v8"}),
+        ]
+        key = ("codex", "executor", "low")
+        self.assertEqual(ladder.family_history(payloads, key, "terra"), ["terra-v1", "terra-v2"])
+        self.assertEqual(ladder.family_history(payloads, key, "sol"), ["sol-v1", "sol-v2"])
+        self.assertEqual(ladder.family_history((p for p in payloads), key, "sol"),
+                         ["sol-v1", "sol-v2"], "a one-shot payload iterable is consumed once")
+        self.assertIs(_perf._migrated_step, _perf_ladder._migrated_step,
+                      "performance re-exports the one migration mapping")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _Path(tmp)
+            engine = _perf.Engine(root, "u1")
+            engine.set_enabled("s1", True)
+            engine.prepare("s1", "codex", "executor", "low",
+                           {"terra": "terra-v1", "sol": "sol-v1"}, list(range(6)))
+            before = engine.path.read_bytes()
+            def refuse(*args, **kwargs):
+                raise ValueError("accept sentinel refusal")
+            with _patch.object(_perf_ladder, "accept", refuse):
+                with self.assertRaisesRegex(ValueError, "accept sentinel refusal"):
+                    engine.prepare("s1", "codex", "executor", "low",
+                                   {"terra": "terra-v1", "sol": "sol-v1"}, list(range(6)))
+            self.assertEqual(engine.path.read_bytes(), before,
+                             "a refused accept writes nothing")
+
 
 V4 = "optimal-ultra-ladder-v4"
 V5 = "optimal-ultra-ladder-v5"
