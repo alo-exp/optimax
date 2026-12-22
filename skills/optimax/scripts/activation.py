@@ -1163,7 +1163,7 @@ def _scan_session_detail(root, session, *, latest=False):
     except (FileNotFoundError, NotADirectoryError):
         return [], False, False
     except OSError:
-        return [], True, False
+        return holders, True, byte_limited
     except Exception:
         return [], False, False
     return holders, incomplete, byte_limited
