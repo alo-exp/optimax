@@ -384,8 +384,9 @@ t_validate_timeout_zero_is_usage_error() {
 }
 
 t_doc_usage_timeout_min() {
-  local help readme=$HERE/README.md
-  help=$( "$PIRUN" --help 2>&1 >/dev/null; true )
+  local help rc readme=$HERE/README.md
+  help=$( "$PIRUN" --help 2>&1 >/dev/null ); rc=$?
+  check "doc timeout: --help exits 2" '[ $rc = 2 ]' ""
   check "doc timeout: help shows timeout >= 1" 'printf "%s" "$help" | grep -qE -- "--timeout SECS \\(>= 1\\)"' ""
   check "doc timeout: README states minimum" 'grep -- "--timeout" "$readme" | grep -qE -- ">= 1|at least 1"' ""
 }
@@ -3545,6 +3546,226 @@ t_lock_timing_term_releases_held_locks() {
   return 0
 }
 
+
+t_watcher_timing_late_report_spares_rerun() {
+  # Run 1 (with --report) is SIGKILLed; its pi ignores TERM, so the old
+  # watcher stays in its 10 s TERM grace after TERMing run 1's child.
+  # Deterministic sync, no bare sleeps and no slow extract:
+  #  - run 1's fake traps TERM once, logs a marker, then ignores TERM;
+  #    polling for that marker proves the old watcher read run 1's
+  #    records and is inside the grace window.
+  #  - run 2 is started only after that marker, and we assert run 1's
+  #    fake is still alive when run 2's pid appears, proving run 2
+  #    took the lock inside the grace window.
+  #  - the old watcher pid is captured by pgrep while run 1 runs and
+  #    recorded in $C/pids; polling for its exit proves the old
+  #    watcher is gone before we assert there is no report.
+  # The extract is tiny and fast, so the watcher finishes promptly
+  # after the grace KILL.
+  local bg1 bg2 ppid1 pid2 rc i watcher1 fakepid1 term_seen ready_seen watcher_gone lock_alive bad f _ch
+  cat > "$C/extract.py" <<'REOF'
+print("late report from run 1")
+REOF
+  cat > "$C/stubborn.sh" <<SEOF
+#!/bin/bash
+cat > /dev/null
+trap 'printf "term\n" >> "$C/run1.term"; trap "" TERM INT HUP' TERM
+echo '{"type":"tool_execution_start"}'
+echo \$\$ > "$C/run1.fakepid"
+: > "$C/run1.ready"
+i=0; while [ \$i -lt 300 ]; do sleep 0.2; i=\$((i+1)); done
+SEOF
+  chmod +x "$C/stubborn.sh"
+  cat > "$C/slowfake.sh" <<'SLOWEOF'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"tool_execution_start"}'
+i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
+SLOWEOF
+  chmod +x "$C/slowfake.sh"
+  set -m
+  runp --out "$C/out" --pi "$C/stubborn.sh" --prompt go --report "$C/extract.py" --timeout 60 >"$C/run1.log" 2>&1 &
+  bg1=$!; echo "$bg1" >> "$C/pids"
+  ppid1=; i=0
+  while [ $i -lt 50 ]; do
+    _ch=$(field "$C/out" child 2>/dev/null)
+    if [ -n "$_ch" ] && [ "$_ch" != 0 ] && [ "$(field $C/out state 2>/dev/null)" = running ]; then ppid1=$(field "$C/out" pid 2>/dev/null); [ -n "$ppid1" ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid1" ] && echo "$ppid1" >> "$C/pids"
+  ready_seen=0; i=0
+  while [ $i -lt 50 ]; do [ -e "$C/run1.ready" ] && { ready_seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  fakepid1=$(cat "$C/run1.fakepid" 2>/dev/null)
+  [ -n "$fakepid1" ] && echo "$fakepid1" >> "$C/pids"
+  check "late report: run 1 running child ready" '[ -n "$ppid1" ] && [ "$ready_seen" = 1 ] && [ -n "$fakepid1" ]' "$C/out"
+  watcher1=; i=0
+  while [ $i -lt 50 ]; do watcher1=$(pgrep -f "watch $C/out $ppid1 " 2>/dev/null | head -1); [ -n "$watcher1" ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$watcher1" ] && echo "$watcher1" >> "$C/pids"
+  check "late report: run 1 watcher captured" '[ -n "$watcher1" ]' "$C/out"
+  [ -n "$ppid1" ] && kill -KILL "$ppid1" 2>/dev/null
+  _wait_bg "$bg1" 50 || kill -KILL "$bg1" 2>/dev/null
+  wait "$bg1" 2>/dev/null; :
+  set +m
+  term_seen=0; i=0
+  while [ $i -lt 100 ]; do [ -e "$C/run1.term" ] && { term_seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "late report: old watcher in TERM grace (term marker)" '[ "$term_seen" = 1 ]' "$C/out"
+  runp --out "$C/out" --pi "$C/slowfake.sh" --prompt go --timeout 60 >"$C/run2.log" 2>&1 &
+  bg2=$!; echo "$bg2" >> "$C/pids"
+  pid2=; i=0
+  while [ $i -lt 50 ]; do pid2=$(field "$C/out" pid 2>/dev/null); if [ -n "$pid2" ] && [ "$pid2" != "$ppid1" ]; then break; fi; sleep 0.2; i=$((i+1)); done
+  [ -n "$pid2" ] && echo "$pid2" >> "$C/pids"
+  lock_alive=0; [ -n "$fakepid1" ] && kill -0 "$fakepid1" 2>/dev/null && lock_alive=1
+  check "late report: run 2 locked inside grace (run 1 fake alive)" '[ -n "$pid2" ] && [ "$lock_alive" = 1 ]' "$C/out"
+  watcher_gone=0; i=0
+  while [ $i -lt 150 ]; do
+    if [ -n "$watcher1" ] && ! kill -0 "$watcher1" 2>/dev/null; then watcher_gone=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     late report: ppid1=$ppid1 watcher1=$watcher1 pid2=$pid2 term_seen=$term_seen watcher_gone=$watcher_gone report=$(cat $C/out.report.md 2>/dev/null)"
+  check "late report: old watcher gone" '[ "$watcher_gone" = 1 ]' "$C/out"
+  check "late report: no report from run 1" '[ ! -e "$C/out.report.md" ]' "$C/out"
+  bad=0; for f in "$C"/out.report.md.*.tmp; do [ -e "$f" ] && bad=1; done
+  check "late report: no report temp left" '[ "$bad" = 0 ]' "$C/out"
+  check "late report: run 2 stop still its own running" '[ "$(field $C/out pid)" = "$pid2" ] && [ "$(field $C/out state)" = running ] && [ ! -e "$C/out.exit" ]' "$C/out"
+  if [ -n "$pid2" ] && kill -0 "$pid2" 2>/dev/null; then kill -TERM "$pid2" 2>/dev/null; fi
+  _wait_bg "$bg2" 75 || kill -KILL "$bg2" 2>/dev/null; wait "$bg2" 2>/dev/null; rc=$?
+  echo "     late report: run2 rc=$rc stop=$(cat $C/out.stop 2>/dev/null) report=$(cat $C/out.report.md 2>/dev/null)"
+  check "late report: run 2 own exit 143" '[ "$rc" = 143 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "late report: run 2 own stop" '[ "$(field $C/out pid)" = "$pid2" ] && [ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ]' "$C/out"
+  check "late report: still no report after run 2 ends" '[ ! -e "$C/out.report.md" ]' "$C/out"
+  if [ -n "$fakepid1" ] && kill -0 "$fakepid1" 2>/dev/null; then kill -KILL "$fakepid1" 2>/dev/null; fi
+  if [ -n "$watcher1" ] && kill -0 "$watcher1" 2>/dev/null; then kill -KILL "$watcher1" 2>/dev/null; fi
+}
+
+t_signal_timing_sigkill_before_watch_start() {
+  # PATH shim for mkdir: only `mkdir -p <case PISTATE>` (after the --out
+  # lock, before the watcher today; still after the fork once the watcher
+  # moves early) stalls once. Marker makes it sleep only the first time;
+  # every other mkdir execs the real /bin/mkdir. Wait for the marker, then
+  # SIGKILL pirun alone (pid from $C/o.lock/pid, not the group: the watcher
+  # must survive). Within 20 s the watcher must write .exit 137 and .stop
+  # killed/KILL. Fails today: no watcher exists yet, so nothing writes them.
+  local bg rc i seen ppid saw real_mkdir
+  real_mkdir=/bin/mkdir
+  [ -x "$real_mkdir" ] || real_mkdir=$(command -v mkdir)
+  mkdir -p "$C/shimbin"
+  cat > "$C/shimbin/mkdir" <<'MEOF'
+#!/bin/bash
+for a in "$@"; do :; done
+if [ "$1" = "-p" ] && [ "$2" = CASEPISTATE ] && [ ! -e CASERDIR/mkdir.mark ]; then
+  : > CASERDIR/mkdir.mark
+  sleep 4
+  exec REALMKDIR "$@"
+fi
+exec REALMKDIR "$@"
+MEOF
+  python3 - "$C/shimbin/mkdir" "${PISTATE:?}" "$C" "${real_mkdir:?}" <<'PYEOF'
+import sys
+path, pistate, cdir, realmkdir = sys.argv[1:5]
+assert path.startswith("/private/tmp/"), path
+t = open(path).read().replace("CASEPISTATE", pistate).replace("CASERDIR", cdir).replace("REALMKDIR", realmkdir)
+open(path, "w").write(t)
+PYEOF
+  chmod +x "$C/shimbin/mkdir"
+  rm -f "$C/mkdir.mark"
+  set -m
+  PATH="$C/shimbin:$PATH" runp --out "$C/o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  seen=0; i=0
+  while [ $i -lt 100 ]; do [ -e "$C/mkdir.mark" ] && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "sigkill before watch start: mkdir stall marker seen" '[ "$seen" = 1 ]' "$C/o"
+  ppid=$(cat "$C/o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "sigkill before watch start: lock pid seen" '[ -n "$ppid" ]' "$C/o"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  saw=0; i=0
+  while [ $i -lt 100 ]; do [ "$(cat $C/o.exit 2>/dev/null)" = 137 ] && { saw=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     sigkill-before-watch-start: rc=$rc ppid=$ppid saw137=$saw exit=$(cat $C/o.exit 2>/dev/null) stop=$(cat $C/o.stop 2>/dev/null)"
+  check "sigkill before watch start: .exit 137 within 20s" '[ "$saw" = 1 ] && [ "$(cat $C/o.exit 2>/dev/null)" = 137 ]' "$C/o"
+  check "sigkill before watch start: .stop killed KILL" '[ "$(field $C/o reason)" = killed ] && [ "$(field $C/o signal)" = KILL ]' "$C/o"
+  check "sigkill before watch start: .stop ended pid" '[ "$(field $C/o state)" = ended ] && [ "$(field $C/o pid)" = "$ppid" ]' "$C/o"
+}
+
+t_launch_pi_not_executable_126() {
+  local rc
+  printf 'not a program\n' > "$C/notexec.sh"
+  chmod 644 "$C/notexec.sh"
+  mkdir -p "$C/pidir"
+  runp --out "$C/o1" --pi "$C/notexec.sh" --prompt finish >/dev/null 2>&1; rc=$?
+  check "pi not exec (file 644): rc 126" '[ $rc = 126 ]' "$C/o1"
+  check "pi not exec (file 644): .exit 126" '[ "$(cat $C/o1.exit 2>/dev/null)" = 126 ]' "$C/o1"
+  check "pi not exec (file 644): reason launch-failed" '[ "$(field $C/o1 reason)" = launch-failed ]' "$C/o1"
+  check "pi not exec (file 644): final_error clear" 'field $C/o1 final_error | grep -q "cannot run"' "$C/o1"
+  runp --out "$C/o2" --pi "$C/pidir" --prompt finish >/dev/null 2>&1; rc=$?
+  check "pi not exec (directory): rc 126" '[ $rc = 126 ]' "$C/o2"
+  check "pi not exec (directory): .exit 126" '[ "$(cat $C/o2.exit 2>/dev/null)" = 126 ]' "$C/o2"
+  check "pi not exec (directory): reason launch-failed" '[ "$(field $C/o2 reason)" = launch-failed ]' "$C/o2"
+  check "pi not exec (directory): final_error clear" 'field $C/o2 final_error | grep -q "cannot run"' "$C/o2"
+  runp --out "$C/o3" --pi "$C/no-such-pi" --prompt finish >/dev/null 2>&1; rc=$?
+  check "pi missing: rc 127" '[ $rc = 127 ]' "$C/o3"
+  check "pi missing: .exit 127" '[ "$(cat $C/o3.exit 2>/dev/null)" = 127 ]' "$C/o3"
+  check "pi missing: reason launch-failed" '[ "$(field $C/o3 reason)" = launch-failed ]' "$C/o3"
+  check "pi missing: final_error not found" 'field $C/o3 final_error | grep -q "not found"' "$C/o3"
+}
+
+t_reuse_clears_old_try_archives() {
+  local rc
+  printf '%s\n' '{"old_try1_old_marker":true}' > "$C/o.try1.events.jsonl"
+  printf '%s\n' '{"old_try2_marker":true}' > "$C/o.try2.events.jsonl"
+  runp --out "$C/o" --prompt finish >/dev/null 2>&1; rc=$?
+  check "reuse try archives: run rc 0" '[ $rc = 0 ] && [ "$(cat $C/o.exit 2>/dev/null)" = 0 ]' "$C/o"
+  check "reuse try archives: old try2 gone" '[ ! -e "$C/o.try2.events.jsonl" ]' "$C/o"
+  check "reuse try archives: try1 not old content" '[ ! -e "$C/o.try1.events.jsonl" ] || ! grep -q old_try1_old_marker "$C/o.try1.events.jsonl"' "$C/o"
+  check "reuse try archives: try1 absent or this run finish" '[ ! -e "$C/o.try1.events.jsonl" ] || grep -q message_end "$C/o.try1.events.jsonl"' "$C/o"
+}
+
+t_signal_timing_term_during_cpu_sample_frees_cpu_lock() {
+  # PICPUCMD sleeps then prints a low number, so cpu_avg holds cpu.lock
+  # through a slow sample. Start pirun in its own group (set -m), wait until
+  # $PISTATE/cpu.lock exists and names pirun's pid ($$ is written by lk),
+  # then TERM the whole group. TERM to pirun alone would pass even today
+  # (bash waits for the $(cpu_avg) subshell, which ulks itself, and $$ in
+  # that subshell is the parent pid); the group TERM also kills the sample
+  # subshell mid-flight, so only finish/onsig releasing cpu.lock can free it.
+  # Uses only this case's PISTATE ($PISTATE from newcase), never the real one.
+  local bg rc i ppid seen owner sawexit
+  rm -f "$PISTATE/cpu.samples"
+  cat > "$C/slowcpu.sh" <<'CEOF'
+#!/bin/bash
+printf '10\n' > "$C/cpu.out"
+sleep 4
+printf '5\n'
+CEOF
+  chmod +x "$C/slowcpu.sh"
+  set -m
+  PICPUCMD="bash $C/slowcpu.sh" runp --out "$C/o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  ppid=; seen=0; owner=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(cat "$C/o.lock/pid" 2>/dev/null)
+    if [ -d "$PISTATE/cpu.lock" ]; then
+      owner=$(cat "$PISTATE/cpu.lock/pid" 2>/dev/null)
+      if [ -n "$ppid" ] && [ "$owner" = "$ppid" ]; then seen=1; break; fi
+    fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  echo "     cpu-lock: bg=$bg ppid=$ppid owner=$owner seen=$seen poll_i=$i"
+  check "term cpu sample: cpu.lock seen naming pirun pid" '[ "$seen" = 1 ]' "$C/o"
+  if [ -n "$bg" ] && [ "$seen" = 1 ]; then kill -TERM -- -"$bg" 2>/dev/null; fi
+  set +m
+  _wait_bg "$bg" 100 || kill -KILL "$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  sawexit=0; i=0
+  while [ $i -lt 100 ]; do [ -e "$C/o.exit" ] && { sawexit=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     cpu-lock: rc=$rc sawexit=$sawexit exit=$(cat $C/o.exit 2>/dev/null) lock=$([ -d $PISTATE/cpu.lock ] && echo present || echo gone) owner_after=$(cat $PISTATE/cpu.lock/pid 2>/dev/null) stop=$(cat $C/o.stop 2>/dev/null)"
+  check "term cpu sample: .exit 143" '[ "$sawexit" = 1 ] && [ "$(cat $C/o.exit 2>/dev/null)" = 143 ]' "$C/o"
+  check "term cpu sample: cpu.lock gone" '[ ! -d "$PISTATE/cpu.lock" ]' "$C/o"
+}
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
