@@ -3767,6 +3767,68 @@ CEOF
   check "term cpu sample: cpu.lock gone" '[ ! -d "$PISTATE/cpu.lock" ]' "$C/o"
 }
 
+
+_clean_capture() { # _clean_capture PFX: assert_clean in a subshell with its own pass/fail; counts never reach the case
+  local _out
+  _out=$( trap - EXIT; pass=0; fail=0; assert_clean "$1" 0; printf 'CLEANP\t%s\t%s\n' "$pass" "$fail" )
+  printf '%s\n' "$_out" > "$C/cap.txt"
+}
+_clean_expect() { # _clean_expect LABEL PFX: exactly one FAIL, naming LABEL, 6 ok / 1 fail captured
+  local label=$1 p=$2 _cp _cf _nf
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
+  _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
+  check "clean catches: $label" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: $label" "$C/cap.txt"' "$p"
+}
+_clean_fixture() { # _clean_fixture N [noexit]: fresh $C/dN/out copied from the base run; sets _clean_pfx
+  local d=$C/d$1
+  mkdir -p "$d"; _clean_pfx=$d/out
+  cp "$C/base.stop" "$_clean_pfx.stop"; cp "$C/base.child" "$_clean_pfx.child"
+  case ${2:-} in noexit) :;; *) cp "$C/base.exit" "$_clean_pfx.exit";; esac
+}
+_clean_mk() { mkdir -p "$C/d$1"; _clean_pfx=$C/d$1/out; cp "$C/base.stop" "$_clean_pfx.stop"; cp "$C/base.child" "$_clean_pfx.child"; }
+
+t_testlib_clean_ok() {
+  local rc
+  runp --out "$C/out" --prompt finish >/dev/null 2>&1; rc=$?
+  check "clean ok: run rc 0" '[ $rc = 0 ]' "$C/out"
+  assert_clean "$C/out" 0
+}
+
+t_testlib_clean_catches() {
+  local rc dead livepid pfx _cp _cf
+  runp --out "$C/base" --prompt finish >/dev/null 2>&1; rc=$?
+  check "clean catches: base run rc 0" '[ $rc = 0 ]' "$C/base"
+  check "clean catches: base .exit 0" '[ "$(cat $C/base.exit 2>/dev/null)" = 0 ]' "$C/base"
+  sleep 30 & livepid=$!; echo "$livepid" >> "$C/pids"
+  sleep 30 & dead=$!; kill "$dead" 2>/dev/null; wait "$dead" 2>/dev/null
+  _clean_fixture 1; pfx=$_clean_pfx; mkdir "$pfx.lock"
+  _clean_capture "$pfx"; _clean_expect "out lock absent" "$pfx"
+  rm -rf "${pfx:?}.lock"
+  _clean_fixture 2; pfx=$_clean_pfx; : > "$pfx.stop.tmp.$dead"
+  _clean_capture "$pfx"; _clean_expect "tmp files" "$pfx"
+  rm -f "${pfx:?}".stop.tmp.*
+  _clean_fixture 3 noexit; pfx=$_clean_pfx
+  _clean_capture "$pfx"; _clean_expect "exit file" "$pfx"
+  _clean_fixture 4; pfx=$_clean_pfx
+  python3 -I -B -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["state"]="running"; d["exit"]=0; open(p,"w").write(json.dumps(d)+"\n")' "$pfx.stop"
+  _clean_capture "$pfx"; _clean_expect "stop record" "$pfx"
+  _clean_fixture 5; pfx=$_clean_pfx; printf '%s\n' "$livepid" > "$pfx.child"
+  _clean_capture "$pfx"; _clean_expect "child pid" "$pfx"
+  kill "$livepid" 2>/dev/null; wait "$livepid" 2>/dev/null
+  _clean_fixture 6; pfx=$_clean_pfx; mkdir -p "$PISLOTS/s99"; printf '%s\n' "$dead" > "$PISLOTS/s99/pid"; printf 'codex_m1\n' > "$PISLOTS/s99/pool"
+  _clean_capture "$pfx"; _clean_expect "slot and lock owners" "$pfx"
+  rm -rf "${PISLOTS:?}/s99"
+  _clean_fixture 7; pfx=$_clean_pfx; mkdir -p "${PIHOLDS:?}"; printf '%s\n' "$dead" > "$PIHOLDS/codex_m1"
+  _clean_capture "$pfx"; _clean_expect "holds" "$pfx"
+  rm -f "${PIHOLDS:?}/codex_m1"
+  _clean_fixture 8; pfx=$_clean_pfx
+  _clean_capture "$pfx"
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
+  check "clean catches: clean again passes" '[ "$_cp" = 7 ] && [ "$_cf" = 0 ]' "$pfx"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do

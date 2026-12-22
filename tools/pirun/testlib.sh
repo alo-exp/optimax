@@ -202,3 +202,10 @@ runp() {
     PATH="$_libdir/testbin:$PATH" "$PIRUN" "${args[@]}" "$@"
   fi
 }
+
+# assert_clean PFX [EXIT]: clean-state checker (H2). STUB for RED-1: item 3 only.
+assert_clean() {
+  local pfx=$1 want=${2:-} v=
+  [ -f "$pfx.exit" ] && v=$(cat "$pfx.exit" 2>/dev/null)
+  check "clean: exit file" '[ -n "$v" ] && case $v in ""|*[!0-9-]*) false;; *) [ -z "$want" ] || [ "$v" = "$want" ];; esac' "$pfx"
+}
