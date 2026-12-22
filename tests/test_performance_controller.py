@@ -23,6 +23,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/optimax/scripts"))
 import activation
+import dispatch_guard
+import ladder
 import performance
 from performance import Engine
 
@@ -2597,6 +2599,559 @@ class TemplateTests(ControllerCase):
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("unknown run_id", done.stderr)
 
+
+class A0OfferParityTests(ControllerCase):
+    """A0 class parity (QA00-A0-class): every tier or level printed by the status
+    Executor/Advisor templates (stdin and one-line forms) and by the dispatch
+    guard's example must be accepted by `prepare` on a fresh copy of the same
+    ledger (same user and session, allow_model_revert false), and every ordinary
+    tier the Executor template leaves out in case 1 must be refused. Ledgers are
+    built through the real Engine (`prepare`/`assess`/`adopt_policy`, plus
+    `_append`/`_transition_payload` seeding for older-policy history, as the
+    bad-extra template test above does), never hand-built views. Step
+    placeholders are filled with every rung the host supports for that tier;
+    Advisor placeholders only with combinations that pass `advisor_context`
+    consult within the level floor. The guard's scanned histories must also
+    equal `_family_model_ids` for every (host, executor tier, family)."""
+
+    def setUp(self):
+        super().setUp()
+        self._exec_n = 0
+        self._left_out = False
+
+    # ------------------------------------------------------------ builders
+    def _families(self, host):
+        return ("terra", "sol", "astra") if host == "codex" else ("haiku", "sonnet", "opus", "fable")
+
+    def _models_for(self, host, gen, **overrides):
+        if gen == "fill":
+            models = {family: family + "-fill" for family in self._families(host)}
+        else:
+            models = {family: "%s-v%s" % (family, gen) for family in self._families(host)}
+        models.update(overrides)
+        return models
+
+    def _extra_family(self, host):
+        return "sol" if host == "codex" else "opus"
+
+    def _all_steps(self, host, role, tier=None):
+        return list(range(len(ladder.track_ladder(performance.POLICY_VERSION, host, role, tier))))
+
+    def _prep_exec(self, engine, host, tier, models, steps, session="s1", **extra):
+        return engine.prepare(session, host, "executor", tier, models, steps, **extra)
+
+    def _prep_adv(self, engine, host, models, steps, session="s1", **extra):
+        return engine.prepare(session, host, "advisor", None, models, steps, **extra)
+
+    def _assess_run(self, engine, run, score=4):
+        self._exec_n += 1
+        return engine.assess(run["run_id"], score, run["model_id"], run["effort"],
+                             "a0-exec-%d" % self._exec_n, True)
+
+    def _seed_start(self, engine, version, sessions=("s1",)):
+        rows, gens = [], {}
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id=engine.user,
+                                              policy_version=version))
+        for session in sessions:
+            gens[session] = "gen-%s-%s" % (session, version[-2:])
+            engine._append(rows, "session", dict(session=session, enabled=True,
+                                                 generation=gens[session], source="explicit"))
+        return rows, gens
+
+    def _seed_launch(self, engine, rows, gens, version, track, models, session, run_id):
+        run = dict(track, run_id=run_id, session=session, user_id=engine.user,
+                   session_generation=gens[session], mode="direct",
+                   policy_version=version, models=models)
+        engine._append(rows, "launch", run)
+        return run
+
+    def _seed_track(self, engine, rows, gens, version, host, role, tier, step, models,
+                    available, session="s1", reason="initial", previous=None, run_id=None,
+                    epoch=None, advice_level="medium"):
+        track = engine._transition_payload(host, role, tier, step, models, available, reason,
+                                           previous, version, advice_level,
+                                           epoch or "ep-%d" % len(rows))
+        engine._append(rows, "transition", track)
+        run = None
+        if run_id:
+            run = self._seed_launch(engine, rows, gens, version, track, models, session, run_id)
+        return track, run
+
+    def _seed_bogus_fallthrough(self, engine, host):
+        """Append a current-policy ordinary run whose models hold a bad extra value:
+        case 1 then yields no tier and falls through to the latest run's models."""
+        models = self._models_for(host, 2)
+        models["bogus"] = ""
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            prev = state["tracks"][(host, "executor", "low")]
+            payload = engine._transition_payload(host, "executor", "low", 3, models, [3],
+                                                 "capability_fallback", prev,
+                                                 performance.POLICY_VERSION, "medium", "bogus-epoch")
+            engine._append(rows, "transition", payload)
+            self._seed_launch(engine, rows, {"s1": state["sessions"]["s1"]["generation"]},
+                              performance.POLICY_VERSION, payload, models, "s1", "bogus-run")
+            engine._commit(rows, access)
+
+    # ------------------------------------------------------------ shapes
+    def _shape_clean(self, engine, host):
+        engine.set_enabled("s1", True)
+        models = self._models_for(host, 1)
+        self._prep_exec(engine, host, "low", models, self._all_steps(host, "executor", "low"))
+        self._prep_adv(engine, host, models, self._all_steps(host, "advisor"), advice_level="medium")
+        self._prep_exec(engine, host, "medium", models, self._all_steps(host, "executor", "low"))
+
+    def _shape_design_only(self, engine, host):
+        engine.set_enabled("s1", True)
+        self._prep_exec(engine, host, "design", self._models_for(host, 1),
+                        self._all_steps(host, "executor", "design"))
+
+    def _shape_design_newest_revert(self, engine, host):
+        engine.set_enabled("s1", True)
+        steps = self._all_steps(host, "executor", "low")
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps)
+        self._prep_exec(engine, host, "low", self._models_for(host, 2), steps)
+        self._seed_bogus_fallthrough(engine, host)
+        self._prep_exec(engine, host, "design", self._models_for(host, 1),
+                        self._all_steps(host, "executor", "design"))
+
+    def _shape_retired_high_rung(self, engine, host):
+        version = ladder.SIXTH_POLICY_VERSION
+        rows, gens = self._seed_start(engine, version)
+        models = self._models_for(host, 1)
+        high_step = len(ladder.track_ladder(version, host, "executor", "high")) - 1
+        self._seed_track(engine, rows, gens, version, host, "executor", "high", high_step,
+                         models, [high_step], run_id="v6-high-run")
+        self._seed_track(engine, rows, gens, version, host, "executor", "low", 0,
+                         models, [0], run_id="v6-low-run")
+        engine._commit(rows)
+        engine.adopt_policy()
+        self._prep_exec(engine, host, "low", models, [0, 1, 2])
+
+    def _seed_two_generation_low(self, engine, host, version):
+        rows, gens = self._seed_start(engine, version)
+        first, _run = self._seed_track(engine, rows, gens, version, host, "executor", "low", 0,
+                                       self._models_for(host, 1), [0], run_id="old-low-1")
+        self._seed_track(engine, rows, gens, version, host, "executor", "low", 0,
+                         self._models_for(host, 2), [0], reason="model_version_changed",
+                         previous=first, run_id="old-low-2")
+        return rows, gens
+
+    def _shape_retired_revert_exempt(self, engine, host):
+        rows, _gens = self._seed_two_generation_low(engine, host, ladder.SIXTH_POLICY_VERSION)
+        engine._commit(rows)
+        engine.adopt_policy()
+        self._prep_exec(engine, host, "medium", self._models_for(host, 1),
+                        self._all_steps(host, "executor", "low"))
+
+    def _shape_launch_only_this(self, engine, host):
+        engine.set_enabled("s1", True)
+        steps = self._all_steps(host, "executor", "low")
+        extra = self._extra_family(host)
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps)
+        self._prep_exec(engine, host, "low",
+                        self._models_for(host, 1, **{extra: extra + "-v2"}), steps)
+        self._prep_exec(engine, host, "medium", self._models_for(host, 1), steps)
+
+    def _shape_launch_only_other(self, engine, host):
+        engine.set_enabled("s1", True)
+        engine.set_enabled("s2", True)
+        steps = self._all_steps(host, "executor", "low")
+        extra = self._extra_family(host)
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps)
+        self._prep_exec(engine, host, "low",
+                        self._models_for(host, 1, **{extra: extra + "-v2"}), steps, session="s2")
+        self._prep_exec(engine, host, "medium", self._models_for(host, 1), steps)
+
+    def _shape_dropped_family(self, engine, host):
+        engine.set_enabled("s1", True)
+        if host == "codex":
+            self._prep_exec(engine, host, "low", {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2, 3])
+            self._prep_exec(engine, host, "low", {"terra": "terra-v1", "sol": "sol-v2"}, [0, 1, 2, 3])
+            self._prep_exec(engine, host, "low", {"terra": "terra-v1", "sol": "sol-v3"}, [0, 1, 2, 3])
+            self._prep_exec(engine, host, "low", {"terra": "terra-v2"}, [0, 1, 2])
+            self._prep_exec(engine, host, "medium", {"terra": "terra-v2", "sol": "sol-v1"}, [0, 1, 2, 3])
+        else:
+            steps = self._all_steps(host, "executor", "low")
+            self._prep_exec(engine, host, "low", self._models_for(host, 1), steps)
+            self._prep_exec(engine, host, "low", self._models_for(host, 1, opus="opus-v2"), steps)
+            self._prep_exec(engine, host, "low", self._models_for(host, 1, opus="opus-v3"), steps)
+            self._prep_exec(engine, host, "low",
+                            {"haiku": "haiku-v2", "sonnet": "sonnet-v1", "fable": "fable-v1"},
+                            [0, 1, 2, 3])
+            self._prep_exec(engine, host, "medium", self._models_for(host, 1), steps)
+
+    def _shape_rollback_aba(self, engine, host):
+        engine.set_enabled("s1", True)
+        steps = self._all_steps(host, "executor", "low")
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps)
+        self._prep_exec(engine, host, "low", self._models_for(host, 2), steps)
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps,
+                        allow_model_revert=True)
+        self._prep_exec(engine, host, "medium", self._models_for(host, 1), steps)
+
+    def _shape_alias_spellings(self, engine, host):
+        engine.set_enabled("s1", True)
+        steps = self._all_steps(host, "executor", "low")
+        families = self._families(host)
+        aliased = {family: family.capitalize() + "-V1" for family in families}
+        self._prep_exec(engine, host, "low", aliased, steps)
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps)
+        self._prep_exec(engine, host, "low", self._models_for(host, 2), steps)
+        loud = {family: (family + "-v1").upper() for family in families}
+        self._prep_exec(engine, host, "medium", loud, steps)
+
+    def _shape_promoted_track(self, engine, host):
+        engine.set_enabled("s1", True)
+        models = self._models_for(host, 1)
+        for _attempt in range(40):
+            status = engine.status("s1")
+            step = next((track["step"] for track in status["tracks"]
+                         if track["platform"] == host and track["role"] == "executor"
+                         and track["tier"] == "low"), 0)
+            if step >= 2:
+                break
+            run = self._prep_exec(engine, host, "low", models, [0, 1, 2])
+            self._assess_run(engine, run, score=4)
+        self.assertTrue(step >= 2, "promoted-track builder did not promote the low track")
+        self._prep_exec(engine, host, "high" if host == "claude" else "medium", models,
+                        [0, 1, 2, 3])
+
+    def _shape_capability_fallback(self, engine, host):
+        engine.set_enabled("s1", True)
+        if host == "codex":
+            self._prep_exec(engine, host, "low", {"terra": "terra-v1", "sol": "sol-v1"}, [1, 2])
+            self._prep_exec(engine, host, "low", {"terra": "terra-v2", "sol": "sol-v1"}, [1, 2])
+            self._prep_exec(engine, host, "low", {"terra": "terra-v2", "sol": "sol-v1"}, [2])
+            self._prep_exec(engine, host, "medium", {"terra": "terra-v2", "sol": "sol-v1"}, [1, 2])
+        else:
+            self._prep_exec(engine, host, "low", self._models_for(host, 1), [1, 2])
+            self._prep_exec(engine, host, "low", self._models_for(host, 2), [1, 2])
+            self._prep_exec(engine, host, "low", self._models_for(host, 2), [2])
+            self._prep_exec(engine, host, "medium", self._models_for(host, 2), [1, 2])
+
+    def _shape_older_policy_guard(self, engine, host):
+        version = ladder.SIXTH_POLICY_VERSION
+        rows, gens = self._seed_start(engine, version)
+        extra = self._extra_family(host)
+        track, _run = self._seed_track(engine, rows, gens, version, host, "executor", "low", 0,
+                                       self._models_for(host, 1), [0], run_id="v6-low-1")
+        self._seed_launch(engine, rows, gens, version, track,
+                          self._models_for(host, 1, **{extra: extra + "-v2"}), "s1", "v6-low-2")
+        engine._commit(rows)
+        engine.adopt_policy()
+        steps = self._all_steps(host, "executor", "low")
+        self._prep_exec(engine, host, "low",
+                        self._models_for(host, 1, **{extra: extra + "-v3"}), steps)
+        self._prep_exec(engine, host, "medium", self._models_for(host, 1), steps)
+
+    def _shape_guard_case2_design(self, engine, host):
+        engine.set_enabled("s1", True)
+        engine.set_enabled("s2", True)
+        steps = self._all_steps(host, "executor", "low")
+        self._prep_exec(engine, host, "low", self._models_for(host, 1), steps, session="s2")
+        self._prep_exec(engine, host, "low", self._models_for(host, 2), steps, session="s2")
+        self._prep_exec(engine, host, "design", self._models_for(host, 1),
+                        self._all_steps(host, "executor", "design"))
+
+    def _shape_advisor_retired_replacement(self, engine, host):
+        version = ladder.SIXTH_POLICY_VERSION
+        rows, gens = self._seed_start(engine, version)
+        step = 2 if host == "codex" else 3
+        self._seed_track(engine, rows, gens, version, host, "advisor", None, step,
+                         self._models_for(host, 1), [step], run_id="v6-advisor-run")
+        engine._commit(rows)
+        engine.adopt_policy()
+
+    def _shape_advisor_case2_live_revert(self, engine, host):
+        version = ladder.SIXTH_POLICY_VERSION
+        rows, gens = self._seed_start(engine, version)
+        self._seed_track(engine, rows, gens, version, host, "advisor", None, 0,
+                         self._models_for(host, 1), [0], run_id="v6-advisor-run")
+        engine._commit(rows)
+        engine.adopt_policy()
+        available = self._all_steps(host, "advisor")
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            retired = state["retired"][(host, "advisor", None)]
+            step = performance._migrated_step(retired, None, 0, available,
+                                              performance.POLICY_VERSION, "medium")
+            payload = engine._transition_payload(host, "advisor", None, step,
+                                                 self._models_for(host, 2), available,
+                                                 "policy_migrated", retired,
+                                                 performance.POLICY_VERSION, "medium",
+                                                 "advisor-live-epoch")
+            engine._append(rows, "transition", payload)
+            engine._commit(rows, access)
+
+    def _shape_advisor_raised_floor(self, engine, host):
+        engine.set_enabled("s1", True)
+        models = self._models_for(host, 1)
+        steps = self._all_steps(host, "advisor")
+        self._prep_adv(engine, host, models, steps, advice_level="medium")
+        self._prep_adv(engine, host, models, steps, advice_level="super_high")
+
+    def _shape_v4_retired(self, engine, host):
+        if host == "claude":
+            version = ladder.FOURTH_POLICY_VERSION
+            rows, gens = self._seed_start(engine, version)
+            old = {"haiku": "haiku-v1", "sonnet": "sonnet-v1", "opus": "opus-v1"}
+            self._seed_track(engine, rows, gens, version, host, "executor", "high", 5,
+                             old, [5], run_id="v4-high-run")
+            engine._commit(rows)
+            engine.adopt_policy()
+            self._prep_exec(engine, host, "low", self._models_for(host, 1), [0, 1, 2])
+        else:
+            version = ladder.FOURTH_POLICY_VERSION
+            rows, gens = self._seed_start(engine, version)
+            self._seed_track(engine, rows, gens, version, host, "executor", "business_doc", 5,
+                             self._models_for(host, 1), [5], run_id="v4-business-run")
+            engine._commit(rows)
+            engine.adopt_policy()
+            self._prep_exec(engine, host, "low", self._models_for(host, 1), [0, 1, 2])
+
+    def _shape_unadopted_v6(self, engine, host):
+        version = ladder.SIXTH_POLICY_VERSION
+        rows, gens = self._seed_two_generation_low(engine, host, version)
+        _floors = ladder.policy(version)[1][host]
+        self._seed_track(engine, rows, gens, version, host, "executor", "medium",
+                         _floors["medium"], self._models_for(host, 1), [_floors["medium"]],
+                         run_id="v6-medium-run")
+        engine._commit(rows)
+
+    def _shape_other_platform_only(self, engine, host):
+        engine.set_enabled("s1", True)
+        other = "claude" if host == "codex" else "codex"
+        self._prep_exec(engine, other, "low", self._models_for(other, 1),
+                        self._all_steps(other, "executor", "low"))
+
+    def _shape_no_runs(self, engine, host):
+        engine.set_enabled("s1", True)
+
+    # ------------------------------------------------------------ printing
+    @staticmethod
+    def _loads_template(text):
+        return json.loads(text.replace("[<supported rung indices>]", '"<steps>"')
+                          .replace("<true|false>", "true"))
+
+    def _body_of_stdin(self, template):
+        lines = template.split("\n")
+        return self._loads_template("\n".join(lines[1:-1]))
+
+    def _body_of_json(self, template):
+        rest = template[template.index(" --json ") + len(" --json "):].strip()
+        if rest.startswith("--% "):
+            rest = rest[4:].strip()
+        if len(rest) >= 2 and rest[0] in "'\"" and rest[-1] == rest[0]:
+            rest = rest[1:-1]
+        return self._loads_template(rest.replace('\\"', '"'))
+
+    @staticmethod
+    def _case_of(request):
+        if request.get("models") == {"<family>": "<model id>"}:
+            return 3
+        if isinstance(request.get("available_steps"), str):
+            return 2
+        return 1
+
+    @staticmethod
+    def _offered(text):
+        if not isinstance(text, str):
+            return []
+        text = text.strip()
+        if text.startswith("<") and text.endswith(">"):
+            text = text[1:-1]
+        return [part for part in text.split("|") if part]
+
+    def _filled_executor(self, host, tier, request):
+        models = request["models"]
+        if models == {"<family>": "<model id>"}:
+            models = self._models_for(host, "fill")
+        steps = request["available_steps"]
+        if isinstance(steps, str):
+            steps = self._all_steps(host, "executor", tier)
+        return dict(platform=host, role="executor", tier=tier, models=dict(models),
+                    available_steps=list(steps))
+
+    def _advisor_fill(self, host, level, complexities):
+        for complexity in complexities:
+            for purpose in ("planning", "design", "execution"):
+                for needed in (False, True):
+                    try:
+                        context = performance.advisor_context(host, complexity, purpose, needed)
+                    except ValueError:
+                        continue
+                    if context["consult"] and context["starting_step"] <= ladder.ADVICE_FLOORS[level]:
+                        return dict(purpose=purpose, complexity=complexity, needed=needed)
+        return None
+
+    def _filled_advisor(self, host, level, request, fill):
+        models = request["models"]
+        if models == {"<family>": "<model id>"}:
+            models = self._models_for(host, "fill")
+        steps = request["available_steps"]
+        if isinstance(steps, str):
+            steps = self._all_steps(host, "advisor")
+        return dict(platform=host, role="advisor", advice_level=level, models=dict(models),
+                    available_steps=list(steps), purpose=fill["purpose"],
+                    complexity=fill["complexity"], needed=fill["needed"])
+
+    def _attempt(self, engine, original, request):
+        engine.path.write_bytes(original)
+        fresh = Engine(engine.root, engine.user)
+        try:
+            if request["role"] == "advisor":
+                fresh.prepare("s1", request["platform"], "advisor", None, request["models"],
+                              request["available_steps"], advice_level=request["advice_level"],
+                              purpose=request["purpose"], complexity=request["complexity"],
+                              needed=request["needed"], allow_model_revert=False)
+            else:
+                fresh.prepare("s1", request["platform"], "executor", request["tier"],
+                              request["models"], request["available_steps"],
+                              allow_model_revert=False)
+        except Exception as error:
+            return False, "%s: %s" % (type(error).__name__, error)
+        return True, ""
+
+    @staticmethod
+    def _history_mismatches(rows, scan):
+        wanted = set()
+        for row in rows:
+            if row["event_type"] not in ("transition", "launch"):
+                continue
+            data = row["data"]
+            if data.get("role") != "executor":
+                continue
+            platform, tier = data.get("platform"), data.get("tier")
+            if platform not in ("claude", "codex") or tier not in ("low", "medium", "high", "design"):
+                continue
+            families = set()
+            if isinstance(data.get("models"), dict):
+                families.update(data["models"])
+            if isinstance(data.get("family"), str):
+                families.add(data["family"])
+            for family in families:
+                wanted.add((platform, tier, family))
+        mismatches = []
+        for platform, tier, family in sorted(wanted):
+            expected = performance._family_model_ids(
+                rows, {"platform": platform, "role": "executor", "tier": tier}, family)
+            entry = scan.histories.get((platform, tier))
+            got = list(entry[1].get(family, [])) if entry else []
+            if got != list(expected):
+                mismatches.append((platform, tier, family, list(expected), got))
+        return mismatches
+
+    # ------------------------------------------------------------ the parity sweep
+    def test_offer_paths_match_prepare(self):
+        seen = set()
+        shapes = [
+            ("clean-current", self._shape_clean),
+            ("design-only", self._shape_design_only),
+            ("design-newest-revert", self._shape_design_newest_revert),
+            ("retired-high-rung", self._shape_retired_high_rung),
+            ("retired-revert-exempt", self._shape_retired_revert_exempt),
+            ("launch-only-this-session", self._shape_launch_only_this),
+            ("launch-only-other-session", self._shape_launch_only_other),
+            ("dropped-family", self._shape_dropped_family),
+            ("rollback-aba", self._shape_rollback_aba),
+            ("alias-spellings", self._shape_alias_spellings),
+            ("promoted-track", self._shape_promoted_track),
+            ("capability-fallback", self._shape_capability_fallback),
+            ("older-policy-history", self._shape_older_policy_guard),
+            ("guard-case2-design", self._shape_guard_case2_design),
+            ("advisor-retired-replacement", self._shape_advisor_retired_replacement),
+            ("advisor-case2-live-revert", self._shape_advisor_case2_live_revert),
+            ("advisor-raised-floor", self._shape_advisor_raised_floor),
+            ("v4-v5-retired", self._shape_v4_retired),
+            ("unadopted-v6", self._shape_unadopted_v6),
+            ("other-platform-only", self._shape_other_platform_only),
+            ("no-runs-this-session", self._shape_no_runs),
+        ]
+        for shape_name, builder in shapes:
+            for host in ("claude", "codex"):
+                with self.subTest(shape=shape_name, host=host):
+                    root = self.base / ("a0-%s-%s" % (shape_name, host))
+                    root.mkdir()
+                    engine = Engine(root, "u1")
+                    builder(engine, host)
+                    original = engine.path.read_bytes()
+                    with engine._locked(create=False) as access:
+                        rows = engine._load(access)
+                    state = engine._state(rows)
+                    forms = []
+                    for windows in (False, True):
+                        templates = engine._templates("s1", state, host, windows=windows, rows=rows)
+                        forms.append((
+                            self._body_of_stdin(templates["prepare_template"]),
+                            self._body_of_json(templates["prepare_json_template"]),
+                            self._body_of_stdin(templates["prepare_advisor_template"]),
+                            self._body_of_json(templates["prepare_advisor_json_template"]),
+                        ))
+                    self.assertEqual(forms[0], forms[1],
+                                     "POSIX and Windows template bodies differ")
+                    exec_req, _exec_json, adv_req, _adv_json = forms[0]
+                    with self.subTest(printer="status-executor-forms-agree", shape=shape_name, host=host):
+                        self.assertEqual(exec_req, _exec_json)
+                        self.assertEqual(adv_req, _adv_json)
+                    case = self._case_of(exec_req)
+                    seen.add(("status-executor", case))
+                    offered = self._offered(exec_req.get("tier"))
+                    for tier in offered:
+                        with self.subTest(printer="status-executor", case=case,
+                                          shape=shape_name, host=host, tier=tier):
+                            ok, error = self._attempt(
+                                engine, original, self._filled_executor(host, tier, exec_req))
+                            self.assertTrue(
+                                ok, "status executor offered %s but prepare refused: %s" % (tier, error))
+                    if case == 1:
+                        for tier in ("low", "medium", "high"):
+                            if tier in offered:
+                                continue
+                            self._left_out = True
+                            with self.subTest(printer="status-executor-left-out", case=case,
+                                              shape=shape_name, host=host, tier=tier):
+                                ok, _error = self._attempt(
+                                    engine, original, self._filled_executor(host, tier, exec_req))
+                                self.assertFalse(
+                                    ok, "status executor left out %s in case 1 but prepare accepted it" % tier)
+                    acase = self._case_of(adv_req)
+                    seen.add(("status-advisor", acase))
+                    levels = self._offered(adv_req.get("advice_level"))
+                    complexities = self._offered(adv_req.get("complexity"))
+                    for level in levels:
+                        with self.subTest(printer="status-advisor", case=acase,
+                                          shape=shape_name, host=host, level=level):
+                            fill = self._advisor_fill(host, level, complexities)
+                            self.assertIsNotNone(
+                                fill, "no consultable advisor fill remains for level %s" % level)
+                            ok, error = self._attempt(
+                                engine, original, self._filled_advisor(host, level, adv_req, fill))
+                            self.assertTrue(
+                                ok, "status advisor offered %s but prepare refused: %s" % (level, error))
+                    scan = dispatch_guard._scan(engine.path.read_text(encoding="utf-8"), "s1", ())
+                    mine = [(run_id, data) for run_id, data in scan.launches.items()
+                            if data.get("session") == "s1"]
+                    guard_req = json.loads(dispatch_guard._example(host, mine, scan))
+                    gcase = self._case_of(guard_req)
+                    seen.add(("guard", gcase))
+                    for tier in self._offered(guard_req.get("tier")):
+                        with self.subTest(printer="guard", case=gcase,
+                                          shape=shape_name, host=host, tier=tier):
+                            ok, error = self._attempt(
+                                engine, original, self._filled_executor(host, tier, guard_req))
+                            self.assertTrue(
+                                ok, "guard offered %s but prepare refused: %s" % (tier, error))
+                    with self.subTest(printer="guard-history-equality", shape=shape_name, host=host):
+                        self.assertEqual([], self._history_mismatches(rows, scan))
+                    engine.path.write_bytes(original)
+        for printer in ("status-executor", "status-advisor", "guard"):
+            for case in (1, 2, 3):
+                self.assertIn((printer, case), seen,
+                              "printer %s never hit case %d" % (printer, case))
+        self.assertTrue(self._left_out, "no shape left a tier out in executor case 1")
 
 class CodexPrepareNoticeTests(ControllerCase):
     NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "
