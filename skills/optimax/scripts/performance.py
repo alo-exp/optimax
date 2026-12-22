@@ -1915,6 +1915,25 @@ class Engine:
         written and nothing shared is read. Known models and rungs of the latest run on `platform` are filled
         in; every other value is a `<placeholder>`."""
         windows = sys.platform == "win32" if windows is None else windows
+        # QA06-A2-unadopted: `prepare` adopts first, so judge the post-adoption
+        # tracks and retired on a copy of the rows (`list(rows)`), adopting
+        # first and reading those post-adoption views; nothing is written, so
+        # an unadopted ledger is judged exactly as `prepare` will see it. The
+        # runs/models printed are unchanged (the adoption rows appended to the
+        # copy replay as retirements only, which does not change `runs`).
+        if rows is not None and state.get("policy_version") != POLICY_VERSION:
+            judged_rows = list(rows)
+            try:
+                if self._adopt_policy(judged_rows, state):
+                    state = self._state(judged_rows)
+                    rows = judged_rows
+            except (ValueError, KeyError, TypeError, IndexError):
+                # A copy that cannot be adopted/replayed cannot be judged
+                # post-adoption (e.g. an invalid adoption sequence): keep the
+                # stored state, exactly as before this fix. (`LedgerError`
+                # is a `ValueError` subclass, so a corrupt copy also lands
+                # here rather than failing `status`.)
+                pass
         runs = list(state["runs"].values())
         if platform is None:
             platform = next((run["platform"] for run in reversed(runs) if run["session"] == session), None)
@@ -1953,7 +1972,10 @@ class Engine:
             # migration raises, as `prepare` then refuses the tier as printed).
             # A fresh tier is absent, offered as `prepare` accepts it. Without
             # `rows` no view is built (state-only callers keep the historical
-            # checks alone).
+            # checks alone). `state`/`rows` here are the post-adoption copy
+            # `_templates` built when the ledger was unadopted (see above), so
+            # a v6 track shows as retired with no revert check, exactly as
+            # `prepare` sees it after adopting.
             if rows is None or platform not in ("claude", "codex"):
                 return None, None
             printed = None
