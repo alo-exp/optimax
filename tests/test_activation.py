@@ -2115,6 +2115,27 @@ class ReleaseFixTests(Sandbox):
         self.assertEqual(str(root), str(self.root))
         self.assertEqual(state["default"], "unset")
 
+    def test_holder_listed_before_a_directory_exit_error_is_kept_and_incomplete(self):
+        # The outer handler of _scan_session_detail (A2 r6emx/F-P2b-1): an OSError from the ledger directory
+        # on EXIT, after bob was collected, keeps bob and reports the scan incomplete.
+        from _legacy_holder import write_legacy_holder
+        from contextlib import contextmanager
+
+        write_legacy_holder(self.root, "bob", "sess-123")
+        real_directory = activation._ledger_directory
+
+        @contextmanager
+        def exit_fails(directory):
+            with real_directory(directory) as dir_fd:
+                yield dir_fd
+            raise PermissionError("the ledger directory could not be closed")
+
+        with patch.object(activation, "_ledger_directory", exit_fails):
+            plain = activation._scan_session_detail(self.root, "sess-123")
+            latest = activation._scan_session_detail(self.root, "sess-123", latest=True)
+        self.assertEqual(plain, (["bob"], True, False))
+        self.assertEqual(latest, ([("bob", True)], True, False))
+
     def test_competing_roots_with_a_file_capped_scan_print_a_status_command(self):
         # Two competing roots; the inherited root's model-perf/ holds 2 ledger files but the
         # holder scan is capped at 1, so it is incomplete. The count cut must not stop the hook:
