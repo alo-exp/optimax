@@ -74,6 +74,7 @@ import json
 from pathlib import Path
 import re
 import sys
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
     from .run_identity import model_key as _model_key
@@ -84,7 +85,6 @@ except ImportError:
         def _model_key(model_id):
             """Ignore spelling differences, but preserve explicit snapshot dates."""
             return model_id.strip().casefold().rsplit("/", 1)[-1].strip()
-sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 
 LEGACY_POLICY_VERSION = "optimal-ultra-ladder-v1"
