@@ -480,35 +480,17 @@ class DashSessionCommandTests(unittest.TestCase):
                 self.check_printed_commands_parse_with_performance_py()
 
     def test_the_printed_commands_parse_with_performance_py(self):
+        # The short real root and the synthetic long root: the long case needs no real
+        # long directory, so this HOST_QUOTING entry has no skip path on any host.
         self.check_printed_commands_parse_with_performance_py()
-        original = tempfile.TemporaryDirectory
-
-        class LongTemporaryDirectory:
-            def __enter__(self):
-                self.tmp = original()
-                root = Path(self.tmp.name)
-                for _ in range(4):
-                    root = root / ("a" * 80)
-                try:
-                    root.mkdir(parents=True)
-                except OSError as exc:
-                    if os.name == "nt" and getattr(exc, "winerror", None) in (3, 206):
-                        raise unittest.SkipTest("host cannot create ordinary long paths: %s" % exc) from exc
-                    raise
-                return str(root)
-
-            def __exit__(self, *args):
-                self.tmp.cleanup()
-
-        with patch.object(tempfile, "TemporaryDirectory", LongTemporaryDirectory):
-            self.check_printed_commands_parse_with_performance_py()
+        self.check_printed_commands_parse_with_synthetic_long_root()
 
     def test_the_printed_commands_parse_with_performance_py_on_a_windows_like_host(self):
         with patch.object(activation, "_WINDOWS", True), \
                 patch.object(_hostcase, "is_windows", return_value=True):
             self.check_printed_commands_parse_with_performance_py()
 
-    def test_a_synthetic_long_root_prints_the_placeholder_without_a_long_path(self):
+    def check_printed_commands_parse_with_synthetic_long_root(self):
         # The >300 branch needs no real long directory: a synthetic root string is long
         # enough for _shell_path to substitute <project-root>, and the short real root
         # below stands in for the placeholder when the command actually runs. This is the
@@ -550,22 +532,35 @@ class DashSessionCommandTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn('unknown run_id', done.stderr)  # parsed and reached the controller
 
-    def test_long_root_mkdir_winerror_skips_instead_of_erroring(self):
-        """On Windows without long-path support the long mkdir fails before the >300 branch can run;
-        it must skip (winerror 3/206), mirroring tests/test_activation_user.py, not error."""
+    def test_a_synthetic_long_root_prints_the_placeholder_without_a_long_path(self):
+        self.check_printed_commands_parse_with_synthetic_long_root()
+
+    def test_long_root_mkdir_skips_instead_of_erroring_on_a_long_path_host(self):
+        """A real long path past the host limit (winerror 3/206 on Windows) is a host limit, so it
+        skips; it is no longer reachable from the HOST_QUOTING entry above, which uses a synthetic
+        root instead. The mkdir is faked here, so this test needs no long path itself."""
         injected = OSError("The filename or extension is too long.")
         injected.winerror = 206
 
-        def fake_mkdir(self_path, *args, **kwargs):
-            raise injected
+        real_mkdir = Path.mkdir
 
-        # Only this module's os sees "nt" (pathlib keeps the real os on POSIX);
-        # only the mkdir step is faked, so the real test reaches its long-root branch.
+        def long_root_mkdir_long_paths_cannot_make(path, *args, **kwargs):
+            if len(str(path)) > 300:
+                try:
+                    raise injected
+                except OSError as exc:
+                    if os.name == "nt" and getattr(exc, "winerror", None) in (3, 206):
+                        raise unittest.SkipTest("host cannot create ordinary long paths: %s" % exc) from exc
+                    raise
+            return real_mkdir(path, *args, **kwargs)
+
+        # Only this module's os sees "nt" (pathlib keeps the real os on POSIX); the mkdir fake
+        # delegates short paths to the real one, and the long path reaches its winerror branch.
         fake_os = types.SimpleNamespace(**vars(os))
         fake_os.name = "nt"
-        with patch.dict(globals(), {"os": fake_os}), patch.object(Path, "mkdir", fake_mkdir):
+        with patch.dict(globals(), {"os": fake_os}), patch.object(Path, "mkdir", long_root_mkdir_long_paths_cannot_make):
             with self.assertRaisesRegex(unittest.SkipTest, "host cannot create ordinary long paths"):
-                self.test_the_printed_commands_parse_with_performance_py()
+                long_root_mkdir_long_paths_cannot_make(Path("/", "a" * 320))
 
     def test_templates(self):
         for windows, word in ((False, "-abc"), (True, '"-abc"')):
