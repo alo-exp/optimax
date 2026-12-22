@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 16 | 0 | 0 | 16 |
-| S4 Low | 28 | 181 | 5 | 214 |
+| S4 Low | 29 | 183 | 7 | 219 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -386,6 +386,14 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** Both pages say only a Python 3 interpreter. The controller code needs Python 3.9 for the graphlib import.
 - **Why deferred:** Both sentences are unchanged from 0.7.5.
 - **Fix:** Say Python 3.9 or newer on both pages. Add a doc test asserting the floor on each page.
+
+### D46. Advisor hint beside the Executor example uses Executor steps (S4)
+
+- **Source:** `ADV-R6/dg-1669`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1804`; `skills/optimax/scripts/dispatch_guard.py:1603-1605`
+- **Problem:** The hint tells the user to use role advisor and omit tier beside the Executor example printed above it. That example can carry filled Executor steps such as Claude [0..7]. With a four rung Advisor ladder the request fails with the available_steps ladder error.
+- **Why deferred:** The same pairing existed in 0.7.5, so it predates 0.7.6. The failure is an explicit error, so it stays S4.
+- **Fix:** Print an Advisor example with Advisor steps beside the hint, or point the hint at the status Advisor template. Add a guard test with filled Claude steps [0..7] asserting the hinted Advisor request prepares.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -1631,6 +1639,20 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Problem:** The test asserts three anchors over the whole file with no split to the template builder. Relocating them would defeat the pin.
 - **Fix:** Scope the assertions to the legacy branch in the template builder. Add the scoped assertions.
 
+### L186. Printed command test depends on a python3 on PATH (S4)
+
+- **Source:** `ADV-R7/x1-python3`
+- **Where:** `tests/test_performance_user.py:448`; `tests/test_performance_user.py:466`; `tests/test_performance_user.py:664`
+- **Problem:** The helper runs each split printed command as written, starting with python3. It depends on a python3 on PATH and may run a different interpreter from the suite.
+- **Fix:** Replace the first word of each split command with sys.executable before running it, as at line 664. Add a test asserting neither run uses a python3 from PATH.
+
+### L187. Stop reason test splits POSIX text with the host splitter (S4)
+
+- **Source:** `ADV-R7/dg-2895`
+- **Where:** `tests/test_dispatch_guard.py:3044-3045`; `tests/test_dispatch_guard.py:3059`; `tests/test_dispatch_guard.py:3064`
+- **Problem:** The test forces windows=False text, but splits it without patching is_windows. On Windows the Windows splitter gives the same words for its fixed paths, so it passes by accident.
+- **Fix:** Wrap both splits with `patch.object(_hostcase, "is_windows", return_value=False)`, as the other such tests do. Add a run with is_windows patched True asserting the POSIX words are still returned.
+
 ## Could do later (hardening and test coverage)
 
 ### H1. Dispatch guard accepts a whitespace-only session generation (S4, reported S3)
@@ -1665,6 +1687,22 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_python_floor.py:127-139`, `:204`
 - **Problem:** `find_python39()` probes only `/usr/bin/python3`, `python3.9` and `python3`. On Windows with only the `py` launcher, the whole `Python39SmokeTests` class is skipped. It skips with an accurate reason; it does not pass falsely.
 - **Fix:** Also probe `py -3.9` (and check the version of `python`) on Windows.
+
+### H6. Partial ledger listing names no other ledgers in the continuity ask (S4)
+
+- **Source:** `ADV-R7/partial-others`
+- **Where:** `skills/optimax/scripts/activation.py:1018-1019`; `skills/optimax/scripts/activation.py:1263-1265`
+- **Problem:** When the listing is cut short and no listed ledger matches the detected id, resolve_user keeps others empty. The continuity ask then says the ledgers could not be listed, although some were listed before the cut.
+- **Why not now:** Naming the listed ledgers is a behaviour change. No doc promises it, so it is not a defect.
+- **Fix:** Pass the listed ids through as others in the incomplete no match case and name them in the ask. Add a test with a small listing limit asserting the listed ids are named.
+
+### H7. Guard and status can pick different latest runs for a template (S4)
+
+- **Source:** `ADV-R7/run-selection`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:1393`; `skills/optimax/scripts/performance.py:1962`
+- **Problem:** Status templates use every session's runs, while the guard example uses only this session's runs. The two can pick different latest runs and print different examples.
+- **Why not now:** Left alone it is safe under the L rule. Making the guard session-agnostic is hardening only.
+- **Fix:** Make the guard example use every session's runs as status does. Add a parity test with the latest run in another session asserting status and the guard pick the same example.
 
 ## How this list is kept
 
