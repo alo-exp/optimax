@@ -1935,18 +1935,22 @@ class Engine:
                     levels, complexities)
 
         def track_views(executor_runs):
-            # The track view case 1 needs, for the printed steps of the newest
-            # current ordinary run: each ordinary tier maps to
-            # (current step, current ids per family, history per family) on this
-            # ledger, or None when the tier cannot be proved (its rung and revert
-            # checks then leave it out). A live track contributes its step, its
-            # stored models and the `_family_model_ids` history of every family
-            # any row of the track ever stored; a tier with only a retired track contributes the step
-            # `_migrated_step` lands on with the printed steps and that retired
-            # track's own ids/history (None when that migration raises, as
-            # `prepare` then refuses the tier as printed). A fresh tier is
-            # absent, offered as `prepare` accepts it. Without `rows` no view is
-            # built (state-only callers keep the historical checks alone).
+            # The track views cases 1 and 2 judge against: the printed steps of
+            # the newest current ordinary run when there is one (case 1's rung
+            # check), else every supported rung (case 2 judges only the printed
+            # models, never the rung for placeholder steps). Each offered tier
+            # (`low`, `medium`, `high`, `design`) maps to (current step, current
+            # ids per family, history per family) on this ledger, or None when
+            # the tier cannot be proved (its revert check then leaves it out; in
+            # case 1 its rung check does too). A live track contributes its step,
+            # its stored models and the `_family_model_ids` history of every
+            # family any row of the track ever stored; a tier with only a retired
+            # track contributes the step `_migrated_step` lands on with the printed
+            # steps and that retired track's own ids/history (None when that
+            # migration raises, as `prepare` then refuses the tier as printed).
+            # A fresh tier is absent, offered as `prepare` accepts it. Without
+            # `rows` no view is built (state-only callers keep the historical
+            # checks alone).
             if rows is None or platform not in ("claude", "codex"):
                 return None, None
             printed = None
@@ -1954,10 +1958,8 @@ class Engine:
                 if run.get("policy_version") == POLICY_VERSION and run.get("tier") != "design":
                     printed = run.get("available_steps")
                     break
-            if printed is None:
-                return None, None
             steps_view, views = {}, {}
-            for tier in ("low", "medium", "high"):
+            for tier in ("low", "medium", "high", "design"):
                 key = (platform, "executor", tier)
                 track = state.get("tracks", {}).get(key)
                 source = track
@@ -1967,7 +1969,10 @@ class Engine:
                         continue  # fresh tier: absent from the view, offered as `prepare` accepts it
                     try:
                         floor = _FLOORS[platform][tier]
-                        step = _migrated_step(source, tier, floor, printed,
+                        step = _migrated_step(source, tier, floor,
+                                              printed if printed is not None
+                                              else list(range(len(track_ladder(
+                                                  POLICY_VERSION, platform, "executor", tier)))),
                                               POLICY_VERSION, "medium")
                     except (ValueError, KeyError, TypeError, IndexError):
                         steps_view[tier] = None

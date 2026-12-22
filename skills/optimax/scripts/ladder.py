@@ -252,7 +252,11 @@ def _model_revert_prepareable(tier, models, track_views):
     retired v6 track mapped to None cannot be proved and is left out, as
     `prepare` would recompute from it. For every printed family, the requested
     id is judged against that family's current id and history on the tier's
-    track with `model_revert`, the same comparison `prepare` refuses."""
+    track with `model_revert`, the same comparison `prepare` refuses. Judges
+    the printed models in cases 1 and 2 alike (the rung is not judged for
+    placeholder steps), `design` included: a tier whose printed id reverts
+    its own track is left out, or the template falls through to case 3 when
+    none is left."""
     if track_views is None:
         return True
     if tier not in track_views:
@@ -314,10 +318,12 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
     each ordinary tier to the step its track currently sits at on this ledger (None for
     a tier with no provable current track); case 1 then offers a tier only when
     `recommend` on a provisional track at that step accepts the printed steps, which is
-    the rung `prepare` recomputes from. `track_views`, when given, maps each ordinary
-    tier to `(step, current_ids, history)` for that tier's own track on this ledger;
-    case 1 then leaves out a tier whose printed model id would revert its track
-    (`model_revert`), as `prepare` refuses it. Exactly one rule, shared by the
+    the rung `prepare` recomputes from. `track_views`, when given, maps each offered
+    tier (`low`, `medium`, `high`, `design`) to `(step, current_ids, history)` for
+    that tier's own track on this ledger (None for a tier with no provable current
+    track); cases 1 and 2 then leave out a tier whose printed model id would revert
+    the tier's own track (`model_revert`), as `prepare` refuses it, and case 2
+    falls through to case 3 when no tier survives. Exactly one rule, shared by the
     controller's status template and the dispatch guard's printed prepare example, so a
     template never pairs a tier with models or steps from a design or older-policy run:
 
@@ -328,7 +334,9 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
        (steps are not None). If no ordinary tier qualifies, fall through to case 2.
     2. Otherwise the latest run's models, offering exactly the tiers whose full
        current-policy (`policy_version`) Executor ladder families are all keys of those
-       models, with placeholder steps (None).
+       models and whose printed models `accept` -- judged as printed, so the revert
+       check runs but the rung is not judged for placeholder steps -- with
+       placeholder steps (None).
     3. If no tier qualifies (or there is no run, or the latest models are not a dict),
        placeholder models with all four tiers and placeholder steps.
 
@@ -351,7 +359,8 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
     host = platform if platform is not None else (latest.get("platform") if latest is not None else None)
     if isinstance(models, dict) and host in ("claude", "codex") and model_values_ok(models):
         tiers = [tier for tier in _EXECUTOR_TEMPLATE_TIERS
-                 if {family for family, _effort in track_ladder(policy_version, host, "executor", tier)} <= models.keys()]
+                 if {family for family, _effort in track_ladder(policy_version, host, "executor", tier)} <= models.keys()
+                 and _model_revert_prepareable(tier, models, track_views)]
         if tiers:
             return models, None, "<%s>" % "|".join(tiers)
     return {"<family>": "<model id>"}, None, "<low|medium|high|design>"
