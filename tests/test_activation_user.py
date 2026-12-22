@@ -1635,7 +1635,7 @@ class ContextBoundTests(HookSandbox):
         self.base = self.base / 'qa$files'
         self.base.mkdir()
         with patch.object(activation, '_WINDOWS', True):
-            self.test_long_paths_never_push_the_text_past_the_bound()
+            self.check_long_root_paths_never_push_the_text_past_the_bound()
 
     def test_synthetic_long_root_bound_without_long_filesystem_path(self):
         activation.write_default(self.root, "project", "alice", True, env={}, home=self.home, now=NOW)
@@ -1711,6 +1711,12 @@ class ContextBoundTests(HookSandbox):
         self.check_long_paths_never_push_the_text_past_the_bound("/" + "a" * 289)
 
     def test_long_paths_never_push_the_text_past_the_bound(self):
+        # A synthetic 290-character root, so no skip is reachable on a passed path:
+        # this is a HOST_QUOTING must-pass entry. The real-long-path case stays
+        # in check_long_root_paths_never_push_the_text_past_the_bound below.
+        self.check_long_paths_never_push_the_text_past_the_bound("/" + "a" * 289)
+
+    def check_long_root_paths_never_push_the_text_past_the_bound(self):
         root = self.long_root()
         activation.write_default(root, "project", "alice", True, env={}, home=self.home, now=NOW)
         for source in ("startup", "resume", "compact"):
@@ -1732,6 +1738,9 @@ class ContextBoundTests(HookSandbox):
                     quote = (lambda value: '"' + str(value) + '"') if activation._WINDOWS else _hostcase.quote
                     self.assertIn("--root " + quote(resolved), text)
                     self.assertNotIn("<project-root>", text)
+
+    def test_long_root_paths_never_push_the_text_past_the_bound(self):
+        self.check_long_root_paths_never_push_the_text_past_the_bound()
 
     def hook_with_limit(self, root, limit, source="startup"):
         with patch.object(activation, "__file__", self.long_script()), patch.object(activation, "HOOK_CONTEXT_LIMIT", limit):
