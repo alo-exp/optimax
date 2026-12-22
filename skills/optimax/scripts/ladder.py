@@ -245,18 +245,22 @@ def _current_rung_prepareable(host, tier, steps, policy_version, floors, current
 def _model_revert_prepareable(tier, models, track_views):
     """Whether no printed model id reverts `tier`'s own track.
 
-    `track_views` maps a tier to `(step, current_ids, history)` (see
-    `executor_template`); None means no track state is known, so the check
-    cannot fire (run-only callers keep the historical checks alone). A tier
-    absent from the mapping is fresh -- nothing to revert -- except that a
-    retired v6 track mapped to None cannot be proved and is left out, as
-    `prepare` would recompute from it. For every printed family, the requested
-    id is judged against that family's current id and history on the tier's
-    track with `model_revert`, the same comparison `prepare` refuses. Judges
-    the printed models in cases 1 and 2 alike (the rung is not judged for
-    placeholder steps), `design` included: a tier whose printed id reverts
-    its own track is left out, or the template falls through to case 3 when
-    none is left."""
+    `track_views` maps a tier to `(step, current_ids, history)` for a live
+    track, or `("retired", source)` for a tier that has only a retired track
+    (see `executor_template`); None means no track state is known, so the
+    check cannot fire (run-only callers keep the historical checks alone).
+    A tier absent from the mapping is fresh -- nothing to revert -- except
+    that a retired v6 track mapped to None cannot be proved and is left out,
+    as `prepare` would recompute from it. A retired view is never a revert:
+    `prepare` applies the revert check only when a live track exists, so a
+    flip back to an id the retired track held is not refused there and must
+    not be left out here (its rung is judged from `current_steps` in case 1,
+    and not judged for placeholder steps in case 2). For a live track, every
+    printed family is judged against that family's current id and history
+    with `model_revert`, the same comparison `prepare` refuses. Judges the
+    printed models in cases 1 and 2 alike, `design` included: a tier whose
+    printed id reverts its own live track is left out, or the template falls
+    through to case 3 when none is left."""
     if track_views is None:
         return True
     if tier not in track_views:
@@ -264,6 +268,10 @@ def _model_revert_prepareable(tier, models, track_views):
     view = track_views[tier]
     if view is None:
         return False  # retired tier that cannot be proved: left out rather than offered
+    if isinstance(view, tuple) and len(view) == 2 and view[0] == "retired":
+        # No revert check on a retired track, exactly as `prepare` (via
+        # `accept`): the tier is offered when its rung can be prepared.
+        return isinstance(view[1], dict)
     current_ids, history = view[1], view[2]
     if not isinstance(current_ids, dict) or not isinstance(history, dict):
         return False
@@ -320,10 +328,14 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
     `recommend` on a provisional track at that step accepts the printed steps, which is
     the rung `prepare` recomputes from. `track_views`, when given, maps each offered
     tier (`low`, `medium`, `high`, `design`) to `(step, current_ids, history)` for
-    that tier's own track on this ledger (None for a tier with no provable current
-    track); cases 1 and 2 then leave out a tier whose printed model id would revert
-    the tier's own track (`model_revert`), as `prepare` refuses it, and case 2
-    falls through to case 3 when no tier survives. Exactly one rule, shared by the
+    that tier's own live track on this ledger, or `("retired", source)` when the
+    tier has only a retired track (None for a tier with no provable current
+    track); cases 1 and 2 then leave out a tier whose printed model id would
+    revert its own live track (`model_revert`), as `prepare` refuses it. A
+    retired view is not left out for a revert: `prepare` needs a live track for
+    that check, so it does not apply to a retired tier, whose migrated rung
+    `current_steps` still judges in case 1. Case 2 falls through to case 3 when
+    no tier survives. Exactly one rule, shared by the
     controller's status template and the dispatch guard's printed prepare example, so a
     template never pairs a tier with models or steps from a design or older-policy run:
 

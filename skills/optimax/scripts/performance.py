@@ -1940,13 +1940,16 @@ class Engine:
             # check), else every supported rung (case 2 judges only the printed
             # models, never the rung for placeholder steps). Each offered tier
             # (`low`, `medium`, `high`, `design`) maps to (current step, current
-            # ids per family, history per family) on this ledger, or None when
-            # the tier cannot be proved (its revert check then leaves it out; in
-            # case 1 its rung check does too). A live track contributes its step,
-            # its stored models and the `_family_model_ids` history of every
-            # family any row of the track ever stored; a tier with only a retired
-            # track contributes the step `_migrated_step` lands on with the printed
-            # steps and that retired track's own ids/history (None when that
+            # ids per family, history per family) for a live track on this
+            # ledger, or ("retired", source) for a tier with only a retired
+            # track, or None when the tier cannot be proved (its revert check
+            # then leaves it out; in case 1 its rung check does too). A live
+            # track contributes its step, its stored models and the
+            # `_family_model_ids` history of every family any row of the track
+            # ever stored; a tier with only a retired track contributes the
+            # step `_migrated_step` lands on with the printed steps (judged by
+            # the rung check) and a retired view, so no revert check fires on
+            # it, exactly as `prepare` exempts a retired track (None when that
             # migration raises, as `prepare` then refuses the tier as printed).
             # A fresh tier is absent, offered as `prepare` accepts it. Without
             # `rows` no view is built (state-only callers keep the historical
@@ -1981,6 +1984,12 @@ class Engine:
                 else:
                     step = source.get("step")
                 steps_view[tier] = step
+                if track is None:
+                    # Only a retired track: build its view as retired, through
+                    # `accept`'s form, so the template applies no revert check
+                    # to it (the migrated step above still judges the rung).
+                    views[tier] = ("retired", source)
+                    continue
                 stored = source.get("models") if isinstance(source.get("models"), dict) else {}
                 current_ids, history = {}, {}
                 # Every family any row of this track ever stored, not only the
