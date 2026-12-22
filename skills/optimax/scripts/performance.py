@@ -145,20 +145,22 @@ print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_revert, model_values_ok, track_ladder,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, _migrated_step, accept, advisor_template, executor_template, family_history, model_revert, model_values_ok, track_ladder,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
     from . import activation, receipt
+    from . import ladder as _ladder_module
     from .run_identity import RUN_ID, abandoned_target, model_key as _model_key, normalize_effort as _normalize_effort, valid_task_name
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_revert, model_values_ok, track_ladder,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, _migrated_step, accept, advisor_template, executor_template, family_history, model_revert, model_values_ok, track_ladder,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
     import activation
+    import ladder as _ladder_module
     import receipt
     from run_identity import RUN_ID, abandoned_target, model_key as _model_key, normalize_effort as _normalize_effort, valid_task_name
 
@@ -581,44 +583,6 @@ def _validate_consultation(platform, consultation, advice_level, policy_version=
         raise ValueError("invalid stored consultation")
 
 
-def _migrated_step(source, tier, floor, available, version, advice_level):
-    """Compose retired-track mappings before applying the current capability filter."""
-    platform, role = source["platform"], source["role"]
-    current, current_tier, mapped = source["policy_version"], source["tier"], source["step"]
-    while current != version:
-        target = NEXT_POLICY[current]
-        if current == FOURTH_POLICY_VERSION and platform == "claude":
-            mapped = V4_TO_V5_STEPS[(platform, role)][mapped]
-        elif target == SIXTH_POLICY_VERSION and current_tier == "business_doc":
-            if mapped <= policy(current)[1][platform][current_tier]:
-                mapped = policy(target)[1][platform]["design"]
-            current_tier = "design"
-        elif current == SIXTH_POLICY_VERSION:
-            # A retired step outside the v6 ladder, or below its floor so that no v7 rung
-            # carries the pair, cannot be migrated: refuse it, never a traceback or a wrap.
-            if type(mapped) is not int or not 0 <= mapped < len(track_ladder(current, platform, role, current_tier)):
-                raise ValueError("cannot migrate retired v6 track %s %s %s at step %r to %s"
-                                 % (platform, role, current_tier, mapped, target))
-            pair = track_ladder(current, platform, role, current_tier)[mapped]
-            new_ladder = track_ladder(target, platform, role, current_tier)
-            # These are all the removed v6 pairs; the rest retain their exact quality.
-            replacements = {("opus", "medium"): ("opus", "high"),
-                            ("sol", "xhigh"): ("sol", "max"),
-                            ("astra", "max"): ("astra", "xhigh")}
-            pair = pair if pair in new_ladder else replacements.get(pair)
-            if pair is None or pair not in new_ladder:
-                raise ValueError("cannot migrate retired v6 track %s %s %s at step %r to %s: "
-                                 "no rung in the %s ladder carries %r"
-                                 % (platform, role, current_tier, mapped, target, target,
-                                    track_ladder(current, platform, role, current_tier)[mapped]))
-            mapped = new_ladder.index(pair)
-        current = target
-    provisional = dict(platform=platform, role=role, tier=tier,
-                       step=max(mapped, floor), model_id="validation", epoch="validation")
-    return recommend(dict(track=provisional, available_steps=available, assessments=[],
-                          policy_version=version, advice_level=advice_level))["selected_step"]
-
-
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -630,19 +594,11 @@ def _key(track):
 def _family_model_ids(rows, track, family):
     """The ids this track (platform, role, tier) stored for one model family, oldest first, one per transition or
     launch. Both store the whole `models` map (a launch can change a family the track is not running), so a
-    family the track no longer runs keeps its history."""
-    key = _key(track)
-    ids = []
-    for row in rows:
-        if row["event_type"] not in ("transition", "launch") or _key(row["data"]) != key:
-            continue
-        stored = row["data"].get("models")
-        value = stored.get(family) if isinstance(stored, dict) else None
-        if value is None and row["data"].get("family") == family:
-            value = row["data"].get("model_id")
-        if isinstance(value, str):
-            ids.append(value)
-    return ids
+    family the track no longer runs keeps its history. The one history in
+    `ladder.family_history` over the rows' payloads, so `prepare`, status
+    and the guard all read the same ids."""
+    return family_history((row["data"] for row in rows
+                           if row["event_type"] in ("transition", "launch")), _key(track), family)
 
 
 _CODEX_HOOK_EVENTS = ("session_start", "pre_tool_use", "stop", "user_prompt_submit")
@@ -2986,12 +2942,39 @@ class Engine:
             if self._adopt_policy(rows, state):
                 state = self._state(rows)
             track = state["tracks"].get((platform, role, tier))
+            retired = state["retired"].get((platform, role, tier))
             reported = {}
             if track is not None:
                 models, reported = self._known_model_ids(models, track)
-                if not allow_model_revert:
-                    self._refuse_model_revert(rows, track, models)
-            retired = state["retired"].get((platform, role, tier))
+            # The one acceptance rule (ladder.accept), inside the lock before
+            # any transition: a live track's revert (refused first) and rung,
+            # a retired track's migrated rung with no revert check, or a
+            # fresh track's recommendation. A refusal here has appended
+            # nothing (the adoption rows above stay in memory only until
+            # commit), so a refused prepare writes nothing.
+            if track is not None:
+                _view_ids, _view_history = {}, {}
+                for _family in models:
+                    _ids = _family_model_ids(rows, track, _family)
+                    if not _ids:
+                        continue
+                    _view_history[_family] = _ids
+                    _view_ids[_family] = track["model_id"] if _family == track["family"] else _ids[-1]
+                _ladder_module.accept((track["step"], _view_ids, _view_history), role, platform, tier,
+                       models, available_steps, floor=floor, advice_level=advice_level,
+                       allow_model_revert=allow_model_revert,
+                       version=state["policy_version"],
+                       assessments=[item[2] for item in state["windows"].get(
+                           (policy_lineage(state["policy_version"], role, platform),
+                            *(track[field] for field in _TRACK_FIELDS)), {"records": []})["records"]])
+            elif retired is not None:
+                _ladder_module.accept(("retired", retired), role, platform, tier, models, available_steps,
+                       floor=floor, advice_level=advice_level,
+                       version=state["policy_version"])
+            else:
+                _ladder_module.accept(None, role, platform, tier, models, available_steps,
+                       floor=floor, advice_level=advice_level,
+                       version=state["policy_version"])
             if track is None and retired is not None:
                 # First track after a retirement: fresh epoch at the mapped rung.
                 step = _migrated_step(retired, tier, floor, available_steps, POLICY_VERSION, advice_level)
@@ -3046,18 +3029,19 @@ class Engine:
         model family, for every family the request can write: the requested id differs from the family's latest
         stored id and equals an earlier one. Checked before any transition (a new model, a raised Advisor floor,
         a capability fallback), so none of them can write the reverted id. The comparison is
-        `ladder.model_revert`, shared with the templates that must not offer such a tier."""
-        for family, requested in models.items():
-            if not isinstance(requested, str):
+        `ladder.model_revert` through the one acceptance check `ladder.accept`, shared with the templates
+        that must not offer such a tier."""
+        current_ids, history = {}, {}
+        for family in models:
+            ids = _family_model_ids(rows, track, family)
+            if not ids:
                 continue
-            history = _family_model_ids(rows, track, family)
-            if not history:
-                continue
-            current = track["model_id"] if family == track["family"] else history[-1]
-            if model_revert(requested, current, history):
-                raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
-                                 "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
-                                 "request if the host really rolled back" % (requested, current, current))
+            history[family] = ids
+            current_ids[family] = track["model_id"] if family == track["family"] else ids[-1]
+        _ladder_module.accept((track["step"], current_ids, history), track["role"], track["platform"],
+               track["tier"], models, track["available_steps"], floor=track["step"],
+               advice_level=track.get("advice_level", "medium"),
+               version=track.get("policy_version", POLICY_VERSION))
 
     @staticmethod
     def _known_model_ids(models, track):

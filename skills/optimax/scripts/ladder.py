@@ -434,6 +434,125 @@ V4_TO_V5_STEPS = {
 }
 
 
+def family_history(payloads, key, family):
+    """The ids one track stored for `family`, oldest first, over row payloads.
+
+    `payloads` are the data mappings of transition or launch rows (any
+    iterable, consumed once); `key` is the track identity
+    `(platform, role, tier)`. Both store the whole `models` map (a launch can
+    change a family the track is not running), so a family the track no
+    longer runs keeps its history: the map value when present, else the
+    row's `model_id` when the row's own family is `family`. Only string
+    ids are kept. The one history both `prepare` and the printers read, so
+    a tier is judged on every row `prepare` would count."""
+    ids = []
+    for data in payloads:
+        if not isinstance(data, dict):
+            continue
+        if (data.get("platform"), data.get("role"), data.get("tier")) != key:
+            continue
+        stored = data.get("models")
+        value = stored.get(family) if isinstance(stored, dict) else None
+        if value is None and data.get("family") == family:
+            value = data.get("model_id")
+        if isinstance(value, str):
+            ids.append(value)
+    return ids
+
+
+def _migrated_step(source, tier, floor, available, version, advice_level):
+    """Compose retired-track mappings before applying the current capability filter."""
+    platform, role = source["platform"], source["role"]
+    current, current_tier, mapped = source["policy_version"], source["tier"], source["step"]
+    while current != version:
+        target = NEXT_POLICY[current]
+        if current == FOURTH_POLICY_VERSION and platform == "claude":
+            mapped = V4_TO_V5_STEPS[(platform, role)][mapped]
+        elif target == SIXTH_POLICY_VERSION and current_tier == "business_doc":
+            if mapped <= policy(current)[1][platform][current_tier]:
+                mapped = policy(target)[1][platform]["design"]
+            current_tier = "design"
+        elif current == SIXTH_POLICY_VERSION:
+            # A retired step outside the v6 ladder, or below its floor so that no v7 rung
+            # carries the pair, cannot be migrated: refuse it, never a traceback or a wrap.
+            if type(mapped) is not int or not 0 <= mapped < len(track_ladder(current, platform, role, current_tier)):
+                raise ValueError("cannot migrate retired v6 track %s %s %s at step %r to %s"
+                                 % (platform, role, current_tier, mapped, target))
+            pair = track_ladder(current, platform, role, current_tier)[mapped]
+            new_ladder = track_ladder(target, platform, role, current_tier)
+            # These are all the removed v6 pairs; the rest retain their exact quality.
+            replacements = {("opus", "medium"): ("opus", "high"),
+                            ("sol", "xhigh"): ("sol", "max"),
+                            ("astra", "max"): ("astra", "xhigh")}
+            pair = pair if pair in new_ladder else replacements.get(pair)
+            if pair is None or pair not in new_ladder:
+                raise ValueError("cannot migrate retired v6 track %s %s %s at step %r to %s: "
+                                 "no rung in the %s ladder carries %r"
+                                 % (platform, role, current_tier, mapped, target, target,
+                                    track_ladder(current, platform, role, current_tier)[mapped]))
+            mapped = new_ladder.index(pair)
+        current = target
+    provisional = dict(platform=platform, role=role, tier=tier,
+                       step=max(mapped, floor), model_id="validation", epoch="validation")
+    return recommend(dict(track=provisional, available_steps=available, assessments=[],
+                          policy_version=version, advice_level=advice_level))["selected_step"]
+
+
+def accept(view, role, host, tier_or_level, models, steps, *,
+           floor=None, advice_level=None, allow_model_revert=False,
+           version=POLICY_VERSION, assessments=()):
+    """Raise `prepare`'s exact ValueError when this request would be refused.
+
+    Side-effect free: the one acceptance rule `prepare` calls inside its
+    lock, before any transition, and the same check the status templates
+    and the dispatch guard ask per offered tier or level (a ValueError
+    there means leave this tier out). `view` is the track's state on this
+    ledger: fresh or unknown (None or "unknown" -- no track to judge, so
+    only the fresh-track recommendation runs), live
+    `(step, current_ids, history)` (the revert check over every requested
+    family, then the rung recommendation from the current step, so a
+    revert is refused first), or retired `("retired", source)` (no revert
+    check -- a flip back to an id the retired track held is not refused --
+    and the rung is the migrated step). `models` are the requested ids
+    already canonicalised to the track's stored spellings when it has one;
+    `steps` the available rungs; `floor` and `advice_level` mirror
+    `prepare`'s (the tier floor, or the advice-level floor for an
+    Advisor); `assessments` the recorded window the recommendation reads
+    (empty when called from a template, which judges only from the
+    printed steps and models)."""
+    if floor is None:
+        floor = ADVICE_FLOORS[tier_or_level] if role == "advisor" else policy(version)[1][host][tier_or_level]
+    if view is None or view == "unknown":
+        recommend({"track": {"platform": host, "role": role, "tier": tier_or_level,
+                             "step": floor, "model_id": "validation",
+                             "epoch": "validation"},
+                   "available_steps": list(steps), "assessments": list(assessments),
+                   "policy_version": version, "advice_level": advice_level})
+        return
+    if isinstance(view, tuple) and len(view) == 2 and view[0] == "retired":
+        _migrated_step(view[1], tier_or_level, floor, list(steps), version, advice_level)
+        return
+    step, current_ids, history = view
+    if not allow_model_revert:
+        for family, requested in models.items():
+            if family not in current_ids:
+                continue
+            if model_revert(requested, current_ids[family], history.get(family, ())):
+                raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
+                                 "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
+                                 "request if the host really rolled back" % (requested, current_ids[family],
+                                                                          current_ids[family]))
+    track = {"platform": host, "role": role, "tier": tier_or_level, "step": step,
+             "model_id": current_ids.get(track_ladder(version, host, role, tier_or_level)[step][0],
+                                         "validation") if type(step) is int
+             and 0 <= step < len(track_ladder(version, host, role, tier_or_level)) else "validation",
+             "epoch": "validation"}
+    recommend({"track": track, "available_steps": list(steps),
+               "assessments": list(assessments), "policy_version": version,
+               "advice_level": advice_level})
+
+
+
 def policy_lineage(version, role, platform=None):
     """Identify definitions whose unchanged epochs may share evidence."""
     policy(version)
