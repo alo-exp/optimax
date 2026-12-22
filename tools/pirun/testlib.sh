@@ -203,9 +203,81 @@ runp() {
   fi
 }
 
-# assert_clean PFX [EXIT]: clean-state checker (H2). STUB for RED-1: item 3 only.
-assert_clean() {
-  local pfx=$1 want=${2:-} v=
-  [ -f "$pfx.exit" ] && v=$(cat "$pfx.exit" 2>/dev/null)
+# assert_clean PFX [EXIT]: clean-state checker (H2). One check per item, each
+# named "clean: <item>". Paths found in pirun.sh: $PFX.lock (mkdir+pid),
+# $PFX.exit/.stop/.child, $PISTATE/cpu.lock|starts.lock|hardcap.lock and
+# $PISTATE/pools/<pool>.lock and $PISLOTS/s<n> (mkdir dirs with pid files),
+# tmp files $PFX*.tmp.*, $PISTATE/*.tmp.* , $PIHOLDS/*.tmp.*, and hold files
+# $PIHOLDS/<pool> whose single line is the hold-END epoch (no pid field).
+_clean_tmp_bad() { # _clean_tmp_bad FILE...: true when any *.tmp.* has a dead pid suffix
+  local f suf
+  for f in "$@"; do
+    [ -e "$f" ] || continue
+    suf=${f##*.tmp.}
+    case $suf in ''|*[!0-9]*) return 0;; esac
+    kill -0 "$suf" 2>/dev/null || return 0
+  done
+  return 1
+}
+_clean_owns_bad() { # _clean_owns_bad PIDFILE...: true when a pid file names a dead pid
+  local f v
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    v=$(cat "$f" 2>/dev/null)
+    case $v in ''|*[!0-9]*) continue;; esac
+    kill -0 "$v" 2>/dev/null || return 0
+  done
+  return 1
+}
+_clean_stop_ok() { # _clean_stop_ok PFX: .stop parses, state != running, exit == .exit
+  local pfx=$1 ev=
+  [ -f "$pfx.exit" ] || return 0
+  ev=$(tr -d ' \t\r\n' < "$pfx.exit" 2>/dev/null)
+  python3 -I -B -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(1)
+if not isinstance(d,dict): sys.exit(1)
+if d.get("state")=="running": sys.exit(1)
+if str(d.get("exit")) != sys.argv[2]: sys.exit(1)
+' "$pfx.stop" "$ev" 2>/dev/null
+}
+_clean_child_ok() { # _clean_child_ok PFX: .child absent/empty, or its last field is a dead/absent pid
+  local pfx=$1 v last
+  [ -f "$pfx.child" ] || return 0
+  v=$(tr -s ' \t\r\n' ' ' < "$pfx.child" 2>/dev/null)
+  v=${v# }; v=${v% }
+  [ -n "$v" ] || return 0
+  last=${v##* }
+  case $last in ''|*[!0-9]*) return 1;; esac
+  ! kill -0 "$last" 2>/dev/null
+}
+_clean_holds_bad() { # _clean_holds_bad: true when any $PIHOLDS/<pool> line names a dead pid
+  local f v
+  [ -n "${PIHOLDS:-}" ] && [ -d "$PIHOLDS" ] || return 1
+  for f in "$PIHOLDS"/*; do
+    [ -f "$f" ] || continue
+    case $f in *.tmp.*) continue;; esac
+    v=$(tr -d ' \t\r\n' < "$f" 2>/dev/null)
+    case $v in ''|*[!0-9-]*) continue;; esac
+    kill -0 "$v" 2>/dev/null || return 0
+  done
+  return 1
+}
+assert_clean() { # assert_clean PFX [EXIT]
+  local pfx=$1 want=${2:-} slots="" plocks="" f d v tmps="" owners=""
+  check "clean: out lock absent" '[ ! -e "$pfx.lock" ]' "$pfx"
+  tmps=""
+  for f in "$pfx"*.tmp.* "$PISTATE"/*.tmp.* "$PISTATE"/pools/*.tmp.* "$PIHOLDS"/*.tmp.*; do [ -e "$f" ] && tmps="$tmps $f"; done
+  check "clean: tmp files" '! _clean_tmp_bad $tmps' "$pfx"
+  v=
+  [ -f "$pfx.exit" ] && v=$(tr -d ' \t\r\n' < "$pfx.exit" 2>/dev/null)
   check "clean: exit file" '[ -n "$v" ] && case $v in ""|*[!0-9-]*) false;; *) [ -z "$want" ] || [ "$v" = "$want" ];; esac' "$pfx"
+  check "clean: stop record" '_clean_stop_ok "$pfx"' "$pfx"
+  check "clean: child pid" '_clean_child_ok "$pfx"' "$pfx"
+  slots=""; [ -n "${PISLOTS:-}" ] && [ -d "$PISLOTS" ] && for d in "$PISLOTS"/s*; do [ -d "$d" ] && slots="$slots $d/pid"; done
+  plocks=""; [ -n "${PISTATE:-}" ] && [ -d "$PISTATE/pools" ] && for f in "$PISTATE"/pools/*.lock; do [ -d "$f" ] && plocks="$plocks $f/pid"; done
+  owners="${slots} ${PISTATE:-/nonexistent}/cpu.lock/pid ${PISTATE:-/nonexistent}/starts.lock/pid ${PISTATE:-/nonexistent}/hardcap.lock/pid ${plocks}"
+  check "clean: slot and lock owners" '! _clean_owns_bad $owners' "$pfx"
+  check "clean: holds" '! _clean_holds_bad' "$pfx"
 }
