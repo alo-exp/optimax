@@ -1940,8 +1940,8 @@ class Engine:
             # (current step, current ids per family, history per family) on this
             # ledger, or None when the tier cannot be proved (its rung and revert
             # checks then leave it out). A live track contributes its step, its
-            # stored models and the `_family_model_ids` history of every stored
-            # family; a tier with only a retired track contributes the step
+            # stored models and the `_family_model_ids` history of every family
+            # any row of the track ever stored; a tier with only a retired track contributes the step
             # `_migrated_step` lands on with the printed steps and that retired
             # track's own ids/history (None when that migration raises, as
             # `prepare` then refuses the tier as printed). A fresh tier is
@@ -1978,9 +1978,23 @@ class Engine:
                 steps_view[tier] = step
                 stored = source.get("models") if isinstance(source.get("models"), dict) else {}
                 current_ids, history = {}, {}
+                # Every family any row of this track ever stored, not only the
+                # stored map's: `prepare` judges every requested family against
+                # all rows, so a family dropped from the map still reverts (r7el/F-C1a-1).
                 families = set(stored)
                 if isinstance(source.get("family"), str):
                     families.add(source["family"])
+                for _row in rows:
+                    if _row["event_type"] not in ("transition", "launch"):
+                        continue
+                    _data = _row["data"]
+                    if (_data.get("platform"), _data.get("role"), _data.get("tier")) != (platform, "executor", tier):
+                        continue
+                    _stored = _data.get("models")
+                    if isinstance(_stored, dict):
+                        families.update(_stored)
+                    if isinstance(_data.get("family"), str):
+                        families.add(_data["family"])
                 for family in families:
                     ids = _family_model_ids(rows, source, family)
                     if not ids:
