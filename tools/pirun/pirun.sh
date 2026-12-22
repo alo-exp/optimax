@@ -17,9 +17,7 @@
 #   PREFIX.exit          the exit code, written last, so its presence means everything else is in place
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
-# .exit and .stop are written on every ending: TERM INT HUP QUIT USR1 USR2 ALRM PIPE are trapped (pi is stopped, then killed after 10 s); a signal other than INT
-# that was ignored when pirun started stays ignored (for example HUP under nohup),
-# and a detached watcher writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL.
+# .exit and .stop are written on every ending: TERM INT HUP QUIT USR1 USR2 ALRM PIPE are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). XFSZ is reset but not trapped, so a pirun killed by XFSZ is recorded by the watcher as 137, killed, KILL. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL.
 #
 # --retry-on ERE: when the events of a try match ERE (e.g. '"finalError":"503') and tries are left, the try's events
 # are kept as PREFIX.try<k>.events.jsonl and pirun retries after a backoff (default 4 tries, 120 s, doubling).
