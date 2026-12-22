@@ -478,6 +478,7 @@ Context stack (`stack.py` and its modules; 0.7.6 changes the behaviour listed he
 - `wire` no longer keeps a fresh `telemetry_off` or `service` opt-in when lean-ctx or agentmemory is not wired in that command (not selected, or named but not installed); the gated change is reported as not kept instead of recorded as granted.
 - Wiring does not keep new `repair_tool_config` or `disable_cm_plugin` opt-ins when LeanCTX is not wired (not installed or not selected).
 - A drifting lean-ctx MCP entry no longer keeps a fresh `disable_cm_plugin` opt-in when the plugin is left enabled.
+- A `wire` or rewire that does not select Claude no longer keeps a fresh `disable_cm_plugin` opt-in.
 - Wiring no longer withdraws both host gate opt-ins when only one gate's file fails: a gate whose change actually applied is kept, and only the failing gate is withdrawn.
 - `project_files` given to a wire that plans no project change (neither the agentmemory `.gitignore` block nor a Graphify index, including a blocked index plan) is withdrawn again instead of keeping the root grant.
 - A fresh `project_files` opt-in is withdrawn when the `.gitignore` plan is refused and the Graphify index then fails or never runs; it is kept only when a gated project change demonstrably happened in that command (a successful index, a written or already-correct `.gitignore` block, or a reported CI skip of planned work).
