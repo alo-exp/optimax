@@ -3768,6 +3768,13 @@ CEOF
 }
 
 
+_clean_killwait() { # _clean_killwait PID: TERM then bounded kill -0 poll (no bare wait: under exec invocation a depth-2 subshell can run the EXIT trap during wait)
+  local _p=$1 _i=0
+  kill "$_p" 2>/dev/null
+  while kill -0 "$_p" 2>/dev/null && [ $_i -lt 40 ]; do sleep 0.05; _i=$((_i+1)); done
+  kill -0 "$_p" 2>/dev/null && kill -KILL "$_p" 2>/dev/null
+  return 0
+}
 _clean_capture() { # _clean_capture PFX: assert_clean in a subshell with its own pass/fail; counts never reach the case
   local _out
   _out=$( trap - EXIT; pass=0; fail=0; assert_clean "$1" 0; printf 'CLEANP\t%s\t%s\n' "$pass" "$fail" )
@@ -3800,8 +3807,10 @@ t_testlib_clean_catches() {
   runp --out "$C/base" --prompt finish >/dev/null 2>&1; rc=$?
   check "clean catches: base run rc 0" '[ $rc = 0 ]' "$C/base"
   check "clean catches: base .exit 0" '[ "$(cat $C/base.exit 2>/dev/null)" = 0 ]' "$C/base"
+  trap - EXIT
   sleep 30 & livepid=$!; echo "$livepid" >> "$C/pids"
-  sleep 30 & dead=$!; kill "$dead" 2>/dev/null; wait "$dead" 2>/dev/null
+  sleep 30 & dead=$!; _clean_killwait "$dead"
+  trap cleanup EXIT
   _clean_fixture 1; pfx=$_clean_pfx; mkdir "$pfx.lock"
   _clean_capture "$pfx"; _clean_expect "out lock absent" "$pfx"
   rm -rf "${pfx:?}.lock"
@@ -3815,7 +3824,7 @@ t_testlib_clean_catches() {
   _clean_capture "$pfx"; _clean_expect "stop record" "$pfx"
   _clean_fixture 5; pfx=$_clean_pfx; printf '%s\n' "$livepid" > "$pfx.child"
   _clean_capture "$pfx"; _clean_expect "child pid" "$pfx"
-  kill "$livepid" 2>/dev/null; wait "$livepid" 2>/dev/null
+  trap - EXIT; _clean_killwait "$livepid"; trap cleanup EXIT
   _clean_fixture 6; pfx=$_clean_pfx; mkdir -p "$PISLOTS/s99"; printf '%s\n' "$dead" > "$PISLOTS/s99/pid"; printf 'codex_m1\n' > "$PISLOTS/s99/pool"
   _clean_capture "$pfx"; _clean_expect "slot and lock owners" "$pfx"
   rm -rf "${PISLOTS:?}/s99"
