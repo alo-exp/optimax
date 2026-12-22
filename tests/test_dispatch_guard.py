@@ -991,6 +991,85 @@ class ClaudeUnscoredTests(GuardCase):
             engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
         self.assertIn("model revert refused", str(caught.exception))
 
+    def test_example_case2_does_not_offer_a_tier_whose_track_left_a_printed_model(self):
+        # r7e0/F-C3-2 (QA09-A3-case2-design, guard half): this session has no
+        # current ordinary run that qualifies for case 1 (its newest ordinary
+        # run holds a bad extra model value, seeded as a transition+launch
+        # below), so the guard falls through to case 2 and prints the latest
+        # (design) run's v1 models with placeholder steps. The codex low
+        # track already moved v1 -> v2, so `prepare low` with the printed v1
+        # models is refused ("model revert refused"); the guard example must
+        # leave `low` out in case 2 too, judging every offered tier through
+        # `ladder.accept`. Every tier still offered must prepare with every
+        # supported rung. (Only the design run is assessed, so the
+        # pending-run listing does not replace the example.)
+        import dispatch_guard as _guard_module
+        engine = self.enable_codex()
+        steps = list(range(6))
+        v1 = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+        v2 = {"terra": "terra-v2", "sol": "sol-v2", "astra": "astra-v1"}
+        engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        engine.prepare(SESSION, "codex", "executor", "low", v2, steps)
+        bogus = dict(v2)
+        bogus["bogus"] = ""
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            previous = state["tracks"][("codex", "executor", "low")]
+            payload = engine._transition_payload("codex", "executor", "low", 3, bogus, [3],
+                                                  "capability_fallback", previous,
+                                                  POLICY_VERSION, "medium", "bogus-case2-epoch")
+            engine._append(rows, "transition", payload)
+            engine._append(rows, "launch", dict(
+                payload, run_id="bogus-case2-run", session=SESSION, user_id="alice",
+                session_generation=state["sessions"][SESSION]["generation"], mode="direct",
+                policy_version=POLICY_VERSION))
+            engine._commit(rows, access)
+        design = engine.prepare(SESSION, "codex", "executor", "design", v1, [0, 1, 2])
+        self.assess(design, engine, "exec-design-v1")
+        example = request_from_reason(self.denial(
+            self.codex_payload(task_name="/root/ox_%s_tests" % design["run_id"][:12])))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["role"], "executor")
+        self.assertEqual(example["models"], v1)
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high", "design"])
+        for tier in offered:
+            filled = dict(example, tier=tier,
+                          available_steps=list(range(len(track_ladder(POLICY_VERSION, "codex", "executor", tier)))))
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+        with self.assertRaises(ValueError) as caught:
+            engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
+        self.assertIn("model revert refused", str(caught.exception))
+        # The _scan histories must also see the design track `prepare`
+        # counts (QA09-A3-case2-design): no design history means the
+        # design tier's own revert goes unjudged in case 2.
+        scan = _guard_module._scan(self.ledger("alice").read_text(encoding="utf-8"), SESSION, ())
+        entry = scan.histories.get(("codex", "design"))
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry[1].get("sol"), ["sol-v1", "sol-v1"])
+        self.assertEqual(entry[1].get("astra"), ["astra-v1", "astra-v1"])
+        # Every printer routes through `ladder.accept`: refusing every
+        # check leaves the guard with placeholders, never the full
+        # case-2 offer above.
+        import ladder as _ladder_module
+        _guard_real_accept = _ladder_module.accept
+        def _refuse(*args, **kwargs):
+            raise ValueError("accept sentinel refusal")
+        try:
+            _ladder_module.accept = _refuse
+            mining = [(run_id, data) for run_id, data in scan.launches.items()
+                      if data.get("session") == SESSION]
+            refused_example = json.loads(_guard_module._example("codex", mining, scan))
+            self.assertEqual(refused_example["models"], {"<family>": "<model id>"})
+            self.assertNotIn("low", refused_example["tier"].strip("<>").split("|"))
+        finally:
+            _ladder_module.accept = _guard_real_accept
+
     def test_example_does_not_offer_a_tier_left_by_another_session_launch(self):
         # r7e0/F-C1b-1 (QA07-A3-sessions): the same replay, but the low track's
         # move from sol-v1 to sol-v2 is recorded only by a launch row of another

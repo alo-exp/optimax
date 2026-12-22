@@ -168,6 +168,50 @@ class LadderTests(unittest.TestCase):
             ladder.executor_template([run("codex", "design", full, [0, 1, 2])], "codex",
                                      track_views={}),
             (full, None, "<low|medium|high|design>"))
+        # (2c) Every printer calls `ladder.accept` (QA09-A3-case2-design,
+        # r7e0/F-C3-2): cases 1 and 2 both route the printed models/steps
+        # through the one check instead of a second hand-rolled copy of its
+        # revert/rung rule. A sentinel that refuses every check must leave
+        # both forms with placeholders; a sentinel that refuses one live
+        # track's revert must leave only that tier out. Without routing
+        # through `accept`, the sentinel is never called and both forms
+        # still offer a tier `prepare` would refuse.
+        _real_accept = ladder.accept
+        def _refuse_all(*args, **kwargs):
+            raise ValueError("accept sentinel refusal")
+        try:
+            ladder.accept = _refuse_all
+            self.assertEqual(ladder.executor_template([ordinary], "codex"),
+                             (placeholder, None, "<low|medium|high|design>"))
+            self.assertEqual(
+                ladder.executor_template([run("codex", "design", full, [0, 1, 2])], "codex",
+                                         track_views={}),
+                ({"<family>": "<model id>"}, None, "<low|medium|high|design>"))
+        finally:
+            ladder.accept = _real_accept
+        def _refuse_low(view, role, host, tier, *args, **kwargs):
+            if tier == "low" and isinstance(view, tuple) and len(view) == 3:
+                raise ValueError("accept sentinel refusal")
+            return _real_accept(view, role, host, tier, *args, **kwargs)
+        try:
+            ladder.accept = _refuse_low
+            self.assertFalse(hasattr(ladder, "_model_revert_prepareable"))
+            self.assertFalse(hasattr(ladder, "_current_rung_prepareable"))
+            self.assertEqual(
+                ladder.executor_template(
+                    [run("codex", "design", full, [0, 1, 2])], "codex",
+                    track_views={"low": (0, {"terra": "terra-v1", "sol": "sol-v1"},
+                                         {"terra": ["terra-v1"], "sol": ["sol-v1"]})}),
+                (full, None, "<medium|high|design>"))
+            self.assertEqual(
+                ladder.executor_template([ordinary], "codex",
+                                         current_steps={"low": 0, "medium": 0, "high": 0},
+                                         track_views={"low": (0, {"terra": "terra-v1", "sol": "sol-v1"},
+                                                              {"terra": ["terra-v1"],
+                                                               "sol": ["sol-v1"]})}),
+                ({"terra": "terra-v1", "sol": "sol-v1"}, [0, 5], "<medium|high>"))
+        finally:
+            ladder.accept = _real_accept
         # (3) Models covering no tier, and no runs at all: placeholder models with all four tiers.
         partial = run("codex", "design", {"sol": "sol-v1"}, [0])
         self.assertEqual(ladder.executor_template([partial], "codex"),

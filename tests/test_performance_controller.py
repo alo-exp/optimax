@@ -2675,6 +2675,62 @@ class TemplateTests(ControllerCase):
         self.assertNotIn('"sol":"sol-v1"', text)
         self.assertIn('"available_steps":[<supported rung indices>]', text)
 
+    def test_executor_template_case2_and_design_are_judged_through_the_shared_acceptance(self):
+        """QA09-A3-case2-design (r7e0/F-C3-2): the status Executor template
+        judges case 2 -- design included -- through `ladder.accept`, so a
+        refused tier is left out by the one rule `prepare` calls, and a
+        design track that already left a printed id is left out too. This
+        pins the template (not only its helper): a sentinel refusing every
+        `accept` call leaves the template with placeholders, and a design
+        track whose history holds sol-v1 -> sol-v2 leaves `design` out
+        while a fresh medium/high stay in."""
+        steps = [0, 1, 2, 3, 4, 5]
+        v1 = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+        v2 = {"terra": "terra-v2", "sol": "sol-v2", "astra": "astra-v1"}
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="design", models=v2,
+            available_steps=[0, 1, 2]))
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="design", models=v1,
+            available_steps=[0, 1, 2], allow_model_revert=True))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertIn(json.dumps(v1, sort_keys=True, separators=(",", ":")), text)
+        self.assertIn('"available_steps":[<supported rung indices>]', text)
+        offered = text.split('"tier":"<')[1].split('>"')[0].split("|")
+        self.assertNotIn("design", offered)
+        for tier in offered:
+            filled = json.loads(text.replace("[<supported rung indices>]", "[]"))
+            filled["tier"] = tier
+            filled["available_steps"] = list(range(len(ladder.track_ladder(
+                performance.POLICY_VERSION, "codex", "executor", tier))))
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["tier"], tier)
+        refused = self.cli(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="design", models=v1,
+            available_steps=[0, 1, 2]))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("model revert refused", refused.stderr)
+        before = (self.root / "model-perf" / "u1-model-perf.csv").read_bytes()
+        real_accept = ladder.accept
+        def refuse_all(*args, **kwargs):
+            raise ValueError("accept sentinel refusal")
+        try:
+            ladder.accept = refuse_all
+            engine = Engine(self.root, "u1")
+            with engine._locked(create=False) as access:
+                rows = engine._load(access)
+            state = engine._state(rows)
+            templates = engine._templates("s1", state, "codex", windows=False, rows=rows)
+            _head, body = self.body(templates["prepare_template"])
+            refused_body = json.loads(body)
+            self.assertEqual(refused_body["models"], {"<family>": "<model id>"})
+            self.assertEqual(refused_body["tier"], "<low|medium|high|design>")
+        finally:
+            ladder.accept = real_accept
+        self.assertEqual((self.root / "model-perf" / "u1-model-perf.csv").read_bytes(), before)
+
     def test_executor_template_falls_back_to_placeholders_when_latest_models_cover_no_tier(self):
         """A latest run whose models cover no tier's full ladder (here sol alone) must not be
         prefilled as a partial fill; the template falls back to placeholder models with all tiers."""
