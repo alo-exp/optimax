@@ -12,9 +12,11 @@ import importlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -29,14 +31,22 @@ def hostcase():
     return sys.modules.get("_hostcase") or importlib.import_module("_hostcase") if (HERE / "_hostcase.py").exists() else None
 
 
-def run_isolated(module, cls, method, windows=False, git_fails=False):
-    """Run one test alone. windows: Windows-like host. git_fails: starting `git` raises OSError."""
+def run_isolated(module, cls, method, windows=False, git_fails=False, no_git=False, long_path=False):
+    """Run one test alone. windows: Windows-like host. git_fails: starting `git` raises OSError.
+
+    no_git: `shutil.which` finds no git. long_path: creating a path over 260 characters raises
+    winerror 206 (a Windows host without long-path support), and the target module's `os.name`
+    reads "nt" so its own winerror branch is the one taken; the rest of the harness keeps the
+    real host flavour (pathlib chose it at import), as on the real Windows path.
+    """
     mod = importlib.import_module(module)
     case = getattr(mod, cls)(method)
     result = unittest.TestResult()
     patches = []
     helper = hostcase()
     real_popen = subprocess.Popen
+    real_which = shutil.which
+    real_mkdir = Path.mkdir
 
     def refuse_git(*args, **kwargs):
         argv = args[0] if args else kwargs.get("args")
@@ -47,6 +57,16 @@ def run_isolated(module, cls, method, windows=False, git_fails=False):
     def refuse_link(*args, **kwargs):
         raise OSError("symlinks unavailable")
 
+    def refuse_git_lookup(name, *args, **kwargs):
+        return None if name in ("git", "git.exe") else real_which(name, *args, **kwargs)
+
+    def refuse_long_mkdir(self, *args, **kwargs):
+        if len(str(self)) > 260:
+            error = OSError("The filename or extension is too long.")
+            error.winerror = 206
+            raise error
+        return real_mkdir(self, *args, **kwargs)
+
     if windows:
         if helper is not None:
             patches.append(mock.patch.object(helper, "is_windows", return_value=True))
@@ -55,6 +75,14 @@ def run_isolated(module, cls, method, windows=False, git_fails=False):
         patches.append(mock.patch.object(importlib.import_module("test_activation").activation, "_WINDOWS", True))
     if git_fails:
         patches.append(mock.patch.object(subprocess, "Popen", refuse_git))
+    if no_git:
+        patches.append(mock.patch.object(shutil, "which", refuse_git_lookup))
+    if long_path:
+        patches.append(mock.patch.object(Path, "mkdir", refuse_long_mkdir))
+        if hasattr(mod, "os"):
+            fake_os = types.SimpleNamespace(**vars(os))
+            fake_os.name = "nt"
+            patches.append(mock.patch.object(mod, "os", fake_os))
     for patch in patches:
         patch.start()
     try:
@@ -721,19 +749,179 @@ class WindowsLikeHostTests(unittest.TestCase):
 
 
 class SpacedTemporaryPathTests(unittest.TestCase):
+    SPACED_TARGETS = (
+        ("test_dispatch_guard", "UserIdHintTests", "test_the_guard_never_starts_a_process_to_find_an_id"),
+        ("test_activation_user", "HookUserTests", "test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say"),
+        ("test_ledger_sync", "LedgerSyncTests", "test_retry_classifier_ignores_hook_output_rejections_and_client_errors"),
+        ("test_identity", "GitGithubUserTests", "test_it_runs_exactly_one_global_config_read_from_the_home_directory"),
+        ("test_identity", "GitGithubUserTests", "test_no_home_means_no_command"),
+    )
+
     def check_fake_scripts_work_under_spaced_temporary_parent(self):
-        targets = (
-            ("test_dispatch_guard", "UserIdHintTests", "test_the_guard_never_starts_a_process_to_find_an_id"),
-            ("test_activation_user", "HookUserTests", "test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say"),
-            ("test_ledger_sync", "LedgerSyncTests", "test_retry_classifier_ignores_hook_output_rejections_and_client_errors"),
-            ("test_identity", "GitGithubUserTests", "test_it_runs_exactly_one_global_config_read_from_the_home_directory"),
-            ("test_identity", "GitGithubUserTests", "test_no_home_means_no_command"),
-        )
+        targets = self.SPACED_TARGETS
         with tempfile.TemporaryDirectory(prefix="spaced parent ") as parent:
             with mock.patch.object(tempfile, "tempdir", parent):
                 for target in targets:
                     with self.subTest(test=label(target)):
                         self.assertEqual(outcome(run_isolated(*target)), "passed")
+
+# Every target the guards below require to pass: a skip there would make the check pass
+# vacuously on that host, so none of them may reach a skip on any supported host.
+def must_pass_targets():
+    targets = list(HOST_QUOTING)
+    targets.append(('test_performance_activation', 'ActivationControllerTests',
+                    'test_default_write_failure_after_commit_is_reported_not_fatal'))
+    targets.append(('test_stack_hosts', 'ApplyTests', 'test_repo_wide_class_guard'))
+    targets.extend(SpacedTemporaryPathTests.SPACED_TARGETS)
+    return tuple(targets)
+
+
+def _module_classes(module):
+    """AST class nodes of one test module, plus simple `from x import y` / `import x as y` links."""
+    path = HERE / (module + ".py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return tree, {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+
+
+def _base_class(module, klass, classes, seen):
+    for base in klass.bases:
+        name = base.id if isinstance(base, ast.Name) else getattr(base, "attr", "")
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in classes:
+            yield classes[name]
+        elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) and base.value.id in ("base", "test_activation"):
+            yield from _base_class("test_activation", name, _module_classes("test_activation")[1], seen)
+
+
+def _hierarchy(module, cls):
+    _, classes = _module_classes(module)
+    seen = {cls}
+    klass = classes.get(cls)
+    if klass is None:
+        return []
+    chain = [klass]
+    chain.extend(_base_class(module, klass, classes, seen))
+    return chain
+
+
+def _own_methods(klass):
+    return {node.name: node for node in klass.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def _reachable_methods(module, cls, method):
+    """(owner, node) for the target method, its same-module helpers and its setUp/setUpClass chain."""
+    chain = _hierarchy(module, cls)
+    found = []
+    seen = set()
+
+    def add(owner, node):
+        key = (owner.name, node.name, node.lineno)
+        if key not in seen:
+            seen.add(key)
+            found.append((owner, node))
+
+    def expand(owner, node, depth):
+        add(owner, node)
+        if depth <= 0:
+            return
+        for call in [n for n in ast.walk(node) if isinstance(n, ast.Call)]:
+            func = call.func
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "self":
+                wanted = func.attr
+            elif isinstance(func, ast.Name):
+                wanted = func.id
+            else:
+                continue
+            for candidate in chain:
+                methods = _own_methods(candidate)
+                if wanted in methods:
+                    key = (candidate.name, wanted, methods[wanted].lineno)
+                    if key not in seen:
+                        expand(candidate, methods[wanted], depth - 1)
+                    break
+
+    for owner in chain:
+        methods = _own_methods(owner)
+        if method in methods:
+            expand(owner, methods[method], 4)
+            break
+    for owner in chain:
+        for hook in ("setUpClass", "setUp"):
+            methods = _own_methods(owner)
+            if hook in methods:
+                add(owner, methods[hook])
+    return found
+
+
+def _skip_reasons(module, cls, method):
+    """Why a must-pass target might skip: reachable skip calls, skip decorators, _hostcase helpers."""
+    path = HERE / (module + ".py")
+    source = path.read_text(encoding="utf-8")
+    tree, classes = _module_classes(module)
+    reasons = []
+    for owner in _hierarchy(module, cls):
+        for deco in owner.decorator_list:
+            segment = ast.get_source_segment(source, deco) or ""
+            if "skip" in segment:
+                reasons.append("%s class decorator %s" % (owner.name, segment))
+    hostcase = (HERE / "_hostcase.py").read_text(encoding="utf-8")
+    hostcase_tree = ast.parse(hostcase)
+    hostcase_funcs = {node.name: node for node in hostcase_tree.body
+                      if isinstance(node, ast.FunctionDef)}
+    for owner, node in _reachable_methods(module, cls, method):
+        for deco in node.decorator_list:
+            segment = ast.get_source_segment(source, deco) or ""
+            if "skip" in segment or "needs_" in segment or "posix_only" in segment:
+                reasons.append("%s.%s decorator %s" % (owner.name, node.name, segment))
+        for call in [n for n in ast.walk(node) if isinstance(n, ast.Call)]:
+            func = call.func
+            # self.skipTest("...") / unittest.SkipTest(...) / skipTest(...) called from base.TestCase
+            spelling = ""
+            if isinstance(func, ast.Attribute):
+                spelling = func.attr
+            elif isinstance(func, ast.Name):
+                spelling = func.id
+            if spelling in ("skipTest", "SkipTest", "skip"):
+                segment = ast.get_source_segment(source, call) or spelling
+                reasons.append("%s.%s line %s: %s" % (owner.name, node.name, call.lineno, segment[:120]))
+            # _hostcase.require_* / needs_* helpers, and their own bodies
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "_hostcase":
+                helper = hostcase_funcs.get(func.attr)
+                if helper is not None:
+                    for inner in ast.walk(helper):
+                        if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute) \
+                                and inner.func.attr == "skipTest":
+                            reasons.append("%s.%s line %s: _hostcase.%s" % (owner.name, node.name, call.lineno, func.attr))
+                            break
+    return reasons
+
+
+class MustPassNeverSkipsTests(unittest.TestCase):
+    """B0 class closure: no must-pass guard target may reach a skip, statically or on a simulated host."""
+
+    def test_no_must_pass_target_can_skip_statically(self):
+        failures = []
+        for target in must_pass_targets():
+            with self.subTest(test=label(target)):
+                reasons = _skip_reasons(*target)
+                if reasons:
+                    failures.append("%s: %s" % (label(target), "; ".join(reasons)))
+        self.assertEqual(failures, [], "must-pass targets that can skip:\n" + "\n".join(failures))
+
+    def test_no_must_pass_target_skips_on_a_long_path_host(self):
+        for target in must_pass_targets():
+            with self.subTest(test=label(target)):
+                found = outcome(run_isolated(*target, long_path=True))
+                self.assertEqual(found, "passed", "%s on a long-path host: %s" % (label(target), found))
+
+    def test_no_must_pass_target_skips_without_git(self):
+        for target in must_pass_targets():
+            with self.subTest(test=label(target)):
+                found = outcome(run_isolated(*target, no_git=True))
+                self.assertEqual(found, "passed", "%s without git: %s" % (label(target), found))
+
 
 class FakeGitCannotRunTests(unittest.TestCase):
     """Where the fake git cannot be started, a test about git must fail or skip: it never passes by seeing nothing."""
