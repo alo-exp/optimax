@@ -988,16 +988,23 @@ def _record_user(root, env, home):
 
 
 def _bounded_ledger_names(directory, dir_fd, deadline):
-    """Yield eligible names, counting all entries against the enumeration cap."""
-    with os.scandir(directory if dir_fd is None else dir_fd) as entries:
-        for index, entry in enumerate(entries):
-            if index >= _LEDGER_LISTING_LIMIT or time.monotonic() >= deadline:
-                raise TimeoutError("ledger enumeration incomplete")
-            name = entry.name
-            if name.endswith(_LEDGER_SUFFIX) and _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]):
-                yield name
+    """(names, incomplete): eligible names listed before any cut, counting all entries against the
+    enumeration cap. `incomplete` when the cap, the deadline or another enumeration error stopped the
+    listing short; the names already listed are kept."""
+    names = []
+    try:
+        with os.scandir(directory if dir_fd is None else dir_fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= _LEDGER_LISTING_LIMIT or time.monotonic() >= deadline:
+                    return names, True
+                name = entry.name
+                if name.endswith(_LEDGER_SUFFIX) and _eligible_ledger_id(name[:-len(_LEDGER_SUFFIX)]):
+                    names.append(name)
+    except OSError:
+        return names, True
     if time.monotonic() >= deadline:
-        raise TimeoutError("ledger enumeration incomplete")
+        return names, True
+    return names, False
 
 
 def _ledger_ids_detail(root):
@@ -1008,7 +1015,8 @@ def _ledger_ids_detail(root):
     deadline = time.monotonic() + _HOLDER_BUDGET
     try:
         with _ledger_directory(directory) as dir_fd:
-            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in _bounded_ledger_names(directory, dir_fd, deadline)), False
+            names, incomplete = _bounded_ledger_names(directory, dir_fd, deadline)
+            return sorted(name[:-len(_LEDGER_SUFFIX)] for name in names), incomplete
     except (FileNotFoundError, NotADirectoryError):
         return [], False
     except (OSError, ValueError):
@@ -1130,8 +1138,9 @@ def _scan_session_detail(root, session, *, latest=False):
         directory = os.path.join(str(root), "model-perf")
         deadline = time.monotonic() + _HOLDER_BUDGET
         with _ledger_directory(directory) as dir_fd:
-            names = sorted(_bounded_ledger_names(directory, dir_fd, deadline))
-            incomplete = len(names) > _HOLDER_FILES
+            listed, listing_incomplete = _bounded_ledger_names(directory, dir_fd, deadline)
+            names = sorted(listed)
+            incomplete = listing_incomplete or len(names) > _HOLDER_FILES
             for name in names[:_HOLDER_FILES]:
                 if time.monotonic() > deadline:
                     incomplete = True
@@ -1153,10 +1162,8 @@ def _scan_session_detail(root, session, *, latest=False):
                     incomplete = True  # the file may have been cut short by the deadline
     except (FileNotFoundError, NotADirectoryError):
         return [], False, False
-    except TimeoutError:
-        return [], True, False
     except OSError:
-        return [], True, False
+        return holders, True, byte_limited
     except Exception:
         return [], False, False
     return holders, incomplete, byte_limited
@@ -1485,7 +1492,8 @@ def _has_ledger(directory):
     deadline = time.monotonic() + _HOLDER_BUDGET
     try:
         with _ledger_directory(directory) as dir_fd:
-            for name in _bounded_ledger_names(directory, dir_fd, deadline):
+            listed, _incomplete = _bounded_ledger_names(directory, dir_fd, deadline)
+            for name in listed:
                 try:
                     path = directory / name if dir_fd is None else name
                     if stat.S_ISREG(os.lstat(path, dir_fd=dir_fd).st_mode):

@@ -2080,6 +2080,41 @@ class ReleaseFixTests(Sandbox):
         self.assertIn("bounded Executors", text)
         self.assertIn("--root " + _hostcase.quote(_hostcase.expected_root(self.root)), text)
 
+    def test_competing_roots_listed_on_holder_wins_over_default_when_listing_cut(self):
+        # r6emx/F-P2b-1: RB (payload cwd) holds bob "on" for sess-123 and is listed
+        # before the enumeration cut; RA (CLAUDE_PROJECT_DIR) has a project default
+        # on for alice. calculator.md:51 says the active-session root wins before
+        # standing defaults, even when the listing was cut short after bob.
+        from _legacy_holder import write_legacy_holder
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        inherited = self.base / "inherited"
+        (inherited / ".git").mkdir(parents=True)
+        (self.root / ".git").mkdir(parents=True, exist_ok=True)
+        activation.write_default(inherited, "project", "alice", True, env={}, home=self.home, now=NOW)
+        write_legacy_holder(self.root, "bob", "sess-123")
+        for name in ("junk-one.txt", "junk-two.txt"):
+            self.put(self.root / "model-perf" / name, "x")
+
+        @contextmanager
+        def fake_scandir(_target):
+            yield iter([
+                SimpleNamespace(name="bob-model-perf.csv"),
+                SimpleNamespace(name="junk-one.txt"),
+                SimpleNamespace(name="junk-two.txt"),
+            ])
+
+        env = {"CLAUDE_PROJECT_DIR": str(inherited)}
+        data = self.payload("startup", cwd=str(self.root))
+        with patch.object(activation, "_LEDGER_LISTING_LIMIT", 1), \
+                patch.object(os, "scandir", fake_scandir):
+            chosen = activation._hook_project(data, env, self.home)
+        self.assertIsNotNone(chosen)
+        root, state, _ledger = chosen
+        self.assertEqual(str(root), str(self.root))
+        self.assertEqual(state["default"], "unset")
+
     def test_competing_roots_with_a_file_capped_scan_print_a_status_command(self):
         # Two competing roots; the inherited root's model-perf/ holds 2 ledger files but the
         # holder scan is capped at 1, so it is incomplete. The count cut must not stop the hook:
