@@ -21,7 +21,7 @@ concurrency:
 jobs:
   pirun:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out source
         timeout-minutes: 10
@@ -52,8 +52,11 @@ jobs:
       - name: Test workflow contract
         timeout-minutes: 5
         run: tools/pirun/test-workflow.sh
+      - name: Test mutant gate
+        timeout-minutes: 5
+        run: tools/pirun/test-mutants.sh
       - name: Run focused fixes
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
         run: tools/pirun/test-fixes.sh
