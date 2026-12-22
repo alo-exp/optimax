@@ -6028,6 +6028,38 @@ class FailedGateWithdrawsOptInTests(StackCase):
         self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], True)
         self.assertEqual(self.jread(self.claude_json)["mcpServers"]["leanctx"]["command"], "/opt/other/lean-ctx")
 
+    @needs_toml
+    def test_codex_only_wire_does_not_keep_disable_cm_plugin_opt_in(self):
+        # r6ehi/F-P3-2: disable_cm_plugin acts only on Claude, so a Codex-only
+        # wire never plans the plugin change; a fresh opt-in must be withdrawn
+        # (listed in failed_opt_ins/opt_ins_not_kept), not kept on an empty
+        # gate path set. The wire itself succeeds silently, as for other
+        # gates whose change cannot happen in this command.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(claude=False, codex=True)
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "codex", "--yes",
+                               "--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertIn("disable_cm_plugin", result.get("failed_opt_ins", []), result)
+        self.assertIn("disable_cm_plugin", result.get("opt_ins_not_kept", []), result)
+
+    def test_claude_wire_with_plugin_already_disabled_keeps_disable_cm_plugin_opt_in(self):
+        # Pin for r6ehi/F-P3-2: a selected Claude host with an empty gate path
+        # set because the plugin is already disabled counts as completed (the
+        # gated state already holds), so the fresh opt-in is kept.
+        self.fake_tools(("lean-ctx",))
+        self.hosts(claude=True, codex=False)
+        self.put(self.settings, {"enabledPlugins": {"lean-ctx@lean-ctx": False}})
+        code, result = self.js("wire", "--tools", "leanctx", "--platform", "claude", "--yes",
+                               "--opt-in", "disable_cm_plugin")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(stack.si.opted_in("disable_cm_plugin", self.home, self.env), result)
+        self.assertNotIn("disable_cm_plugin", result.get("failed_opt_ins", []), result)
+        self.assertNotIn("disable_cm_plugin", result.get("opt_ins_not_kept", []), result)
+        self.assertIs(self.jread(self.settings)["enabledPlugins"]["lean-ctx@lean-ctx"], False)
+
     def test_wire_without_project_tools_does_not_keep_project_files_opt_in(self):
         # om/F-P3-4: project_files gates the .gitignore block (agentmemory) and the
         # Graphify index (graphify); a leanctx-only wire plans neither, so a fresh
