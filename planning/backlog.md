@@ -1660,13 +1660,6 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Problem:** The test asserts three anchors over the whole file with no split to the template builder. Relocating them would defeat the pin.
 - **Fix:** Scope the assertions to the legacy branch in the template builder. Add the scoped assertions.
 
-@@ALSO r4ehi/F-P4a1-1 L108
-@@ALSO r4ehi/F-C3-3 L119
-@@ALSO r4exh/F-P2a-3 L88
-@@ALSO r5exh/F-P4a1-4 L108
-@@ALSO r5emx/F-C3-4 L155
-@@ALSO r6ehi/F-C1a-1 L171
-
 ## Could do later (hardening and test coverage)
 
 ### H1. Dispatch guard accepts a whitespace-only session generation (S4, reported S3)
