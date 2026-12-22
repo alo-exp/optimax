@@ -2411,6 +2411,46 @@ class TemplateTests(ControllerCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("model revert refused", refused.stderr)
 
+    def test_executor_template_does_not_offer_a_tier_whose_dropped_family_would_revert(self):
+        """r7el/F-C1a-1: the low track moves sol v1 -> v2 -> v3, then a low run
+        with terra-only models drops sol from its stored model map. The newest
+        run (medium, terra-v2/sol-v1) is printed by status, but filling it for
+        `low` is refused ("model revert refused": sol already left v1 for v3
+        on the low track, judged over every row), so status must leave `low`
+        out; every tier still offered must prepare as printed."""
+        steps = [0, 1, 2, 3]
+        printed = {"terra": "terra-v2", "sol": "sol-v1"}
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        for sol in ("sol-v1", "sol-v2", "sol-v3"):
+            self.ok(self.root, "u1", "s1", "prepare", request=dict(
+                platform="codex", role="executor", tier="low",
+                models={"terra": "terra-v1", "sol": sol}, available_steps=steps))
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="low",
+            models={"terra": "terra-v2"}, available_steps=[0, 1, 2]))
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="medium", models=printed,
+            available_steps=steps))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        request = json.loads(text)
+        self.assertEqual(request["models"], printed)
+        self.assertEqual(request["available_steps"], steps)
+        offered = request["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high"])
+        for tier in offered:
+            filled = json.loads(text)
+            filled["tier"] = tier
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["tier"], tier)
+        refused = self.cli(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="low", models=printed,
+            available_steps=steps))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("model revert refused", refused.stderr)
+        self.assertIn("sol-v1 to sol-v3", refused.stderr)
+
     def test_restricted_current_advisor_template_offers_only_reachable_levels(self):
         """r5el/F-C1a-1: a Codex advisor run prepared with sol-only models and step [0]
         must offer only <medium> (complexity <low|medium>); every offered level must
