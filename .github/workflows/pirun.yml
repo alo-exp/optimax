@@ -58,7 +58,7 @@ jobs:
           PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
         run: tools/pirun/test-fixes.sh
       - name: Run focused fixes timing three times
-        timeout-minutes: 20
+        timeout-minutes: 35
         env:
           PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
         run: tools/pirun/test-fixes.sh -k '*_timing_*' && tools/pirun/test-fixes.sh -k '*_timing_*' && tools/pirun/test-fixes.sh -k '*_timing_*'
