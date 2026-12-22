@@ -177,6 +177,17 @@ def track_ladder(version, platform, role, tier=None):
 _EXECUTOR_TEMPLATE_TIERS = ("low", "medium", "high", "design")
 
 
+def model_values_ok(models):
+    """Whether every value of a `models` map is a model id `prepare` accepts: a string,
+    non-empty after stripping, at most 4096 characters -- the same rule as
+    `performance._string`, applied to every family, not only those at a listed step.
+    The templates and `prepare` share this one rule, so a tier is offered only when
+    `prepare` run now with exactly the printed models and steps would accept it."""
+    return isinstance(models, dict) and all(
+        isinstance(value, str) and value.strip() and len(value) <= 4096
+        for value in models.values())
+
+
 def _prepareable_executor_tiers(host, models, steps, policy_version, floors):
     """The ordinary tiers (low, medium, high) that `prepare` accepts with exactly these
     models and steps on `host` under `policy_version`, in that order: every step is an
@@ -189,6 +200,8 @@ def _prepareable_executor_tiers(host, models, steps, policy_version, floors):
         return []
     if len(set(steps)) != len(steps):
         return []
+    if not model_values_ok(models):
+        return []
     tiers = []
     for tier in ("low", "medium", "high"):
         ladder = track_ladder(policy_version, host, "executor", tier)
@@ -197,10 +210,6 @@ def _prepareable_executor_tiers(host, models, steps, policy_version, floors):
         if max(steps) < floors[host][tier]:
             continue
         if any(ladder[step][0] not in models for step in steps):
-            continue
-        # `prepare` also requires every listed family's model id to be a nonempty string.
-        if any(not isinstance(models[ladder[step][0]], str) or not models[ladder[step][0]].strip()
-               for step in steps):
             continue
         tiers.append(tier)
     return tiers
@@ -242,7 +251,7 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
     latest = executor_runs[-1] if executor_runs else None
     models = latest.get("models") if latest is not None else None
     host = platform if platform is not None else (latest.get("platform") if latest is not None else None)
-    if isinstance(models, dict) and host in ("claude", "codex"):
+    if isinstance(models, dict) and host in ("claude", "codex") and model_values_ok(models):
         tiers = [tier for tier in _EXECUTOR_TEMPLATE_TIERS
                  if {family for family, _effort in track_ladder(policy_version, host, "executor", tier)} <= models.keys()]
         if tiers:
@@ -270,12 +279,8 @@ def _prepareable_advisor_levels(host, models, steps, policy_version):
         return []
     if any(ladder[step][0] not in models for step in steps):
         return []
-    if any(not isinstance(models[ladder[step][0]], str) or not models[ladder[step][0]].strip()
-           for step in steps):
-        return []
-    # `prepare` also requires every listed family's model id to be a nonempty string,
-    # validated for all model values, not only those at a listed step.
-    if any(not isinstance(value, str) or not value.strip() for value in models.values()):
+    # `prepare` validates every model value, not only those at a listed step.
+    if not model_values_ok(models):
         return []
     return [level for level in _ADVISOR_TEMPLATE_LEVELS if max(steps) >= ADVICE_FLOORS[level]]
 
@@ -317,7 +322,7 @@ def advisor_template(runs, platform=None, policy_version=POLICY_VERSION):
     latest = advisor_runs[-1] if advisor_runs else None
     models = latest.get("models") if latest is not None else None
     host = platform if platform is not None else (latest.get("platform") if latest is not None else None)
-    if isinstance(models, dict) and host in ("claude", "codex"):
+    if isinstance(models, dict) and host in ("claude", "codex") and model_values_ok(models):
         ladder = track_ladder(policy_version, host, "advisor")
         if {family for family, _effort in ladder} <= models.keys():
             return models, None, "<medium|high|super_high>", "<low|medium|high|super_high>"

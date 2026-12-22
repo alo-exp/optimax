@@ -145,7 +145,7 @@ print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, track_ladder,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_values_ok, track_ladder,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -154,7 +154,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, track_ladder,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_values_ok, track_ladder,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -252,7 +252,7 @@ def _validate_mode(platform, mode):
 
 def _validate_model_values(models):
     """Every value of a prepare request's `models` is a model id string, also those of families no rung uses."""
-    if isinstance(models, dict):
+    if isinstance(models, dict) and not model_values_ok(models):
         for family, value in models.items():
             _string(value, "models[%s]" % family)
 
