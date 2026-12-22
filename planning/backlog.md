@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 16 | 0 | 0 | 16 |
-| S4 Low | 28 | 185 | 5 | 218 |
+| S4 Low | 28 | 181 | 5 | 214 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -1477,20 +1477,6 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Problem:** The paragraph names all three one-line templates with no legacy exception. A legacy id gets no prepare one-line template.
 - **Fix:** Add the legacy exception to that sentence. Add a doc test scoped to the paragraph.
 
-### L160. Executor case 2 offers empty model ids (S4)
-
-- **Source:** `r6e0/F-C1a-2`
-- **Where:** `skills/optimax/scripts/ladder.py:245-249`; `skills/optimax/scripts/performance.py:253-257`
-- **Problem:** The fallback checks only family keys, not whether ids are nonempty. Models with empty ids can be offered, and `prepare` refuses them.
-- **Fix:** Require nonempty string values in case 2 as in case 1. Add a ladder test with empty covering values falling back to placeholders.
-
-### L161. Advisor case 2 offers empty model ids (S4)
-
-- **Source:** `r6el/F-C1a-1`
-- **Where:** `skills/optimax/scripts/ladder.py:320-323`; `skills/optimax/scripts/ladder.py:278`
-- **Problem:** Advisor case 2 checks only key coverage while case 1 checks every value. Empty ids are prefilled that `prepare` rejects.
-- **Fix:** Apply the same all-values check in case 2. Add an advisor template test with empty covering values.
-
 ### L162. Receipt folder-count test depends on scandir order (S4)
 
 - **Source:** `r6el/F-C1a-2`
@@ -1533,13 +1519,6 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Problem:** The helper looks only at rows whose event type is exactly session or launch. A cut launch row with a garbled event type but session data is missed.
 - **Fix:** Inspect discarded row data even when the event type column is garbled. Add a damaged `off` test asserting a null result.
 
-### L168. Advisor case 1 omits the 4096-character model cap (S4)
-
-- **Source:** `r6emd/F-C1a-3`
-- **Where:** `skills/optimax/scripts/ladder.py:278-279`; `skills/optimax/scripts/performance.py:186-187`; `skills/optimax/references/calculator.md:64`
-- **Problem:** The all-values check tests only nonempty strings. An over-long hand-written id is offered and `prepare` refuses it.
-- **Fix:** Add the 4096-character cap to the all-values check. Add an advisor test with an over-long unlisted value.
-
 ### L169. Heredoc scanner skips helper functions (S4)
 
 - **Source:** `r6emd/F-C1b-2`
@@ -1553,14 +1532,6 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_doc_commands.py:4595-4601`; `skills/optimax/scripts/performance.py:349`; `skills/optimax/scripts/performance.py:3159-3160`
 - **Problem:** The test only checks that two strings appear anywhere in the file. Removing or inverting the legacy conditions would still pass.
 - **Fix:** Scope the assertions to the receipt command builder and the refusal fallback. Assert their legacy conditions.
-
-### L171. Executor case 1 omits the 4096-character model cap (S4)
-
-- **Source:** `r6ehi/F-P1-1`
-- **Also found by:** round 6 High rung (`r6ehi/F-C1a-1`).
-- **Where:** `skills/optimax/scripts/ladder.py:202-204`; `skills/optimax/scripts/performance.py:186-187`; `skills/optimax/references/calculator.md:64`
-- **Problem:** A listed-step model id is checked only for nonemptiness. An over-long id is offered and `prepare` refuses it under the 4096 cap.
-- **Fix:** Add the length cap to the listed-step check. Add an executor test with an over-long listed id.
 
 ### L172. Unverified notice points to a `receipt_command` off status does not print (S4)
 
