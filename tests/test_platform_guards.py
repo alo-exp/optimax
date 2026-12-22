@@ -926,12 +926,42 @@ class MustPassNeverSkipsTests(unittest.TestCase):
 class FakeGitCannotRunTests(unittest.TestCase):
     """Where the fake git cannot be started, a test about git must fail or skip: it never passes by seeing nothing."""
 
-    def test_no_fake_git_test_passes_when_git_cannot_start(self):
+    def run_positive_control_on_this_host(self):
         SpacedTemporaryPathTests().check_fake_scripts_work_under_spaced_temporary_parent()
         for target in FAKE_GIT:
             with self.subTest(test=label(target)):
                 found = outcome(run_isolated(*target, git_fails=True))
                 self.assertTrue(found.startswith(("failure", "skipped")), "%s passed vacuously: %s" % (label(target), found))
+
+    def test_no_fake_git_test_passes_when_git_cannot_start(self):
+        self.run_positive_control_on_this_host()
+
+    def test_positive_control_skips_when_its_targets_cannot_run_on_this_host(self):
+        # B3: the positive control above (SpacedTemporaryPathTests at :736, run here as
+        # its control) asserts "passed" for its targets. Where a target cannot run on
+        # this host (Windows: the fake git is a POSIX shell script; no git on PATH for
+        # a git-gated target; a long-path host), the control must skip with a host-limit
+        # reason, never fail. A ("passed",) guard list may not accept that skip.
+        def skipped_targets(module, cls, method, **kwargs):
+            fake = unittest.TestResult()
+            fake.skipped.append((unittest.TestCase(), "host cannot run %s: the fake git is a POSIX shell script"
+                                 % label((module, cls, method))))
+            return fake
+
+        def located_control():
+            case = FakeGitCannotRunTests("run_positive_control_on_this_host")
+            result = unittest.TestResult()
+            unittest.TestSuite([case]).run(result)
+            return result
+
+        # A spaced target that cannot run here surfaces as "skipped" from run_isolated.
+        with mock.patch.object(sys.modules[__name__], "run_isolated", skipped_targets):
+            found = located_control()
+        reason = "; ".join(text for _, text in found.skipped)
+        self.assertEqual(outcome(found), "skipped",
+                         "positive control on a host where its targets skip: %s" % outcome(found))
+        self.assertIn("host cannot run", reason)
+        self.assertIn("POSIX shell script", reason)
 
 
 # ---------------------------------------------------------------------------------------------------------------- static
