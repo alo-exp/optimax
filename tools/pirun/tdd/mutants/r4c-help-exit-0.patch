@@ -1,0 +1,11 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -85,7 +85,7 @@
+ os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+ fi
+ unset PIRUN_REEXEC
+-usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
++usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 0; }
+ now() { date -u +%FT%TZ; }
+ abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
+ 

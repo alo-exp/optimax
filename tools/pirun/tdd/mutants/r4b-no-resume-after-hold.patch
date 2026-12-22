@@ -1,0 +1,11 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -779,7 +779,7 @@
+     echo "try $k ended on ${code:-a hold}; hold until $(iso_of_epoch $end_e) (capacity) $(now)" >> "$OUT.model"
+     rec running $k "" "" "$HOLDS" "$HELD"
+     hold_sleep $wait_e $end_e
+-    k=$((k+1)); continue
++    NEXT=fresh; k=$((k+1)); continue
+   fi
+   USED=$((USED+1))
+   if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && [ -n "$FL" ] && m=$(printf '%s\n' "$FL" | grep -Eo -m1 -e "$RETRY" | head -1) && [ -n "$m" ]; then

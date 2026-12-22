@@ -1,10 +1,10 @@
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -279,7 +279,7 @@
-             if _held:
+@@ -302,7 +302,7 @@
                  try: os.rmdir(_g)
                  except OSError: pass
--    _rerr = report(p, extract)
+     if extract and not _still_owner(p, pid): sys.exit()
+-    _rerr = report(p, extract, pid)
 +    _rerr = None
      if not _still_owner(p, pid): sys.exit()
      ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)

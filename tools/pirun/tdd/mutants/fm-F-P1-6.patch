@@ -1,6 +1,6 @@
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -91,7 +91,7 @@
+@@ -89,7 +89,7 @@
  now() { date -u +%FT%TZ; }
  abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
  
@@ -9,12 +9,12 @@
  QUEUED= PARSEERR=
  while [ $# -gt 0 ]; do
    case $1 in --) shift; break;; -h|--help) usage;; esac
-@@ -316,7 +316,7 @@
+@@ -362,7 +362,7 @@
  [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
  [ "$HOLD" -ge 1 ] || usage "--hold must be at least 1"
  [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
--SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
-+:
+-SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
++SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD")
  EXTRA=("$@")
  HOLDX=$HOLDON   # an explicit --hold-on (the .model "try K" format depends on it)
  [ -z "$HOLDON" ] && [ "${PIHOLDDEFAULT:-1}" != 0 ] && HOLDON='"finalError":"(429.*resets at|503.*all targets were skipped)'

@@ -1,0 +1,11 @@
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -343,7 +343,7 @@
+     rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; trap - EXIT; exit 125; }
+   fi
+   echo $$ > "$OUT.lock/pid"
+-  rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT".report.md.*.tmp "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
++  rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT".report.md.*.tmp "$OUT.events.jsonl" "$OUT.stderr" "$OUT.child"
+   REPORT=$(abs "$REPORT")
+   case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
+   [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
