@@ -1036,6 +1036,14 @@ class ClaudeUnscoredTests(GuardCase):
         offered = example["tier"].strip("<>").split("|")
         self.assertNotIn("low", offered)
         self.assertEqual(offered, ["medium", "high", "design"])
+        # The _scan histories must also see the design track `prepare`
+        # counts (QA09-A3-case2-design): no design history means the
+        # design tier's own revert goes unjudged in case 2.
+        scan = _guard_module._scan(self.ledger("alice").read_text(encoding="utf-8"), SESSION, ())
+        entry = scan.histories.get(("codex", "design"))
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry[1].get("sol"), ["sol-v1", "sol-v1"])
+        self.assertEqual(entry[1].get("astra"), ["astra-v1", "astra-v1"])
         for tier in offered:
             filled = dict(example, tier=tier,
                           available_steps=list(range(len(track_ladder(POLICY_VERSION, "codex", "executor", tier)))))
@@ -1045,14 +1053,6 @@ class ClaudeUnscoredTests(GuardCase):
         with self.assertRaises(ValueError) as caught:
             engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
         self.assertIn("model revert refused", str(caught.exception))
-        # The _scan histories must also see the design track `prepare`
-        # counts (QA09-A3-case2-design): no design history means the
-        # design tier's own revert goes unjudged in case 2.
-        scan = _guard_module._scan(self.ledger("alice").read_text(encoding="utf-8"), SESSION, ())
-        entry = scan.histories.get(("codex", "design"))
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry[1].get("sol"), ["sol-v1", "sol-v1"])
-        self.assertEqual(entry[1].get("astra"), ["astra-v1", "astra-v1"])
         # Every printer routes through `ladder.accept`: refusing every
         # check leaves the guard with placeholders, never the full
         # case-2 offer above.
@@ -1066,7 +1066,7 @@ class ClaudeUnscoredTests(GuardCase):
                       if data.get("session") == SESSION]
             refused_example = json.loads(_guard_module._example("codex", mining, scan))
             self.assertEqual(refused_example["models"], {"<family>": "<model id>"})
-            self.assertNotIn("low", refused_example["tier"].strip("<>").split("|"))
+            self.assertEqual(refused_example["tier"], "<low|medium|high|design>")
         finally:
             _ladder_module.accept = _guard_real_accept
 

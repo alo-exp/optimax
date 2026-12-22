@@ -2689,11 +2689,19 @@ class TemplateTests(ControllerCase):
         v2 = {"terra": "terra-v2", "sol": "sol-v2", "astra": "astra-v1"}
         self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
         self.ok(self.root, "u1", "s1", "prepare", request=dict(
-            platform="codex", role="executor", tier="design", models=v2,
-            available_steps=[0, 1, 2]))
-        self.ok(self.root, "u1", "s1", "prepare", request=dict(
             platform="codex", role="executor", tier="design", models=v1,
-            available_steps=[0, 1, 2], allow_model_revert=True))
+            available_steps=[0, 1, 2]))
+        engine = Engine(self.root, "u1")
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            previous = state["tracks"][("codex", "executor", "design")]
+            payload = engine._transition_payload("codex", "executor", "design", 0, v2, [0, 1, 2],
+                                                  "model_version_changed", previous,
+                                                  performance.POLICY_VERSION, "medium",
+                                                  "design-move-epoch")
+            engine._append(rows, "transition", payload)
+            engine._commit(rows, access)
         template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
         _, text = self.body(template)
         self.assertIn(json.dumps(v1, sort_keys=True, separators=(",", ":")), text)
@@ -2724,7 +2732,7 @@ class TemplateTests(ControllerCase):
             state = engine._state(rows)
             templates = engine._templates("s1", state, "codex", windows=False, rows=rows)
             _head, body = self.body(templates["prepare_template"])
-            refused_body = json.loads(body)
+            refused_body = json.loads(body.replace("[<supported rung indices>]", "[]"))
             self.assertEqual(refused_body["models"], {"<family>": "<model id>"})
             self.assertEqual(refused_body["tier"], "<low|medium|high|design>")
         finally:

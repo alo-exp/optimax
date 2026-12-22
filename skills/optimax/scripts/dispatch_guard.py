@@ -148,11 +148,11 @@ import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
-    from .ladder import POLICY_VERSION, executor_template, family_history
+    from .ladder import POLICY_VERSION, accept, executor_template, family_history
     from .run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from ladder import POLICY_VERSION, executor_template, family_history
+    from ladder import POLICY_VERSION, accept, executor_template, family_history
     from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
@@ -923,7 +923,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             if role_at is None or row[role_at] != "executor":
                 continue
             tier = row[tier_at] if tier_at is not None else None
-            if tier_at is not None and tier not in ("low", "medium", "high"):
+            if tier_at is not None and tier not in ("low", "medium", "high", "design"):
                 continue
             platform = row[header.index("platform")] if "platform" in header else None
             if platform not in ("claude", "codex"):
@@ -937,7 +937,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                 result.flag(reader.line_num, bool(mine.search(raw)))
                 continue
             if tier_at is None:
-                if data.get("role") != "executor" or data.get("tier") not in ("low", "medium", "high") \
+                if data.get("role") != "executor" or data.get("tier") not in ("low", "medium", "high", "design") \
                         or data.get("platform") not in ("claude", "codex"):
                     continue
                 tier, platform = data["tier"], data["platform"]
@@ -971,7 +971,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             keep = row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw)
             track_launch = (role_at is not None and row[role_at] == "executor"
                             and "platform" in header and row[header.index("platform")] in ("claude", "codex")
-                            and (tier_at is None or row[tier_at] in ("low", "medium", "high")))
+                            and (tier_at is None or row[tier_at] in ("low", "medium", "high", "design")))
             if keep or track_launch:
                 try:
                     data = json.loads(raw)
@@ -987,7 +987,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     result.launches[row[ident]] = data
                     result.launched[row[ident]] = row[stamp_at]
                 if track_launch and data.get("role") == "executor" \
-                        and data.get("tier") in ("low", "medium", "high") \
+                        and data.get("tier") in ("low", "medium", "high", "design") \
                         and data.get("platform") in ("claude", "codex"):
                     platform, tier = data["platform"], data["tier"]
                     _record_row(result, platform, tier, data)
@@ -1593,37 +1593,39 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
     raise _Allow
 
 def _example_track_views(host, runs, scan):
-    """The rung + revert views `_example` proves case-1 tiers against, or (None, None).
+    """The rung + revert views `_example` proves tiers against, or (None, None).
 
     `runs` are this session's Executor launches on `host` (the same list
-    `executor_template` sees). When `scan` is None or damaged, or there is no
-    current-policy ordinary run to print steps from, no view is built. Otherwise
-    each ordinary tier maps to the last transition/launch step `_scan` kept for
-    that tier on this host across all sessions (current policy only), or None
-    when the scan kept none -- a tier with only older-policy rows, or a damaged
-    scan, is then left out rather than offered on steps alone -- and to
-    `(step, current_ids, history)` from the same rows, so a tier whose printed
-    model id would revert its own track is likewise left out."""
+    `executor_template` sees). When `scan` is None or damaged, no view is
+    built (the fail-open example). Otherwise each tier the template can
+    offer -- the ordinary tiers and `design` (QA09-A3-case2-design) --
+    maps to the last transition/launch step `_scan` kept for that tier on
+    this host across all sessions (current policy only; `design` keeps
+    its step for the history view but is never offered in case 1), or
+    None when the scan kept none, and to `(step, current_ids, history)`
+    from the same rows, so a tier whose printed model id would revert
+    its own track is left out. Views are built in case 2 as well as
+    case 1: with no current ordinary run to print steps from, the
+    template judges only the printed models against these views (never
+    the rung for placeholder steps), exactly as status does. A tier
+    whose only scanned rows are older-policy is unknown (its step is
+    None, never fresh), because the guard cannot see retirement."""
     if scan is None or getattr(scan, "damaged", False):
         return None, None
     if host not in ("claude", "codex"):
-        return None, None
-    printed = None
-    for run in reversed(runs):
-        if run.get("policy_version") == POLICY_VERSION and run.get("tier") != "design":
-            printed = run.get("available_steps")
-            break
-    if printed is None:
         return None, None
     tracks = getattr(scan, "tracks", None) or {}
     histories = getattr(scan, "histories", None) or {}
     payloads_by_track = getattr(scan, "payloads", None) or {}
     if not isinstance(payloads_by_track, dict):
         payloads_by_track = {}
-    steps_view = {(tier): tracks[(host, tier)] for tier in ("low", "medium", "high")
-                  if (host, tier) in tracks}
+    if not isinstance(tracks, dict):
+        tracks = {}
+    if not isinstance(histories, dict):
+        histories = {}
+    steps_view = {}
     views = {}
-    for tier in ("low", "medium", "high"):
+    for tier in ("low", "medium", "high", "design"):
         payloads = payloads_by_track.get((host, tier)) or []
         if (host, tier) not in tracks:
             if isinstance(payloads, tuple) and len(payloads) == 2:
@@ -1638,11 +1640,12 @@ def _example_track_views(host, runs, scan):
             # The scan kept this tier's rows (any policy -- its history is
             # `prepare`'s history) but no current-policy step for it: the
             # tier is unknown, so it is left out below, never offered as
-            # fresh (r7el/F-C1b-1). The guard cannot see retirement.
+            # fresh. The guard cannot see retirement.
             steps_view[tier] = None
             current_ids, history = _history_view(host, tier, payloads) or ({}, {})
             views[tier] = (None, current_ids, history)
             continue
+        steps_view[tier] = tracks[(host, tier)]
         got = histories.get((host, tier)) if isinstance(histories, dict) else None
         if got is None:
             # A scan built by hand (or before payloads were kept): derive the
@@ -1666,6 +1669,9 @@ def _example(host, mine, scan=None):
     # history (r6exh/F-C1a-1): when a scan is given, a tier whose last current-policy step is
     # unknown, older-policy only, or damaged is left out, as is a tier whose printed model id the
     # track already left, because `prepare` recomputes from -- and refuses a revert on -- that track.
+    # Case 2 (no qualifying current ordinary run) proves the printed models the same way
+    # (QA09-A3-case2-design), `design` included: the views are built either way and judged
+    # through `ladder.accept`, never the rung for placeholder steps.
     runs = [data for _, data in mine if data.get("platform") == host and data.get("role") == "executor"]
     steps_view, views = _example_track_views(host, runs, scan)
     models, steps, tiers = executor_template(runs, host, POLICY_VERSION, steps_view, views)

@@ -205,7 +205,7 @@ class LadderTests(unittest.TestCase):
                 (full, None, "<medium|high|design>"))
             self.assertEqual(
                 ladder.executor_template([ordinary], "codex",
-                                         current_steps={"low": 0, "medium": 0, "high": 0},
+                                         current_steps={"low": 0, "medium": 1, "high": 2},
                                          track_views={"low": (0, {"terra": "terra-v1", "sol": "sol-v1"},
                                                               {"terra": ["terra-v1"],
                                                                "sol": ["sol-v1"]})}),

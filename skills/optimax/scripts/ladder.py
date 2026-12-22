@@ -213,73 +213,98 @@ def model_revert(requested, current, history):
                for earlier in history or ())
 
 
-def _current_rung_prepareable(host, tier, steps, policy_version, floors, current_steps):
-    """Whether a provisional track at `tier`'s current step accepts exactly `steps`.
+def _accept_prepareable(host, tier, models, steps, policy_version, view, current_step_marker):
+    """Whether `ladder.accept` accepts this tier with exactly `models`/`steps`.
 
-    `current_steps` maps a tier to its current rung step (see `executor_template`);
-    None means no track state is known, so the historical step/floor checks alone
-    decide (the 17 `_templates` callers that pass state only, and run-only callers).
-    A tier absent from the mapping, or mapped to None, cannot be proved: `prepare`
-    would recompute from that tier's own track (or its retired v6 track), and a
-    current rung outside `steps` with no higher supported rung is refused at
-    `recommend`. The check is `recommend` itself on a provisional track at the
-    tier's current step, with the printed steps and the tier floor -- exactly the
-    call that raises "current rung unavailable and no supported higher rung"."""
-    if current_steps is None:
+    The one acceptance rule the templates share with `prepare` (QA09-A3-
+    case2-design): cases 1 and 2, ordinary tiers and `design` alike, are
+    judged by calling `accept` itself -- never a second hand-rolled copy
+    of its revert/rung rule -- so a tier is offered only when `prepare`
+    with the printed models and steps would accept it. `view` is the
+    tier's track view (`accept`'s form: None/"unknown" fresh or
+    unprovable, a live `(step, current_ids, history)`, or
+    `("retired", source)`), or "absent" when the caller passed no views.
+    `current_step_marker` is the tier's entry in `current_steps` (the
+    same "absent" sentinel when no steps view was passed): case 1 judges
+    the rung because its steps are printed, case 2 never judges the rung
+    for placeholder steps. The checks, in order:
+
+    * no view at all (run-only callers): only the fresh-track
+      recommendation at the tier floor on the printed steps -- the
+      historical step/floor checks in `_prepareable_executor_tiers`
+      already proved the floor reachable, and placeholder steps in
+      case 2 are judged on every supported rung (ADV-R8 section 5);
+    * a view mapped to None, or a live view whose step cannot be proved
+      in case 1: left out rather than offered;
+    * otherwise `accept` on the view (a retired view gets no revert
+      check, exactly as `prepare`; a live view's revert over every
+      printed family runs first, then its rung from the current step).
+    """
+    if current_step_marker == "absent" and view == "absent":
+        try:
+            accept(None, "executor", host, tier, models, list(steps),
+                   version=policy_version)
+        except (ValueError, KeyError, TypeError, IndexError):
+            return False
         return True
-    if tier not in current_steps:
-        return True  # fresh tier: `prepare` starts at the floor, which the checks above proved
-    step = current_steps[tier]
-    if type(step) is not int:
-        return False
-    try:
-        recommend({"track": {"platform": host, "role": "executor", "tier": tier,
-                             "step": step, "model_id": "validation", "epoch": "validation"},
-                   "available_steps": list(steps), "assessments": [],
-                   "policy_version": policy_version})
-    except ValueError:
-        return False
-    return True
-
-
-def _model_revert_prepareable(tier, models, track_views):
-    """Whether no printed model id reverts `tier`'s own track.
-
-    `track_views` maps a tier to `(step, current_ids, history)` for a live
-    track, or `("retired", source)` for a tier that has only a retired track
-    (see `executor_template`); None means no track state is known, so the
-    check cannot fire (run-only callers keep the historical checks alone).
-    A tier absent from the mapping is fresh -- nothing to revert -- except
-    that a retired v6 track mapped to None cannot be proved and is left out,
-    as `prepare` would recompute from it. A retired view is never a revert:
-    `prepare` applies the revert check only when a live track exists, so a
-    flip back to an id the retired track held is not refused there and must
-    not be left out here (its rung is judged from `current_steps` in case 1,
-    and not judged for placeholder steps in case 2). For a live track, every
-    printed family is judged against that family's current id and history
-    with `model_revert`, the same comparison `prepare` refuses. Judges the
-    printed models in cases 1 and 2 alike, `design` included: a tier whose
-    printed id reverts its own live track is left out, or the template falls
-    through to case 3 when none is left."""
-    if track_views is None:
-        return True
-    if tier not in track_views:
-        return True  # fresh tier: `prepare` starts a new track, nothing to revert
-    view = track_views[tier]
     if view is None:
-        return False  # retired tier that cannot be proved: left out rather than offered
+        return False
+    if view == "absent":
+        # No track view was passed for this tier: in case 1 its rung is
+        # judged from `current_steps` alone when track views were given
+        # at all (a tier absent from them cannot be proved, exactly as
+        # a tier mapped to None), else the historical checks above
+        # alone decide; in case 2 (placeholder steps, no rung to judge)
+        # the tier is fresh -- nothing to revert. Either way the rung
+        # still goes through `accept` when a current step is present.
+        if type(current_step_marker) is int:
+            try:
+                accept((current_step_marker, {}, {}), "executor", host, tier, models,
+                       list(steps), version=policy_version)
+            except (ValueError, KeyError, TypeError, IndexError):
+                return False
+            return True
+        if current_step_marker == "absent":
+            return True
+        return False
     if isinstance(view, tuple) and len(view) == 2 and view[0] == "retired":
-        # No revert check on a retired track, exactly as `prepare` (via
-        # `accept`): the tier is offered when its rung can be prepared.
-        return isinstance(view[1], dict)
-    current_ids, history = view[1], view[2]
+        if not isinstance(view[1], dict):
+            return False
+        # No revert check on a retired track, exactly as `prepare`; the
+        # rung is the migrated step, judged in case 1 (printed steps)
+        # and never for placeholder steps in case 2.
+        if current_step_marker == "absent":
+            return True
+        try:
+            accept(view, "executor", host, tier, models, list(steps),
+                   version=policy_version)
+        except (ValueError, KeyError, TypeError, IndexError):
+            return False
+        return True
+    # A live view: (step, current_ids, history).
+    try:
+        step, current_ids, history = view
+    except (TypeError, ValueError):
+        return False
     if not isinstance(current_ids, dict) or not isinstance(history, dict):
         return False
-    for family, requested in models.items():
-        if family not in current_ids:
-            continue  # `prepare` judges only families the track already stored
-        if model_revert(requested, current_ids[family], history.get(family, ())):
+    live_step = step if type(step) is int else current_step_marker
+    if current_step_marker == "absent":
+        # Case 2: judge the printed models (the revert) on every
+        # supported rung; the rung itself is never judged for
+        # placeholder steps.
+        try:
+            accept((live_step, current_ids, history), "executor", host, tier, models,
+                   list(range(len(track_ladder(policy_version, host, "executor", tier)))),
+                   version=policy_version)
+        except (ValueError, KeyError, TypeError, IndexError):
             return False
+        return True
+    try:
+        accept((live_step, current_ids, history), "executor", host, tier, models,
+               list(steps), version=policy_version)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return False
     return True
 
 
@@ -309,9 +334,9 @@ def _prepareable_executor_tiers(host, models, steps, policy_version, floors, cur
             continue
         if any(ladder[step][0] not in models for step in steps):
             continue
-        if not _current_rung_prepareable(host, tier, steps, policy_version, floors, current_steps):
-            continue
-        if not _model_revert_prepareable(tier, models, track_views):
+        if not _accept_prepareable(host, tier, models, steps, policy_version,
+                                   "absent" if track_views is None else track_views.get(tier, "absent"),
+                                   "absent" if current_steps is None else current_steps.get(tier, "absent")):
             continue
         tiers.append(tier)
     return tiers
@@ -325,7 +350,7 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
     that platform (already filtered runs pass None). `current_steps`, when given, maps
     each ordinary tier to the step its track currently sits at on this ledger (None for
     a tier with no provable current track); case 1 then offers a tier only when
-    `recommend` on a provisional track at that step accepts the printed steps, which is
+    `ladder.accept` on that tier's track accepts the printed steps, which is
     the rung `prepare` recomputes from. `track_views`, when given, maps each offered
     tier (`low`, `medium`, `high`, `design`) to `(step, current_ids, history)` for
     that tier's own live track on this ledger, or `("retired", source)` when the
@@ -372,7 +397,11 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
     if isinstance(models, dict) and host in ("claude", "codex") and model_values_ok(models):
         tiers = [tier for tier in _EXECUTOR_TEMPLATE_TIERS
                  if {family for family, _effort in track_ladder(policy_version, host, "executor", tier)} <= models.keys()
-                 and _model_revert_prepareable(tier, models, track_views)]
+                 and _accept_prepareable(host, tier, models,
+                                         list(range(len(track_ladder(policy_version, host, "executor", tier)))),
+                                         policy_version,
+                                         "absent" if track_views is None else track_views.get(tier, "absent"),
+                                         "absent")]
         if tiers:
             return models, None, "<%s>" % "|".join(tiers)
     return {"<family>": "<model id>"}, None, "<low|medium|high|design>"
