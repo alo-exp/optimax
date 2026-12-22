@@ -508,6 +508,48 @@ class DashSessionCommandTests(unittest.TestCase):
                 patch.object(_hostcase, "is_windows", return_value=True):
             self.check_printed_commands_parse_with_performance_py()
 
+    def test_a_synthetic_long_root_prints_the_placeholder_without_a_long_path(self):
+        # The >300 branch needs no real long directory: a synthetic root string is long
+        # enough for _shell_path to substitute <project-root>, and the short real root
+        # below stands in for the placeholder when the command actually runs. This is the
+        # HOST_QUOTING long-root case that needs no skip at all, so it passes on a
+        # Windows host without long-path support too.
+        synthetic_root = "/" + "a" * 320
+        self.assertGreater(len(synthetic_root), 300)
+        text = performance._ready_command(synthetic_root, "-abc", "claude")("bob")
+        self.assertIn("<project-root>", text)
+        self.assertNotIn(synthetic_root, text)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            command = [str(root) if arg == '<project-root>' else arg for arg in _hostcase.split(text)]
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                  env=dict(os.environ, HOME=directory))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout)["session"], "-abc")
+            engine = Engine(root, "bob")
+            state = engine._state(engine._load())
+            real_root = engine.root
+            engine.root = synthetic_root
+            try:
+                template = engine._templates("-abc", state, "claude", windows=False)["assess_json_template"]
+            finally:
+                engine.root = real_root
+            self.assertIn("--root '<project-root>'", template)
+            self.assertNotIn(synthetic_root, template)
+            with patch.object(_hostcase, "is_windows", return_value=False):
+                command = _hostcase.split(template)
+            replacements = {'<project-root>': str(root), '<run_id>': 'r', '<integer 0-5>': '5',
+                            '<model id from the receipt>': 'm', '<effort from the receipt>': 'high',
+                            '<agent or thread id>': 'a', '<true|false>': 'true'}
+            for index, arg in enumerate(command):
+                for placeholder, value in replacements.items():
+                    arg = arg.replace(placeholder, value)
+                command[index] = arg
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                  env=dict(os.environ, HOME=directory))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('unknown run_id', done.stderr)  # parsed and reached the controller
+
     def test_long_root_mkdir_winerror_skips_instead_of_erroring(self):
         """On Windows without long-path support the long mkdir fails before the >300 branch can run;
         it must skip (winerror 3/206), mirroring tests/test_activation_user.py, not error."""
