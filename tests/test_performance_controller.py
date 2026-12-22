@@ -3153,6 +3153,180 @@ class A0OfferParityTests(ControllerCase):
                               "printer %s never hit case %d" % (printer, case))
         self.assertTrue(self._left_out, "no shape left a tier out in executor case 1")
 
+class PrepareCharacterisationPins(ControllerCase):
+    """ADV-R8 section 4 pins (QA01-pins): retrospective characterisation of
+    prepare behaviour that is green on C42r1 and must not move while prepare
+    is later refactored behind one shared acceptance check (QA02-A1-extract).
+    These pin current behaviour; they are not a red cycle. Each pin is
+    mutation-sensitive: see the run report for the one-line mutations that
+    make it fail in a scratch copy.
+
+    P1: a flip back to an id the retired track held is NOT refused
+    (calculator.md: the revert check needs a live track, so it does not apply
+    to the first prepare after a retirement).
+    P2: a request that is both a revert and has its current rung unavailable
+    gets "model revert refused" (the revert check runs before the rung
+    recommendation).
+    P3: a refused prepare on an unadopted v6 ledger writes no adoption rows,
+    on the migration-refusal path and on the revert path.
+    P4: a refused Advisor request appends no advisor_context row.
+    """
+
+    V6_CODEX = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+    V6_CODEX_TERRA2 = {"terra": "terra-v2", "sol": "sol-v1", "astra": "astra-v1"}
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / "proj"
+        self.root.mkdir()
+        self.engine = Engine(self.root, "u1")
+
+    def _rows(self):
+        with self.engine.path.open(newline="", encoding="utf-8") as stream:
+            return [dict(row, data=json.loads(row["data"])) for row in csv.DictReader(stream)]
+
+    def _event_types(self):
+        return [row["event_type"] for row in self._rows()]
+
+    def _seed_v6_codex_low(self, second_models=None):
+        """Commit a v6 codex low track at step 0 on `second_models` (or V6_CODEX),
+        with a first generation on V6_CODEX retained in its history."""
+        version = ladder.SIXTH_POLICY_VERSION
+        rows = []
+        self.engine._append(rows, "metadata", dict(root=str(self.engine.root), user_id=self.engine.user,
+                                                    policy_version=version))
+        self.engine._append(rows, "session", dict(session="s1", enabled=True,
+                                                  generation="gen-v6", source="explicit"))
+        first = self.engine._transition_payload("codex", "executor", "low", 0, self.V6_CODEX, [0],
+                                                "initial", None, version, "medium", "v6-low-ep1")
+        self.engine._append(rows, "transition", first)
+        self.engine._append(rows, "launch", dict(first, run_id="v6-low-1", session="s1",
+                                                 user_id=self.engine.user, session_generation="gen-v6",
+                                                 mode="direct", policy_version=version,
+                                                 models=self.V6_CODEX))
+        if second_models is not None:
+            second = self.engine._transition_payload("codex", "executor", "low", 0, second_models, [0],
+                                                     "model_version_changed", first, version, "medium",
+                                                     "v6-low-ep2")
+            self.engine._append(rows, "transition", second)
+            self.engine._append(rows, "launch", dict(second, run_id="v6-low-2", session="s1",
+                                                     user_id=self.engine.user, session_generation="gen-v6",
+                                                     mode="direct", policy_version=version,
+                                                     models=second_models))
+        self.engine._commit(rows)
+        return rows
+
+    def test_p1_flip_back_to_an_id_the_retired_track_held_is_not_refused(self):
+        self._seed_v6_codex_low(second_models=self.V6_CODEX_TERRA2)
+        result = self.engine.prepare("s1", "codex", "executor", "low", self.V6_CODEX, list(range(6)))
+        self.assertEqual(result["reason"], "policy_migrated")
+        self.assertEqual(result["model_id"], "terra-v1")
+        self.assertEqual(result["models"]["terra"], "terra-v1")
+        self.assertEqual(result["previous_epoch"], "v6-low-ep2")
+        self.assertNotEqual(result["epoch"], "v6-low-ep2")
+        self.assertEqual(self._event_types().count("policy_adoption"), 1)
+        # The exemption is narrow: the fresh track now lives on terra-v1, so the
+        # id the retired track ended on (terra-v2) is refused as a revert of the
+        # live track, terra-v3 is a new first change, and flipping back to
+        # terra-v1 after that move is refused again.
+        with self.assertRaisesRegex(ValueError, "model revert refused: this track already moved from terra-v2 "
+                                                "to terra-v1"):
+            self.engine.prepare("s1", "codex", "executor", "low", self.V6_CODEX_TERRA2,
+                                list(range(6)))
+        moved = self.engine.prepare("s1", "codex", "executor", "low",
+                                    {"terra": "terra-v3", "sol": "sol-v1", "astra": "astra-v1"},
+                                    list(range(6)))
+        self.assertEqual(moved["reason"], "model_version_changed")
+        with self.assertRaisesRegex(ValueError, "model revert refused: this track already moved from terra-v1 "
+                                                "to terra-v3"):
+            self.engine.prepare("s1", "codex", "executor", "low", self.V6_CODEX, list(range(6)))
+
+    def test_p2_a_revert_with_the_current_rung_unavailable_is_refused_as_a_revert(self):
+        self.engine.set_enabled("s1", True)
+        first = self.engine.prepare("s1", "codex", "executor", "low",
+                                    {"terra": "terra-v1", "sol": "sol-v1"}, [5])
+        self.assertEqual((first["step"], first["family"]), (5, "sol"))
+        upgraded = self.engine.prepare("s1", "codex", "executor", "low",
+                                       {"terra": "terra-v1", "sol": "sol-v2"}, [5])
+        self.assertEqual(upgraded["reason"], "model_version_changed")
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused") as caught:
+            self.engine.prepare("s1", "codex", "executor", "low",
+                                {"terra": "terra-v1", "sol": "sol-v1"}, [0, 1, 2, 3, 4])
+        self.assertNotIn("current rung unavailable", str(caught.exception))
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        # Control: the same unavailable rung without a revert is refused for the rung.
+        with self.assertRaisesRegex(ValueError, "current rung unavailable and no supported higher rung"):
+            self.engine.prepare("s1", "codex", "executor", "low",
+                                {"terra": "terra-v1", "sol": "sol-v2"}, [0, 1, 2, 3, 4])
+        self.assertEqual(self.engine.path.read_bytes(), before)
+
+    def test_p3a_refused_migration_on_an_unadopted_v6_ledger_writes_no_adoption_rows(self):
+        version = ladder.SIXTH_POLICY_VERSION
+        rows = []
+        self.engine._append(rows, "metadata", dict(root=str(self.engine.root), user_id=self.engine.user,
+                                                    policy_version=version))
+        self.engine._append(rows, "session", dict(session="s1", enabled=True,
+                                                  generation="gen-v6", source="explicit"))
+        top = len(ladder.track_ladder(version, "codex", "executor", "high")) - 1
+        track = self.engine._transition_payload("codex", "executor", "high", top, self.V6_CODEX, [top],
+                                                "initial", None, version, "medium", "v6-high-ep")
+        self.engine._append(rows, "transition", track)
+        self.engine._append(rows, "launch", dict(track, run_id="v6-high-1", session="s1",
+                                                 user_id=self.engine.user, session_generation="gen-v6",
+                                                 mode="direct", policy_version=version,
+                                                 models=self.V6_CODEX))
+        self.engine._commit(rows)
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "current rung unavailable and no supported higher rung"):
+            self.engine.prepare("s1", "codex", "executor", "high", self.V6_CODEX, [2])
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        self.assertNotIn("policy_adoption", self._event_types())
+        # The ledger is still unadopted and usable: a migratable request adopts it.
+        migrated = self.engine.prepare("s1", "codex", "executor", "high", self.V6_CODEX, list(range(6)))
+        self.assertEqual(migrated["reason"], "policy_migrated")
+        self.assertEqual(self._event_types().count("policy_adoption"), 1)
+
+    def test_p3b_refused_prepare_after_adoption_on_a_v6_history_writes_nothing(self):
+        self._seed_v6_codex_low(second_models=self.V6_CODEX_TERRA2)
+        migrated = self.engine.prepare("s1", "codex", "executor", "low", self.V6_CODEX_TERRA2,
+                                       list(range(6)))
+        self.assertEqual((migrated["reason"], migrated["model_id"]), ("policy_migrated", "terra-v2"))
+        self.assertEqual(self._event_types().count("policy_adoption"), 1)
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused: this track already moved from terra-v1 "
+                                                "to terra-v2"):
+            self.engine.prepare("s1", "codex", "executor", "low", self.V6_CODEX, list(range(6)))
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        self.assertEqual(self._event_types().count("policy_adoption"), 1)
+
+    def test_p4_a_refused_advisor_request_appends_no_advisor_context_row(self):
+        self.engine.set_enabled("s1", True)
+        started = self.engine.prepare("s1", "codex", "advisor", None,
+                                      {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2],
+                                      advice_level="high")
+        self.assertEqual((started["step"], started["advice_level"]), (1, "high"))
+        lowered = self.engine.prepare("s1", "codex", "advisor", None,
+                                      {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2],
+                                      advice_level="medium")
+        self.assertEqual(lowered["epoch"], started["epoch"])
+        contexts = [row["data"] for row in self._rows() if row["event_type"] == "advisor_context"]
+        self.assertEqual(len(contexts), 1, "positive control: a surviving-epoch level change appends a row")
+        self.assertEqual(contexts[0]["advice_level"], "medium")
+        upgraded = self.engine.prepare("s1", "codex", "advisor", None,
+                                       {"sol": "sol-v2", "astra": "astra-v1"}, [0, 1, 2],
+                                       advice_level="medium")
+        self.assertEqual(upgraded["reason"], "model_version_changed")
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused"):
+            self.engine.prepare("s1", "codex", "advisor", None,
+                                {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2],
+                                advice_level="high")
+        self.assertEqual(self.engine.path.read_bytes(), before)
+        contexts = [row["data"] for row in self._rows() if row["event_type"] == "advisor_context"]
+        self.assertEqual(len(contexts), 1)
+
+
 class CodexPrepareNoticeTests(ControllerCase):
     NOTICE = ("Tell the user now. In-session /hooks may show Trusted while the runtime refuses; start a new "
               "Codex session and approve in the startup review.")
