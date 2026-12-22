@@ -752,7 +752,7 @@ class _Scan(object):
     """What one pass over a ledger found."""
 
     __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
-                 "executions", "owner")
+                 "executions", "owner", "tracks")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
@@ -766,6 +766,8 @@ class _Scan(object):
         self.bound = None         # the project root the ledger's metadata row is bound to
         self.executions = {}      # execution id -> run id, for the assessment rows that name a follow-up target
         self.owner = None         # row 1's user_id: the spelling the controller accepts for this ledger
+        self.tracks = {}          # (platform, tier) -> last transition/launch step across all sessions,
+                                  # current policy only; the rung view `_example` proves tiers against
 
     def flag(self, line, mentions):
         self.damaged = True
@@ -801,6 +803,8 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
     kind, ident, data_at = header.index("event_type"), header.index("run_id"), header.index("data")
     user_at = header.index("user_id")
     stamp_at = header.index("timestamp")
+    role_at = header.index("role") if "role" in header else None
+    tier_at = header.index("tier") if "tier" in header else None
     sequence_at = header.index("sequence") if "sequence" in header else None
     if "�" in text:
         result.flag(None, False)
@@ -853,6 +857,38 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                 seen.add(data["generation"])
             if row_session == session:
                 result.current = data
+        elif event == "transition":
+            # The rung view across all sessions (r6exh/F-P1-1): filtered on the
+            # projection columns before any parse, so only this host's ordinary
+            # Executor transitions cost a `json.loads`. Older-policy rows never
+            # set the view (a tier with only older rows stays unprovable); a
+            # damaged transition payload flags the scan, as a bad launch does.
+            if role_at is None or row[role_at] != "executor":
+                continue
+            tier = row[tier_at] if tier_at is not None else None
+            if tier not in ("low", "medium", "high"):
+                continue
+            platform = row[header.index("platform")] if "platform" in header else None
+            if platform not in ("claude", "codex"):
+                continue
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                result.flag(reader.line_num, bool(mine.search(raw)))
+                continue
+            if not isinstance(data, dict):
+                result.flag(reader.line_num, bool(mine.search(raw)))
+                continue
+            if data.get("policy_version", POLICY_VERSION) != POLICY_VERSION:
+                result.tracks.setdefault((platform, tier), None)  # older-policy only: unprovable as printed
+                continue
+            if data.get("platform") != platform or data.get("role") != "executor" \
+                    or data.get("tier") != tier:
+                result.flag(reader.line_num, bool(mine.search(raw)))
+                continue
+            step = data.get("step")
+            if type(step) is int:
+                result.tracks[(platform, tier)] = step
         elif event == "launch":
             if row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw):
                 try:
@@ -865,6 +901,11 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                     continue
                 result.launches[row[ident]] = data
                 result.launched[row[ident]] = row[stamp_at]
+                if data.get("role") == "executor" and data.get("tier") in ("low", "medium", "high") \
+                        and data.get("platform") in ("claude", "codex") \
+                        and data.get("policy_version", POLICY_VERSION) == POLICY_VERSION \
+                        and type(data.get("step")) is int:
+                    result.tracks[(data["platform"], data["tier"])] = data["step"]
         elif event == "assessment":
             run_id = row[ident]
             result.assessed.add(run_id)
@@ -1457,16 +1498,44 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
                 % (", ".join(wrong), ", ".join(expected), name), matches[0])
     raise _Allow
 
+def _example_current_steps(host, runs, scan):
+    """The rung view `_example` proves case-1 tiers against, or None to decide alone.
 
-def _example(host, mine):
+    `runs` are this session's Executor launches on `host` (the same list
+    `executor_template` sees). When `scan` is None or damaged, or there is no
+    current-policy ordinary run to print steps from, no view is built. Otherwise
+    each ordinary tier maps to the last transition/launch step `_scan` kept for
+    that tier on this host across all sessions (current policy only), or None
+    when the scan kept none -- a tier with only older-policy rows, or a damaged
+    scan, is then left out rather than offered on steps alone."""
+    if scan is None or getattr(scan, "damaged", False):
+        return None
+    if host not in ("claude", "codex"):
+        return None
+    printed = None
+    for run in reversed(runs):
+        if run.get("policy_version") == POLICY_VERSION and run.get("tier") != "design":
+            printed = run.get("available_steps")
+            break
+    if printed is None:
+        return None
+    tracks = getattr(scan, "tracks", None) or {}
+    return {(tier): tracks[(host, tier)] for tier in ("low", "medium", "high")
+            if (host, tier) in tracks}
+
+
+def _example(host, mine, scan=None):
     """The request.json for the prepare command, from this session's Executor launches on this host."""
     # One rule with the controller's status template (ladder.executor_template): prepare always adopts to
     # the current policy, so its Executor example cannot use models or indices from a Design run or an
     # older policy. The newest current ordinary run wins, offering only the tiers its printed models
     # and steps can prepare; otherwise the latest run's models are offered only for the tiers whose
-    # full ladder they cover, so no ordinary tier is paired with design models.
+    # full ladder they cover, so no ordinary tier is paired with design models. Case 1 additionally
+    # proves each offered tier against its own track's current rung (r6exh/F-P1-1): when a scan is
+    # given, a tier whose last current-policy step is unknown, older-policy only, or damaged is left
+    # out, as `prepare` recomputes from that track.
     runs = [data for _, data in mine if data.get("platform") == host and data.get("role") == "executor"]
-    models, steps, tiers = executor_template(runs, host, POLICY_VERSION)
+    models, steps, tiers = executor_template(runs, host, POLICY_VERSION, _example_current_steps(host, runs, scan))
     request = {"platform": host, "role": "executor", "tier": tiers, "models": models,
                "available_steps": steps if steps is not None else _PLACEHOLDER_STEPS}
     return json.dumps(request, separators=(",", ":"))
@@ -1653,7 +1722,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
     if nested:
         lines.append("You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task name) your "
                      "lead gave you for this sub-helper, or prepare one:")
-        lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
+        lines += _stdin_lines(base, "prepare", _example(host, mine, primary.scan), windows)
         if host == "codex":
             lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output).")
         lines.append("If you cannot run it, stop and report that to your lead.")
@@ -1661,7 +1730,7 @@ def _deny_reason(root, session, here, host, on, judged, windows=None, nested=Fal
                      "Read-only research: use optimax-run: unscored (review|research) with a "
                      "read-only agent type.")
         return _finish(host, lines + _other_ledgers(on), windows)
-    lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
+    lines += _stdin_lines(base, "prepare", _example(host, mine, primary.scan), windows)
     if host == "codex":
         lines.append("Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare output); "
                      "Codex hides the brief from hooks.")
@@ -1679,7 +1748,7 @@ def _followup_reason(root, session, here, host, holder, mine, hit, windows=None,
     state = ("Helper {} run {} was abandoned and is closed." if abandoned else
              "Helper {} finished run {} and it is assessed.")
     lines = [_FIRST_LINE, state.format(helper, run_id) + " New or fix work is a new prepared dispatch:"]
-    lines += _stdin_lines(base, "prepare", _example(host, mine), windows)
+    lines += _stdin_lines(base, "prepare", _example(host, mine, holder.scan), windows)
     lines.append("Give the new helper the files and the previous report. If the user asked for the same helper, tell "
                  "them Optimax scores each piece of work separately.")
     return _finish(host, lines, windows)

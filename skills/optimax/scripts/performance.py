@@ -1954,7 +1954,7 @@ class Engine:
             pending.append(item)
         return pending
 
-    def _templates(self, session, state, platform=None, windows=None):
+    def _templates(self, session, state, platform=None, windows=None, rows=None):
         """Ready-to-fill prepare and assess commands (output only): the request goes on stdin, so no file is
         written and nothing shared is read. Known models and rungs of the latest run on `platform` are filled
         in; every other value is a `<placeholder>`."""
@@ -1978,13 +1978,50 @@ class Engine:
             return (_json(models), (_json(steps) if steps is not None else unknown_steps),
                     levels, complexities)
 
+        def current_steps(executor_runs):
+            # The rung view case 1 needs, for the printed steps of the newest
+            # current ordinary run: each ordinary tier's current step on this
+            # ledger, or None when the tier cannot be proved (its rung check then
+            # leaves it out). A live track contributes its step; a tier with only
+            # a retired track contributes the step `_migrated_step` lands on with
+            # the printed steps (None when that migration raises, as `prepare`
+            # then refuses the tier as printed). Without `rows` no view is built
+            # (state-only callers keep the historical step/floor checks alone).
+            if rows is None or platform not in ("claude", "codex"):
+                return None
+            printed = None
+            for run in reversed(executor_runs):
+                if run.get("policy_version") == POLICY_VERSION and run.get("tier") != "design":
+                    printed = run.get("available_steps")
+                    break
+            if printed is None:
+                return None
+            view = {}
+            for tier in ("low", "medium", "high"):
+                key = (platform, "executor", tier)
+                track = state.get("tracks", {}).get(key)
+                if track is not None:
+                    view[tier] = track.get("step")
+                    continue
+                retired = state.get("retired", {}).get(key)
+                if retired is None:
+                    continue  # fresh tier: absent from the view, offered as `prepare` accepts it
+                try:
+                    floor = _FLOORS[platform][tier]
+                    view[tier] = _migrated_step(retired, tier, floor, printed,
+                                                POLICY_VERSION, "medium")
+                except (ValueError, KeyError, TypeError, IndexError):
+                    view[tier] = None
+            return view
+
         def known_executor():
             # Runs are oldest first, as stored; the shared ladder helper applies the one
             # Executor-template rule (newest current ordinary run, else the latest run's
             # models for exactly the tiers they can fill, else placeholders), so a design
             # or older-policy run's models are never paired with an ordinary tier.
             executor_runs = [run for run in runs if run["platform"] == platform and run["role"] == "executor"]
-            models, steps, tiers = executor_template(executor_runs, platform, POLICY_VERSION)
+            models, steps, tiers = executor_template(executor_runs, platform, POLICY_VERSION,
+                                                     current_steps(executor_runs))
             return _json(models), (_json(steps) if steps is not None else unknown_steps), tiers
 
         def prefix(name):
@@ -2054,7 +2091,7 @@ class Engine:
                 "`prepare - <<'EOF'` or `assess - <<'EOF'` with the JSON in the heredoc, or a request file instead."
                 if windows else "")))
 
-    def _status(self, session, state, platform=None):
+    def _status(self, session, state, platform=None, rows=None):
         tracks = []
         for _, track in sorted(state["tracks"].items()):
             result = self._recommend(track, state)
@@ -2085,7 +2122,7 @@ class Engine:
             notices.update(codex_guard_trust())
         enabled = state["sessions"].get(session, {}).get("enabled", False)
         if enabled:
-            notices.update(self._templates(session, state, platform))
+            notices.update(self._templates(session, state, platform, rows=rows))
         notices["pending_runs"] = self._pending_runs(session, state, latest)
         return dict(notices, enabled=enabled,
                     session_state="unset" if latest is None else ("on" if latest["enabled"] else "off"),
@@ -2115,10 +2152,11 @@ class Engine:
     def status(self, session, platform=None):
         _string(session, "session")
         with self._locked(create=False) as root_fd:
-            state = self._state(self._load(root_fd))
+            rows = self._load(root_fd)
+            state = self._state(rows)
             if session not in state["sessions"]:
                 _session_id(session)
-            return self._status(session, state, platform)
+            return self._status(session, state, platform, rows)
 
     # ------------------------------------------------------------ damaged ledgers (doctor, lenient off)
     def _read_ledger_bytes(self, access):
@@ -2774,7 +2812,7 @@ class Engine:
                                                        generation=uuid.uuid4().hex, source=source))
                     self._commit(rows, root_fd)
                     state = self._state(rows)
-                result = self._status(session, state, platform)
+                result = self._status(session, state, platform, rows)
                 if not enabled:
                     result["pending_runs_excluded_by_off"] = ending
                 if suggestions is not None:

@@ -188,12 +188,43 @@ def model_values_ok(models):
         for value in models.values())
 
 
-def _prepareable_executor_tiers(host, models, steps, policy_version, floors):
+def _current_rung_prepareable(host, tier, steps, policy_version, floors, current_steps):
+    """Whether a provisional track at `tier`'s current step accepts exactly `steps`.
+
+    `current_steps` maps a tier to its current rung step (see `executor_template`);
+    None means no track state is known, so the historical step/floor checks alone
+    decide (the 17 `_templates` callers that pass state only, and run-only callers).
+    A tier absent from the mapping, or mapped to None, cannot be proved: `prepare`
+    would recompute from that tier's own track (or its retired v6 track), and a
+    current rung outside `steps` with no higher supported rung is refused at
+    `recommend`. The check is `recommend` itself on a provisional track at the
+    tier's current step, with the printed steps and the tier floor -- exactly the
+    call that raises "current rung unavailable and no supported higher rung"."""
+    if current_steps is None:
+        return True
+    if tier not in current_steps:
+        return True  # fresh tier: `prepare` starts at the floor, which the checks above proved
+    step = current_steps[tier]
+    if type(step) is not int:
+        return False
+    try:
+        recommend({"track": {"platform": host, "role": "executor", "tier": tier,
+                             "step": step, "model_id": "validation", "epoch": "validation"},
+                   "available_steps": list(steps), "assessments": [],
+                   "policy_version": policy_version})
+    except ValueError:
+        return False
+    return True
+
+
+def _prepareable_executor_tiers(host, models, steps, policy_version, floors, current_steps=None):
     """The ordinary tiers (low, medium, high) that `prepare` accepts with exactly these
     models and steps on `host` under `policy_version`, in that order: every step is an
-    index into the tier's ladder, the families at those steps are keys of `models`, and
-    the largest step reaches the tier's floor. An empty list when the printed models or
-    steps are malformed (not a dict / a nonempty list of unique ints) or no tier qualifies."""
+    index into the tier's ladder, the families at those steps are keys of `models`,
+    the largest step reaches the tier's floor, and -- when `current_steps` is given --
+    the rung check above passes for that tier's current step. An empty list when the
+    printed models or steps are malformed (not a dict / a nonempty list of unique
+    ints) or no tier qualifies."""
     if host not in ("claude", "codex") or not isinstance(models, dict):
         return []
     if not isinstance(steps, list) or not steps or any(type(step) is not int for step in steps):
@@ -211,16 +242,22 @@ def _prepareable_executor_tiers(host, models, steps, policy_version, floors):
             continue
         if any(ladder[step][0] not in models for step in steps):
             continue
+        if not _current_rung_prepareable(host, tier, steps, policy_version, floors, current_steps):
+            continue
         tiers.append(tier)
     return tiers
 
 
-def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
+def executor_template(runs, platform=None, policy_version=POLICY_VERSION, current_steps=None):
     """The Executor template's (models, available_steps, tier placeholder) for one platform.
 
     `runs` are this platform's Executor runs, oldest first, each a mapping with `tier`,
     `models`, `available_steps` and `policy_version` keys; `platform` selects the runs on
-    that platform (already filtered runs pass None). Exactly one rule, shared by the
+    that platform (already filtered runs pass None). `current_steps`, when given, maps
+    each ordinary tier to the step its track currently sits at on this ledger (None for
+    a tier with no provable current track); case 1 then offers a tier only when
+    `recommend` on a provisional track at that step accepts the printed steps, which is
+    the rung `prepare` recomputes from. Exactly one rule, shared by the
     controller's status template and the dispatch guard's printed prepare example, so a
     template never pairs a tier with models or steps from a design or older-policy run:
 
@@ -244,7 +281,8 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION):
             continue
         models, steps = run.get("models"), run.get("available_steps")
         host = platform if platform is not None else run.get("platform")
-        tiers = _prepareable_executor_tiers(host, models, steps, policy_version, floors)
+        tiers = _prepareable_executor_tiers(host, models, steps, policy_version, floors,
+                                            current_steps)
         if tiers:
             return models, steps, "<%s>" % "|".join(tiers)
         break
