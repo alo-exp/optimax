@@ -846,6 +846,27 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertEqual(example["models"], MODELS)
         self.assertEqual(example["available_steps"], "<ladder step indices available>")
 
+    def test_example_with_a_bad_extra_model_value_offers_no_bad_tier(self):
+        # r6e0/F-C1a-1 (guard cycle): a stored launch whose models hold an extra
+        # family (not at any listed step) with a bad id must not be printed by
+        # the guard example -- `prepare` validates every model value, so filling
+        # the printed example is refused. Seed the row directly (today's
+        # `prepare` would refuse it; a 0.7.5-style ledger may hold it).
+        run_id = "ab" * 16
+        bad_models = {"haiku": "haiku-test", "bogus": ""}
+        self.write_ledger("alice", [self.session_entry(),
+                                    ("launch", dict(session=SESSION, session_generation="g" * 32, platform="claude",
+                                                    role="executor", tier="low",
+                                                    policy_version=POLICY_VERSION, models=bad_models,
+                                                    available_steps=[0], model_id="haiku-test",
+                                                    effort="high"), run_id)])
+        reason = self.denial(self.claude_payload())
+        example = request_from_reason(reason)
+        self.assertNotIn("bogus", example["models"])
+        self.assertEqual(example["models"], {"<family>": "<model id>"})
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+        self.assertEqual(example["available_steps"], "<ladder step indices available>")
+
     def test_example_offers_only_the_tier_a_restricted_run_can_prepare(self):
         # r5ehi/F-P2a-1: a Claude low run prepared with steps [0] reaches only the low
         # floor, so the guard's printed example must offer `<low>` alone, not

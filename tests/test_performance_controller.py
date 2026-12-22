@@ -2258,6 +2258,41 @@ class TemplateTests(ControllerCase):
             result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
             self.assertEqual(result["tier"], tier)
 
+    def test_executor_template_with_a_bad_extra_model_value_offers_no_bad_tier(self):
+        """r6e0/F-C1a-1: a stored run whose models hold an extra family (not at any
+        listed step) with a bad id must not be offered by the status template --
+        `prepare` validates every model value, so filling it as printed is refused.
+        The bad shapes mirror `performance._string`: empty, whitespace, non-string,
+        and over 4096 characters. Today's `prepare` would refuse such a row, but a
+        0.7.5-style ledger may hold it, so the row is seeded directly (as in the
+        older-advisor template test) rather than via `prepare`."""
+        for index, bad in enumerate(("", "   ", 17, "x" * 4097)):
+            with self.subTest(bad=repr(bad)[:30]):
+                root = self.base / ("proj-bad-%d" % index)
+                root.mkdir()
+                models = {"terra": "terra-v1", "bogus": bad}
+                engine = Engine(root, "u1")
+                rows = []
+                engine._append(rows, "metadata", dict(root=str(engine.root), user_id="u1",
+                                                      policy_version=performance.POLICY_VERSION))
+                engine._append(rows, "session", dict(session="s1", enabled=True,
+                                                     generation="gen-bad-%d" % index, source="explicit"))
+                track = engine._transition_payload("codex", "executor", "low", 0, models, [0, 1],
+                                                   "initial", None, performance.POLICY_VERSION, "medium",
+                                                   "codex-executor-bad-%d" % index)
+                engine._append(rows, "transition", track)
+                run_row = dict(track, run_id="bad-executor-%d" % index, session="s1", user_id="u1",
+                               session_generation="gen-bad-%d" % index, mode="direct",
+                               policy_version=performance.POLICY_VERSION)
+                engine._append(rows, "launch", run_row)
+                engine._commit(rows)
+                template = self.ok(root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+                _, text = self.body(template)
+                self.assertNotIn('"bogus"', text)
+                self.assertIn('"models":{"<family>":"<model id>"}', text)
+                self.assertIn('"tier":"<low|medium|high|design>"', text)
+                self.assertIn('"available_steps":[<supported rung indices>]', text)
+
     def test_restricted_current_advisor_template_offers_only_reachable_levels(self):
         """r5el/F-C1a-1: a Codex advisor run prepared with sol-only models and step [0]
         must offer only <medium> (complexity <low|medium>); every offered level must
