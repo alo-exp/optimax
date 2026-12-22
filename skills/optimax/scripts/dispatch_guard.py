@@ -752,7 +752,7 @@ class _Scan(object):
     """What one pass over a ledger found."""
 
     __slots__ = ("current", "launches", "launched", "assessed", "abandoned", "damaged", "bad_line", "mentioned", "bound",
-                 "executions", "owner", "tracks")
+                 "executions", "owner", "tracks", "histories")
 
     def __init__(self):
         self.current = None       # the last parseable session row of this session
@@ -768,6 +768,7 @@ class _Scan(object):
         self.owner = None         # row 1's user_id: the spelling the controller accepts for this ledger
         self.tracks = {}          # (platform, tier) -> last transition/launch step across all sessions,
                                   # current policy only; the rung view `_example` proves tiers against
+        self.histories = {}       # (platform, tier) -> {family: [ids]} / current ids, same rows; the revert view
 
     def flag(self, line, mentions):
         self.damaged = True
@@ -775,6 +776,53 @@ class _Scan(object):
             self.bad_line = line
         if mentions:
             self.mentioned = True
+
+
+def _record_history(result, platform, tier, data):
+    """Append one current-policy row's stored ids to the scan's revert view.
+
+    Rows arrive oldest first, so appending each row's per-family id mirrors
+    `performance._family_model_ids` on the rows the guard scanned. The current
+    id for the row's own family is its `model_id` (as the track stores it);
+    every other family's current id is its latest stored value."""
+    got = _scan_track_models(data)
+    if got is None:
+        return
+    current_ids, history = got
+    entry = result.histories.setdefault((platform, tier), ({}, {}))
+    scan_current, scan_history = entry
+    for family, values in history.items():
+        scan_history.setdefault(family, []).extend(values)
+        scan_current[family] = values[-1]
+    own = data.get("family")
+    if isinstance(own, str) and isinstance(data.get("model_id"), str):
+        scan_current[own] = data["model_id"]
+        # The own-family history id is the models-map value when present (as
+        # `_family_model_ids` reads it); `_scan_track_models` already stored
+        # the map value, falling back to model_id only when the map lacks it.
+
+
+def _scan_track_models(data):
+    """(current ids, history) one transition/launch row stores for its track, or None.
+
+    Mirrors `performance._family_model_ids`: the whole `models` map, plus the
+    row's `model_id` for its own family when the map lacks it. Only string ids
+    are kept; the caller decides policy and track identity."""
+    if not isinstance(data, dict):
+        return None
+    stored = data.get("models")
+    current_ids, history = {}, {}
+    families = set(stored) if isinstance(stored, dict) else set()
+    if isinstance(data.get("family"), str):
+        families.add(data["family"])
+    for family in families:
+        value = stored.get(family) if isinstance(stored, dict) else None
+        if value is None and data.get("family") == family:
+            value = data.get("model_id")
+        if isinstance(value, str):
+            history[family] = [value]
+            current_ids[family] = value
+    return current_ids, history
 
 
 def _scan(text, session, wanted, targets=(), prefixes=()):
@@ -889,6 +937,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
             step = data.get("step")
             if type(step) is int:
                 result.tracks[(platform, tier)] = step
+            _record_history(result, platform, tier, data)
         elif event == "launch":
             if row[ident] in wanted or (prefixes and row[ident].startswith(prefixes)) or mine.search(raw):
                 try:
@@ -906,6 +955,7 @@ def _scan(text, session, wanted, targets=(), prefixes=()):
                         and data.get("policy_version", POLICY_VERSION) == POLICY_VERSION \
                         and type(data.get("step")) is int:
                     result.tracks[(data["platform"], data["tier"])] = data["step"]
+                    _record_history(result, data["platform"], data["tier"], data)
         elif event == "assessment":
             run_id = row[ident]
             result.assessed.add(run_id)
@@ -1498,8 +1548,8 @@ def _codex_problem(fields, mine, assessed, generation, launches=None):
                 % (", ".join(wrong), ", ".join(expected), name), matches[0])
     raise _Allow
 
-def _example_current_steps(host, runs, scan):
-    """The rung view `_example` proves case-1 tiers against, or None to decide alone.
+def _example_track_views(host, runs, scan):
+    """The rung + revert views `_example` proves case-1 tiers against, or (None, None).
 
     `runs` are this session's Executor launches on `host` (the same list
     `executor_template` sees). When `scan` is None or damaged, or there is no
@@ -1507,21 +1557,34 @@ def _example_current_steps(host, runs, scan):
     each ordinary tier maps to the last transition/launch step `_scan` kept for
     that tier on this host across all sessions (current policy only), or None
     when the scan kept none -- a tier with only older-policy rows, or a damaged
-    scan, is then left out rather than offered on steps alone."""
+    scan, is then left out rather than offered on steps alone -- and to
+    `(step, current_ids, history)` from the same rows, so a tier whose printed
+    model id would revert its own track is likewise left out."""
     if scan is None or getattr(scan, "damaged", False):
-        return None
+        return None, None
     if host not in ("claude", "codex"):
-        return None
+        return None, None
     printed = None
     for run in reversed(runs):
         if run.get("policy_version") == POLICY_VERSION and run.get("tier") != "design":
             printed = run.get("available_steps")
             break
     if printed is None:
-        return None
+        return None, None
     tracks = getattr(scan, "tracks", None) or {}
-    return {(tier): tracks[(host, tier)] for tier in ("low", "medium", "high")
-            if (host, tier) in tracks}
+    histories = getattr(scan, "histories", None) or {}
+    steps_view = {(tier): tracks[(host, tier)] for tier in ("low", "medium", "high")
+                  if (host, tier) in tracks}
+    views = {}
+    for tier in ("low", "medium", "high"):
+        if (host, tier) not in tracks:
+            continue
+        got = histories.get((host, tier))
+        if got is None:
+            views[tier] = (tracks[(host, tier)], {}, {})
+        else:
+            views[tier] = (tracks[(host, tier)], got[0], got[1])
+    return steps_view, views
 
 
 def _example(host, mine, scan=None):
@@ -1531,11 +1594,13 @@ def _example(host, mine, scan=None):
     # older policy. The newest current ordinary run wins, offering only the tiers its printed models
     # and steps can prepare; otherwise the latest run's models are offered only for the tiers whose
     # full ladder they cover, so no ordinary tier is paired with design models. Case 1 additionally
-    # proves each offered tier against its own track's current rung (r6exh/F-P1-1): when a scan is
-    # given, a tier whose last current-policy step is unknown, older-policy only, or damaged is left
-    # out, as `prepare` recomputes from that track.
+    # proves each offered tier against its own track's current rung (r6exh/F-P1-1) and model
+    # history (r6exh/F-C1a-1): when a scan is given, a tier whose last current-policy step is
+    # unknown, older-policy only, or damaged is left out, as is a tier whose printed model id the
+    # track already left, because `prepare` recomputes from -- and refuses a revert on -- that track.
     runs = [data for _, data in mine if data.get("platform") == host and data.get("role") == "executor"]
-    models, steps, tiers = executor_template(runs, host, POLICY_VERSION, _example_current_steps(host, runs, scan))
+    steps_view, views = _example_track_views(host, runs, scan)
+    models, steps, tiers = executor_template(runs, host, POLICY_VERSION, steps_view, views)
     request = {"platform": host, "role": "executor", "tier": tiers, "models": models,
                "available_steps": steps if steps is not None else _PLACEHOLDER_STEPS}
     return json.dumps(request, separators=(",", ":"))

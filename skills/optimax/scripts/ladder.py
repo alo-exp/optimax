@@ -74,6 +74,16 @@ import json
 from pathlib import Path
 import re
 import sys
+
+try:
+    from .run_identity import model_key as _model_key
+except ImportError:
+    try:
+        from run_identity import model_key as _model_key
+    except ImportError:
+        def _model_key(model_id):
+            """Ignore spelling differences, but preserve explicit snapshot dates."""
+            return model_id.strip().casefold().rsplit("/", 1)[-1].strip()
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 
@@ -188,6 +198,21 @@ def model_values_ok(models):
         for value in models.values())
 
 
+def model_revert(requested, current, history):
+    """Whether `requested` reverts the family whose current id is `current` and whose
+    earlier stored ids on this track are `history`: the requested id differs from the
+    current one (spelling aside) and equals an earlier one. The one comparison
+    `prepare` refuses (performance._refuse_model_revert); the templates share it, so a
+    tier is offered only when `prepare` with exactly the printed models would accept it."""
+    if not isinstance(requested, str) or not isinstance(current, str):
+        return False
+    if _model_key(requested) == _model_key(current):
+        return False
+    requested_key = _model_key(requested)
+    return any(isinstance(earlier, str) and _model_key(earlier) == requested_key
+               for earlier in history or ())
+
+
 def _current_rung_prepareable(host, tier, steps, policy_version, floors, current_steps):
     """Whether a provisional track at `tier`'s current step accepts exactly `steps`.
 
@@ -217,14 +242,44 @@ def _current_rung_prepareable(host, tier, steps, policy_version, floors, current
     return True
 
 
-def _prepareable_executor_tiers(host, models, steps, policy_version, floors, current_steps=None):
+def _model_revert_prepareable(tier, models, track_views):
+    """Whether no printed model id reverts `tier`'s own track.
+
+    `track_views` maps a tier to `(step, current_ids, history)` (see
+    `executor_template`); None means no track state is known, so the check
+    cannot fire (run-only callers keep the historical checks alone). A tier
+    absent from the mapping is fresh -- nothing to revert -- except that a
+    retired v6 track mapped to None cannot be proved and is left out, as
+    `prepare` would recompute from it. For every printed family, the requested
+    id is judged against that family's current id and history on the tier's
+    track with `model_revert`, the same comparison `prepare` refuses."""
+    if track_views is None:
+        return True
+    if tier not in track_views:
+        return True  # fresh tier: `prepare` starts a new track, nothing to revert
+    view = track_views[tier]
+    if view is None:
+        return False  # retired tier that cannot be proved: left out rather than offered
+    current_ids, history = view[1], view[2]
+    if not isinstance(current_ids, dict) or not isinstance(history, dict):
+        return False
+    for family, requested in models.items():
+        if family not in current_ids:
+            continue  # `prepare` judges only families the track already stored
+        if model_revert(requested, current_ids[family], history.get(family, ())):
+            return False
+    return True
+
+
+def _prepareable_executor_tiers(host, models, steps, policy_version, floors, current_steps=None, track_views=None):
     """The ordinary tiers (low, medium, high) that `prepare` accepts with exactly these
     models and steps on `host` under `policy_version`, in that order: every step is an
     index into the tier's ladder, the families at those steps are keys of `models`,
-    the largest step reaches the tier's floor, and -- when `current_steps` is given --
-    the rung check above passes for that tier's current step. An empty list when the
-    printed models or steps are malformed (not a dict / a nonempty list of unique
-    ints) or no tier qualifies."""
+    the largest step reaches the tier's floor, -- when `current_steps` is given --
+    the rung check above passes for that tier's current step, and -- when
+    `track_views` is given -- no printed model id reverts that tier's own track.
+    An empty list when the printed models or steps are malformed (not a dict / a
+    nonempty list of unique ints) or no tier qualifies."""
     if host not in ("claude", "codex") or not isinstance(models, dict):
         return []
     if not isinstance(steps, list) or not steps or any(type(step) is not int for step in steps):
@@ -244,11 +299,13 @@ def _prepareable_executor_tiers(host, models, steps, policy_version, floors, cur
             continue
         if not _current_rung_prepareable(host, tier, steps, policy_version, floors, current_steps):
             continue
+        if not _model_revert_prepareable(tier, models, track_views):
+            continue
         tiers.append(tier)
     return tiers
 
 
-def executor_template(runs, platform=None, policy_version=POLICY_VERSION, current_steps=None):
+def executor_template(runs, platform=None, policy_version=POLICY_VERSION, current_steps=None, track_views=None):
     """The Executor template's (models, available_steps, tier placeholder) for one platform.
 
     `runs` are this platform's Executor runs, oldest first, each a mapping with `tier`,
@@ -257,7 +314,10 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
     each ordinary tier to the step its track currently sits at on this ledger (None for
     a tier with no provable current track); case 1 then offers a tier only when
     `recommend` on a provisional track at that step accepts the printed steps, which is
-    the rung `prepare` recomputes from. Exactly one rule, shared by the
+    the rung `prepare` recomputes from. `track_views`, when given, maps each ordinary
+    tier to `(step, current_ids, history)` for that tier's own track on this ledger;
+    case 1 then leaves out a tier whose printed model id would revert its track
+    (`model_revert`), as `prepare` refuses it. Exactly one rule, shared by the
     controller's status template and the dispatch guard's printed prepare example, so a
     template never pairs a tier with models or steps from a design or older-policy run:
 
@@ -282,7 +342,7 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
         models, steps = run.get("models"), run.get("available_steps")
         host = platform if platform is not None else run.get("platform")
         tiers = _prepareable_executor_tiers(host, models, steps, policy_version, floors,
-                                            current_steps)
+                                            current_steps, track_views)
         if tiers:
             return models, steps, "<%s>" % "|".join(tiers)
         break

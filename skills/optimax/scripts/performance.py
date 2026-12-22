@@ -145,7 +145,7 @@ print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_values_ok, track_ladder,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_revert, model_values_ok, track_ladder,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -154,7 +154,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_values_ok, track_ladder,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, advisor_template, executor_template, model_revert, model_values_ok, track_ladder,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -1978,41 +1978,62 @@ class Engine:
             return (_json(models), (_json(steps) if steps is not None else unknown_steps),
                     levels, complexities)
 
-        def current_steps(executor_runs):
-            # The rung view case 1 needs, for the printed steps of the newest
-            # current ordinary run: each ordinary tier's current step on this
-            # ledger, or None when the tier cannot be proved (its rung check then
-            # leaves it out). A live track contributes its step; a tier with only
-            # a retired track contributes the step `_migrated_step` lands on with
-            # the printed steps (None when that migration raises, as `prepare`
-            # then refuses the tier as printed). Without `rows` no view is built
-            # (state-only callers keep the historical step/floor checks alone).
+        def track_views(executor_runs):
+            # The track view case 1 needs, for the printed steps of the newest
+            # current ordinary run: each ordinary tier maps to
+            # (current step, current ids per family, history per family) on this
+            # ledger, or None when the tier cannot be proved (its rung and revert
+            # checks then leave it out). A live track contributes its step, its
+            # stored models and the `_family_model_ids` history of every stored
+            # family; a tier with only a retired track contributes the step
+            # `_migrated_step` lands on with the printed steps and that retired
+            # track's own ids/history (None when that migration raises, as
+            # `prepare` then refuses the tier as printed). A fresh tier is
+            # absent, offered as `prepare` accepts it. Without `rows` no view is
+            # built (state-only callers keep the historical checks alone).
             if rows is None or platform not in ("claude", "codex"):
-                return None
+                return None, None
             printed = None
             for run in reversed(executor_runs):
                 if run.get("policy_version") == POLICY_VERSION and run.get("tier") != "design":
                     printed = run.get("available_steps")
                     break
             if printed is None:
-                return None
-            view = {}
+                return None, None
+            steps_view, views = {}, {}
             for tier in ("low", "medium", "high"):
                 key = (platform, "executor", tier)
                 track = state.get("tracks", {}).get(key)
-                if track is not None:
-                    view[tier] = track.get("step")
-                    continue
-                retired = state.get("retired", {}).get(key)
-                if retired is None:
-                    continue  # fresh tier: absent from the view, offered as `prepare` accepts it
-                try:
-                    floor = _FLOORS[platform][tier]
-                    view[tier] = _migrated_step(retired, tier, floor, printed,
-                                                POLICY_VERSION, "medium")
-                except (ValueError, KeyError, TypeError, IndexError):
-                    view[tier] = None
-            return view
+                source = track
+                if source is None:
+                    source = state.get("retired", {}).get(key)
+                    if source is None:
+                        continue  # fresh tier: absent from the view, offered as `prepare` accepts it
+                    try:
+                        floor = _FLOORS[platform][tier]
+                        step = _migrated_step(source, tier, floor, printed,
+                                              POLICY_VERSION, "medium")
+                    except (ValueError, KeyError, TypeError, IndexError):
+                        steps_view[tier] = None
+                        views[tier] = None
+                        continue
+                else:
+                    step = source.get("step")
+                steps_view[tier] = step
+                stored = source.get("models") if isinstance(source.get("models"), dict) else {}
+                current_ids, history = {}, {}
+                families = set(stored)
+                if isinstance(source.get("family"), str):
+                    families.add(source["family"])
+                for family in families:
+                    ids = _family_model_ids(rows, source, family)
+                    if not ids:
+                        continue
+                    history[family] = ids
+                    current_ids[family] = (source.get("model_id") if family == source.get("family")
+                                           and isinstance(source.get("model_id"), str) else ids[-1])
+                views[tier] = (step, current_ids, history)
+            return steps_view, views
 
         def known_executor():
             # Runs are oldest first, as stored; the shared ladder helper applies the one
@@ -2020,8 +2041,9 @@ class Engine:
             # models for exactly the tiers they can fill, else placeholders), so a design
             # or older-policy run's models are never paired with an ordinary tier.
             executor_runs = [run for run in runs if run["platform"] == platform and run["role"] == "executor"]
+            steps_view, views = track_views(executor_runs)
             models, steps, tiers = executor_template(executor_runs, platform, POLICY_VERSION,
-                                                     current_steps(executor_runs))
+                                                     steps_view, views)
             return _json(models), (_json(steps) if steps is not None else unknown_steps), tiers
 
         def prefix(name):
@@ -3023,7 +3045,8 @@ class Engine:
         """A flip back to an id the track already left is a revert: refuse it, unless the host says so. Judged per
         model family, for every family the request can write: the requested id differs from the family's latest
         stored id and equals an earlier one. Checked before any transition (a new model, a raised Advisor floor,
-        a capability fallback), so none of them can write the reverted id."""
+        a capability fallback), so none of them can write the reverted id. The comparison is
+        `ladder.model_revert`, shared with the templates that must not offer such a tier."""
         for family, requested in models.items():
             if not isinstance(requested, str):
                 continue
@@ -3031,8 +3054,7 @@ class Engine:
             if not history:
                 continue
             current = track["model_id"] if family == track["family"] else history[-1]
-            if (_model_key(requested) != _model_key(current)
-                    and _model_key(requested) in {_model_key(earlier) for earlier in history}):
+            if model_revert(requested, current, history):
                 raise ValueError("model revert refused: this track already moved from %s to %s; pass the current "
                                  "id from `status` (%s), or set \"allow_model_revert\": true in the prepare "
                                  "request if the host really rolled back" % (requested, current, current))

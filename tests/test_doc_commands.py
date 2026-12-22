@@ -4471,7 +4471,7 @@ class Round5ExecutorTemplateDocTests(unittest.TestCase):
         source = read("skills/optimax/scripts/performance.py")
         self.assertIn("executor_template(executor_runs, platform, POLICY_VERSION,", source)
         helper = read("skills/optimax/scripts/ladder.py")
-        self.assertIn("def executor_template(runs, platform=None, policy_version=POLICY_VERSION, current_steps=None):", helper)
+        self.assertIn("def executor_template(runs, platform=None, policy_version=POLICY_VERSION, current_steps=None, track_views=None):", helper)
 
 
 class Round6ExecutorTemplateDocTests(unittest.TestCase):
