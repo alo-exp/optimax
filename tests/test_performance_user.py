@@ -502,6 +502,11 @@ class DashSessionCommandTests(unittest.TestCase):
         with patch.object(tempfile, "TemporaryDirectory", LongTemporaryDirectory):
             self.check_printed_commands_parse_with_performance_py()
 
+    def test_the_printed_commands_parse_with_performance_py_on_a_windows_like_host(self):
+        with patch.object(activation, "_WINDOWS", True), \
+                patch.object(_hostcase, "is_windows", return_value=True):
+            self.check_printed_commands_parse_with_performance_py()
+
     def test_long_root_mkdir_winerror_skips_instead_of_erroring(self):
         """On Windows without long-path support the long mkdir fails before the >300 branch can run;
         it must skip (winerror 3/206), mirroring tests/test_activation_user.py, not error."""
