@@ -282,17 +282,87 @@ assert_clean() { # assert_clean PFX [EXIT]
   check "clean: holds" '! _clean_holds_bad' "$pfx"
 }
 
-# park helper (H1). STUB for RED-2: pass-through shims only (no parking).
+# park helper (H1): park a command at an exact point so a later batch can
+# SIGKILL pirun there. No change to pirun.sh: the shim is only on the test's
+# PATH. park NAME CMD GLOB makes $C/parkbin/CMD (once per CMD; several parks
+# on one CMD, in creation order, checked first match wins, each NAME once).
+# The real CMD is resolved with `command -v` on a PATH without $C/parkbin and
+# baked in as a literal. On a GLOB match of "$*" the shim records its pid,
+# touches NAME.hit, then polls (0.05s) for NAME.go (exec the real CMD) or for
+# its starting parent dying (exit 1 without running the real CMD, so a shim
+# completing a mkdir after pirun was killed cannot fake a leak). Non-matching
+# calls exec the real CMD at once. park_path prints "$C/parkbin:$PATH"; runp
+# only prepends testbin when sandbox-exec is unusable, so parkbin stays first
+# for pirun itself, and inside pirun's children parkbin precedes the rest.
 park() {
-  local name=$1 cmd=$2 real= pb=$C/parkbin
-  mkdir -p "$pb"
+  local name=$1 cmd=$2 glob=$3 pb=$C/parkbin pd=$C/park real= _pb
   [ -n "$C" ] || { echo "park: no case dir" >&2; return 1; }
-  real=$(PATH=${PATH/"$C/parkbin:"/} command -v "$cmd" 2>/dev/null) || real=$(command -v "$cmd")
+  _pb=$C/parkbin
+  real=$(PATH=${PATH/"$_pb:"/} command -v "$cmd" 2>/dev/null) || real=$(command -v "$cmd")
   [ -n "$real" ] || { echo "park: cannot find real $cmd" >&2; return 1; }
-  printf '#!/bin/bash\nexec %s "$@"\n' "$real" > "$pb/$cmd"
-  chmod +x "$pb/$cmd"
+  mkdir -p "$pb" "$pd" || return 1
+  if [ ! -e "$pb/$cmd.parkconf" ]; then
+    printf '%s\n' "$real" > "$pb/$cmd.parkconf"
+    {
+      printf '#!/bin/bash\n'
+      printf '_case=%s\n' "$C"
+      printf '_pb=%s\n' "$_pb"
+      printf '_cmd=%s\n' "$cmd"
+      printf '_parent=$PPID\n'
+      cat <<'PARKNOW'
+_gparent=$(python3 -I -B -c 'import sys
+try:
+    print(open("/proc/%s/stat" % sys.argv[1]).read().split(") ")[1].split()[1])
+    sys.exit(0)
+except Exception: pass
+try:
+    import ctypes, struct
+    class K(ctypes.Structure): _fields_=[("x", ctypes.c_ulonglong*200)]
+    libc=ctypes.CDLL("libc.dylib", use_errno=True)
+    mib=(ctypes.c_int*4)(1,14,1,int(sys.argv[1])); sz=ctypes.c_size_t(ctypes.sizeof(K)); buf=K()
+    if libc.sysctl(mib,4,ctypes.byref(buf),ctypes.byref(sz),None,0)==0:
+        print(struct.unpack_from("<i", bytes(buf), 560)[0]); sys.exit(0)
+except Exception: pass
+print("")
+' "$_parent" 2>/dev/null)
+case $_gparent in ''|*[!0-9]*) _gparent=;; esac
+[ -n "$_gparent" ] && [ "$_gparent" != 1 ] || _gparent=
+_real=$(cat "$_pb/$_cmd.parkconf" 2>/dev/null)
+[ -n "$_real" ] || _real=$(command -v "$_cmd" 2>/dev/null)
+_args="$*"
+_parked=
+while read -r _pn _pg; do
+  [ -n "$_pn" ] || continue
+  case $_args in $_pg)
+    if [ ! -e "$_case/park/$_pn.hit" ]; then
+      echo $$ > "$_case/park/$_pn.pid"
+      : > "$_case/park/$_pn.hit"
+      _parked=$_pn
+    fi
+    break;;
+  esac
+done < "$_pb/$_cmd.parks"
+if [ -n "$_parked" ]; then
+  while [ ! -e "$_case/park/$_parked.go" ]; do
+    kill -0 "$_parent" 2>/dev/null || exit 1
+    [ -n "$_gparent" ] && { kill -0 "$_gparent" 2>/dev/null || exit 1; }
+    sleep 0.05
+  done
+fi
+exec "$_real" "$@"
+PARKNOW
+    } > "$pb/$cmd"
+    chmod +x "$pb/$cmd"
+    : > "$pb/$cmd.parks"
+  fi
+  printf '%s %s\n' "$name" "$glob" >> "$pb/$cmd.parks"
 }
 park_path() { printf '%s' "$C/parkbin:$PATH"; }
-park_wait() { local n=$1 s=${2:-10} i=0; while [ $i -lt $((s*10)) ]; do [ -e "$C/park/$n.hit" ] && return 0; sleep 0.1; i=$((i+1)); done; return 1; }
-park_go() { : > "$C/park/$1.go"; }
+park_wait() { # park_wait NAME [SECS=10]: 0 when NAME.hit exists, 1 on timeout
+  local n=$1 s=${2:-10} i=0 max
+  max=$((s*20))
+  while [ $i -lt "$max" ]; do [ -e "$C/park/$n.hit" ] && return 0; sleep 0.05; i=$((i+1)); done
+  [ -e "$C/park/$n.hit" ]
+}
+park_go() { mkdir -p "$C/park"; : > "$C/park/$1.go"; }
 park_pid() { cat "$C/park/$1.pid" 2>/dev/null; }
