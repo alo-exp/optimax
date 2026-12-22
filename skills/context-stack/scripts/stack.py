@@ -2188,10 +2188,21 @@ def execute_wire(c, view, w, post_install=True):
             # An error with no path (recording receipts) cannot be assigned
             # to a gate, so it fails every opted-in host gate as before.
             unpathable = bool(applied.errors) and not failed_paths
+            # r6ehi/F-P3-2: judge a host gate on the hosts it acts on as well as
+            # its own paths. disable_cm_plugin acts only on Claude, so a
+            # Codex-only wire never plans its change and its path set is empty;
+            # it must fail (and withdraw) rather than complete on that empty
+            # set. A selected host with an empty path set (the gated state
+            # already holds, or nothing needs changing) still completes.
+            gate_hosts = {
+                "disable_cm_plugin": {"claude"},
+                "remove_conflicting_hooks": {"claude", "codex"},
+            }
             for gate, on in gate_flags.items():
                 if not on:
                     continue
-                if unpathable or gate_paths.get(gate, set()) & (failed_paths | blocked_paths):
+                if unpathable or gate_paths.get(gate, set()) & (failed_paths | blocked_paths) \
+                        or not (gate_hosts.get(gate, set()) & set(c.hosts)):
                     failed.add(gate)
                 else:
                     w.completed_gates.add(gate)
