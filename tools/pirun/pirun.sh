@@ -145,7 +145,7 @@ def scan(p):
                 if e.get("finalError"): final_error = str(e["finalError"])[:300]
     except OSError: pass
     return last_event, last_stop, final_error
-def report(p, extract):
+def report(p, extract, pid=None):
     if not extract: return None
     ev = events_file(p)
     if not os.path.exists(ev): return None
@@ -153,21 +153,44 @@ def report(p, extract):
         limit = int(os.environ.get("PIREPORTTO", "300"))
         if limit < 1: limit = 300
     except (ValueError, TypeError): limit = 300
+    target = p + ".report.md"
+    tmp = target + "." + str(os.getpid()) + ".tmp"
+    err = None
     try:
-        with open(p + ".report.md", "w") as out:
-            proc = subprocess.Popen([sys.executable, "-I", "-B", extract, ev], stdout=out, start_new_session=True)
-            try:
-                rc = proc.wait(timeout=limit)
-            except subprocess.TimeoutExpired:
-                try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        try:
+            with open(tmp, "w") as out:
+                proc = subprocess.Popen([sys.executable, "-I", "-B", extract, ev], stdout=out, start_new_session=True)
+                try:
+                    rc = proc.wait(timeout=limit)
+                except subprocess.TimeoutExpired:
+                    try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except OSError: pass
+                    try: proc.wait(timeout=5)
+                    except Exception: pass
+                    err = "extract timed out after %ds" % limit
+                else:
+                    if rc != 0: err = "extract exit %s" % rc
+        except OSError as e:
+            err = ("%s: %s" % (type(e).__name__, e))[:300]
+        # Publish by rename, then re-check ownership; undo only our own inode
+        # (captured from the temp file before the rename, so a file a rerun
+        # wrote after our rename has a different inode and is never unlinked).
+        try: _ino = os.stat(tmp).st_ino
+        except OSError: _ino = None
+        try: os.replace(tmp, target)
+        except OSError as e:
+            if err is None: err = ("%s: %s" % (type(e).__name__, e))[:300]
+        else:
+            tmp = None
+            if pid is not None and not _still_owner(p, pid):
+                try:
+                    if _ino is not None and os.stat(target).st_ino == _ino: os.unlink(target)
                 except OSError: pass
-                try: proc.wait(timeout=5)
-                except Exception: pass
-                return "extract timed out after %ds" % limit
-            if rc != 0: return "extract exit %s" % rc
-    except OSError as e:
-        return ("%s: %s" % (type(e).__name__, e))[:300]
-    return None
+    finally:
+        if tmp is not None:
+            try: os.remove(tmp)
+            except OSError: pass
+    return err
 def _still_owner(p, pid):
     # True when .stop (or PREFIX.lock/pid) still names pid or nobody: a late
     # writer must not overwrite records of a rerun. Re-read before each write.
@@ -218,7 +241,8 @@ if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
 elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
     signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN)
     pid, started, rc, reason, sig, tries, holds, held, extract = sys.argv[3:12]
-    _rerr = report(p, extract)
+    if extract and not _still_owner(p, pid): sys.exit()
+    _rerr = report(p, extract, pid)
     if not _still_owner(p, pid): sys.exit()
     ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
 elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for pirun to go, finish its records if it was killed
@@ -277,11 +301,26 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             if _held:
                 try: os.rmdir(_g)
                 except OSError: pass
-    _rerr = report(p, extract)
+    if extract and not _still_owner(p, pid): sys.exit()
+    _rerr = report(p, extract, pid)
     if not _still_owner(p, pid): sys.exit()
     ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
     if not _still_owner(p, pid): sys.exit()
-    put(p + ".exit", "137\n")
+    _etmp = p + ".exit." + str(os.getpid()) + ".tmp"
+    _eino = None
+    try:
+        with open(_etmp, "w") as _ef: _ef.write("137\n")
+        try: _eino = os.stat(_etmp).st_ino
+        except OSError: _eino = None
+        os.replace(_etmp, p + ".exit"); _etmp = None
+        if not _still_owner(p, pid):
+            try:
+                if _eino is not None and os.stat(p + ".exit").st_ino == _eino: os.unlink(p + ".exit")
+            except OSError: pass
+    finally:
+        if _etmp is not None:
+            try: os.remove(_etmp)
+            except OSError: pass
 '
 STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
@@ -304,7 +343,16 @@ if [ -n "$OUT" ]; then
     rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; trap - EXIT; exit 125; }
   fi
   echo $$ > "$OUT.lock/pid"
-  rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
+  rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT".report.md.*.tmp "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
+  REPORT=$(abs "$REPORT")
+  case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
+  [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
+  case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
+  export PISLOTGRACE
+  # SIGKILL watcher: fork now, right after the lock, so a SIGKILL anywhere in
+  # the setup below still gets .stop/.exit from the watcher. It stands down
+  # when pirun ends normally (.stop already ended). No --out: no watcher.
+  python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 fi
 if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
@@ -314,7 +362,7 @@ for v in TO TRIES WAIT HOLD HOLDPAD MAXHOLD; do eval "$v=\$((10#\$$v))"; done
 [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
 [ "$HOLD" -ge 1 ] || usage "--hold must be at least 1"
 [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"
-SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); REPORT=$(abs "$REPORT"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
+SB=$(abs "$SB"); WD=$(abs "$WD"); AD=$(abs "$AD"); case $PIBIN in */*) PIBIN=$(abs "$PIBIN");; esac
 EXTRA=("$@")
 HOLDX=$HOLDON   # an explicit --hold-on (the .model "try K" format depends on it)
 [ -z "$HOLDON" ] && [ "${PIHOLDDEFAULT:-1}" != 0 ] && HOLDON='"finalError":"(429.*resets at|503.*all targets were skipped)'
@@ -338,10 +386,6 @@ for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PI
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
 [ "$PISTARTS" -ge 1 ] || PISTARTS=1
 PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"; [ "$PIWAIT" -ge 1 ] || PIWAIT=1
-case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
-[ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
-case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
-export PISLOTGRACE
 case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
 [ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
 [ -z "${PIHARDCAP:-}" ] || [ "$PIHARDCAP" -ge 1 ] || PIHARDCAP=1
@@ -618,6 +662,7 @@ finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .ex
   [ -n "${PSF:-}" ] && lock_release_mine "$PSF.lock"
   [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/hardcap.lock"
   [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/starts.lock"
+  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/cpu.lock"
   slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$_rep"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
   lock_release_mine "$OUT.lock"
 }
@@ -636,6 +681,7 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
   [ -n "${PSF:-}" ] && lock_release_mine "$PSF.lock"
   [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/hardcap.lock"
   [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/starts.lock"
+  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/cpu.lock"
   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
 trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
@@ -644,11 +690,12 @@ trap 'onsig ALRM 14' ALRM; trap 'onsig PIPE 13' PIPE
 trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
 sig_replay
 
-python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
 rec running 1 "" "" "$HOLDS" "$HELD"
 [ -n "${PICAP:-}" ] && echo "PICAP=$PICAP ignored: admission is per model pool and by CPU use (PIHARDCAP sets a hard cap) $(now)" >> "$OUT.model"
 [ -r "$SB" ] || launch_failed 125 "cannot read sandbox profile $SB"
-command -v "$PIBIN" > /dev/null 2>&1 && [ -x "$(command -v "$PIBIN")" ] || launch_failed 127 "pi not found: $PIBIN"
+case $PIBIN in */*) _piexists=; [ -e "$PIBIN" ] && _piexists=1;; *) _piexists=; command -v "$PIBIN" > /dev/null 2>&1 && _piexists=1;; esac
+if [ -z "$_piexists" ]; then launch_failed 127 "pi not found: $PIBIN"; fi
+case $PIBIN in */*) [ -f "$PIBIN" ] && [ -x "$PIBIN" ] || launch_failed 126 "pi exists but cannot run: $PIBIN";; *) _pit=$(command -v "$PIBIN"); [ -n "$_pit" ] && [ -f "$_pit" ] && [ -x "$_pit" ] || launch_failed 126 "pi exists but cannot run: $PIBIN";; esac
 [ -n "${PISESSROOT:-}" ] && PISESSROOT=$(abs "$PISESSROOT")
 SELF=$0; while [ -L "$SELF" ]; do _l=$(readlink "$SELF"); case $_l in /*) SELF=$_l;; *) SELF=$(dirname "$SELF")/$_l;; esac; done
 RDIR=$(cd "$(dirname "$SELF")" && pwd)
