@@ -17,7 +17,7 @@
 #   PREFIX.exit          the exit code, written last, so its presence means everything else is in place
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
-# .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137.
+# .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137. The spawned wrapper writes PREFIX.child before pi starts (atomically, tmp file plus move) and the wrapper refuses to start pi if pirun is gone (it exits without starting anything when its parent pirun pid is dead), so a kill just after the spawn never leaves pi running. The watcher stops the child by its process group, and falls back to signalling the pid itself before that group exists (until timeout has made the child a group leader), with the same TERM, wait up to 10 s, KILL sequence; the signal handler does the same.
 # One Python releaser (finalize) releases everything a run owns: every slot and lock dir whose pid file names the run,
 # every *.tmp.<pid> file, and PREFIX.child, then the report and .stop, then .exit and PREFIX.lock last. .exit is the commit point: a signal after it does not
 # change the exit code, and a second pass only releases. The watcher runs the
@@ -425,15 +425,21 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             if len(_cp) == 2 and _cp[0] == str(pid) and _cp[1].isdigit(): _child = int(_cp[1])
         except (OSError, ValueError): pass
     if _child:
-        try: os.killpg(_child, signal.SIGTERM)
-        except OSError: pass
+        # Stop by process group; before timeout has made the child a group
+        # leader the group does not exist yet (ESRCH): signal the pid itself.
+        def _stop(sig):
+            try: os.killpg(_child, sig)
+            except ProcessLookupError:
+                try: os.kill(_child, sig)
+                except OSError: pass
+            except OSError: pass
+        _stop(signal.SIGTERM)
         _dl = time.time() + 10
         while time.time() < _dl:
             try: os.kill(_child, 0)
             except OSError: break
             time.sleep(0.2)
-        try: os.killpg(_child, signal.SIGKILL)
-        except OSError: pass
+        _stop(signal.SIGKILL)
     _held = rec.get("held_secs") or 0
     _hs = rec.get("hold_start")
     if _hs is not None:
@@ -807,9 +813,9 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
   [ -n "$BG" ] && kill $BG 2>/dev/null
   if [ -z "$CHILD" ] && [ -n "$INGAP" ] && [ "$!" != "$SPAWNPREV" ]; then CHILD=$!; fi
   if [ -n "$CHILD" ]; then
-    kill -TERM -- -"$CHILD" 2>/dev/null
+    kill -TERM -- -"$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
-    kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
+    kill -KILL -- -"$CHILD" 2>/dev/null || kill -KILL "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
   fi
   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
@@ -856,8 +862,9 @@ while :; do
   t0=$(date +%s)
   if [ -n "$FH" ]; then export PI_FREEHAND=1; else unset PI_FREEHAND; fi
   SPAWNPREV=$!; INGAP=1
-  PATH=$LPATH timeout -k 30 "$TO" sandbox-exec -f "$SB" "$PIBIN" -p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" \
-    --model "$MODEL" --thinking "$TH" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
+  # pi's full argv is built here, once. The wrapper gets it as positional args after its own five (pirun pid, OUT, TO, SB, PIBIN), so no value or array is ever put into the script text.
+  PICMD=(-p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" --model "$MODEL" --thinking "$TH")
+  PATH=$LPATH BASH_ENV= /bin/bash -c ':; set -u; _wp=$1; _wo=$2; _wt=$3; _ws=$4; _wb=$5; shift 5; _wctmp="${_wo:?}.child.tmp.$$"; printf "%s %s\n" "$_wp" "$$" > "${_wctmp:?}" 2>/dev/null && mv -f "${_wctmp:?}" "${_wo:?}.child" 2>/dev/null; kill -0 "$_wp" 2>/dev/null || exit 99; exec timeout -k 30 "$_wt" sandbox-exec -f "$_ws" "$_wb" "$@"' pirun-child "$$" "$OUT" "$TO" "$SB" "$PIBIN" "${PICMD[@]}" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
   CHILD=$!; INGAP=; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
   wait $CHILD; rc=$?; t1=$(date +%s); TIMEDOUT=0; is_timed_out "$rc" "$t1" "$t0"; : > "$OUT.child"
   if kill -0 -- -"$CHILD" 2>/dev/null; then
