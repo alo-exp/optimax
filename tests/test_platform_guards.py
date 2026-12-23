@@ -2622,6 +2622,55 @@ class StaticPlatformChecks(unittest.TestCase):
                          ["test_synth.py:10 test_z", "test_synth.py:13 test_via_good",
                           "test_synth.py:16 test_attr_argv", "test_synth.py:19 test_call_argv"])
 
+    def test_child_scan_resolves_a_benign_nested_helper(self):
+        # N1: a bare name bound only by a nested def resolves to that def; a benign helper does not seed scope.
+        nested = (
+            "class T:\n"
+            "    def test_benign_nested(self):\n"
+            "        def inner():\n"
+            "            return 'plain text'\n"
+            "        text = inner()\n"
+            "        self.assertIn(\"--root /tmp/x --user bob\", text)\n"
+            "    def test_via_cli_nested(self):\n"
+            "        def inner():\n"
+            "            return self.cli(root)\n"
+            "        text = inner()\n"
+            "        self.assertIn(\"--root /tmp/x --user bob\", text)\n"
+            "    def test_rebound_nested(self, fn):\n"
+            "        def inner():\n"
+            "            return 'plain text'\n"
+            "        inner = fn\n"
+            "        text = inner()\n"
+            "        self.assertIn(\"--user bob\", text)\n"
+            "    def test_param_shadow(self, inner):\n"
+            "        def inner():\n"
+            "            return 'plain text'\n"
+            "        text = inner()\n"
+            "        self.assertIn(\"--user bob\", text)\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", nested, allowed={}),
+                         ["test_synth.py:11 test_via_cli_nested", "test_synth.py:17 test_rebound_nested",
+                          "test_synth.py:22 test_param_shadow"])
+
+    def test_child_scan_skips_a_subtest_keyword_label(self):
+        # N2: a string constant whose direct parent is a keyword of a subTest(...) call is a label only.
+        labelled = (
+            "class T:\n"
+            "    def test_subtest_label(self):\n"
+            "        reason = self.cli(root)\n"
+            "        with self.subTest(option=\"--user bob\"):\n"
+            "            self.assertEqual(reason, \"ok\")\n"
+            "    def test_inside_subtest_block(self):\n"
+            "        reason = self.cli(root)\n"
+            "        with self.subTest(option=\"label\"):\n"
+            "            self.assertIn(\"--user bob\", reason)\n"
+            "    def test_keyword_not_subtest(self):\n"
+            "        reason = self.cli(root)\n"
+            "        self.assertIn(member=\"--user bob\", container=reason)\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", labelled, allowed={}),
+                         ["test_synth.py:9 test_inside_subtest_block", "test_synth.py:12 test_keyword_not_subtest"])
+
     def test_child_scan_fails_closed_on_an_unresolvable_call(self):
         # A call target the scan cannot resolve puts its caller in scope (fail closed, never pass).
         opaque = (
