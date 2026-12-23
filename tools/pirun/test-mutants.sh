@@ -90,7 +90,7 @@ assert "doneCORRUPT" in t and "PYCORRUPT" in t
 open(sys.argv[2], "w").write(t)
 ' "${gdir:?}/good-killed.patch" "${gdir:?}/badpatch.patch"
 # Breaks bash syntax only (valid Python, invalid bash).
-mutate "${SRC:?}" "${ROOT:?}/pirun-badbash.sh" "STARTED=\$(now);" "STARTED=\$(now); fi"
+mutate "${SRC:?}" "${ROOT:?}/pirun-badbash.sh" 'STARTED=${_CARRIED_STARTED:-$(now)};' 'STARTED=${_CARRIED_STARTED:-$(now)}; fi'
 mkpatch "${SRC:?}" "${ROOT:?}/pirun-badbash.sh" "${gdir:?}/badsyntax.patch" t_fake_fail
 # Breaks the PY block only (bash stays valid).
 mutate "${SRC:?}" "${ROOT:?}/pirun-badpy.sh" "import datetime, json, os, shutil, signal, subprocess, sys, time"$'\n' "import datetime, json, os, shutil, signal, subprocess, sys, time ("$'\n'

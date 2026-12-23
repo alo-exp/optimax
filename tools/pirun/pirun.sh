@@ -18,7 +18,7 @@
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
 # .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137. The spawned wrapper writes PREFIX.child before pi starts (atomically, tmp file plus move) and the wrapper refuses to start pi if pirun is gone (it exits without starting anything when its parent pirun pid is dead), so a kill just after the spawn never leaves pi running. The watcher stops the child by its process group, and falls back to signalling the pid itself before that group exists (until timeout has made the child a group leader), with the same TERM, wait up to 10 s, KILL sequence; the signal handler does the same.
-# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree.
+# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree. The lock and the watcher are taken before the re-exec, so the old record is cleared before the re-exec and a signal during the re-exec (the python step) is recorded by the watcher as 137, killed, KILL instead of leaving the previous run's .exit/.stop in place. Pass 2 of the re-exec takes no second lock and starts no second watcher: it checks the lock pid is still its own.
 # One Python releaser (finalize) releases everything a run owns: every slot and lock dir whose pid file names the run,
 # every *.tmp.<pid> file, and PREFIX.child, then the report and .stop, then .exit and PREFIX.lock last. .exit is the commit point: a signal after it does not
 # change the exit code, and a second pass only releases. The watcher runs the
@@ -89,18 +89,21 @@
 # PIREPORTTO (default 300) is the most seconds the --report extract may run; past it the extract and its
 # process group are killed and .stop gets report_error.
 
-if [ "${PIRUN_REEXEC:-}" != 1 ]; then
-  PIRUN_REEXEC=1 exec python3 -I -B -c 'import os,signal,sys
-for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
-    if s is not None: signal.signal(s, signal.SIG_DFL)
-os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
-fi
-unset PIRUN_REEXEC
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
+# Pass 1 (PIRUN_REEXEC unset or not 1) takes the lock and starts the watcher
+# before the re-exec below, so a death during the python step is recorded
+# by the watcher (137, killed, KILL) and the old record is already cleared.
+# Pass 2 (PIRUN_REEXEC=1) only checks the lock pid is still its own $$
+# and carries STARTED (and a deferred signal, if any) across the exec.
+_REEXEC_PASS=2; [ "${PIRUN_REEXEC:-}" = 1 ] || _REEXEC_PASS=1
+_CARRIED_STARTED=${PIRUN_STARTED:-}
+_CARRIED_SIG=${PIRUN_REEXEC_SIG:-}
+unset PIRUN_REEXEC PIRUN_STARTED PIRUN_REEXEC_SIG
 
 OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
+ORIGARGS=("$@")
 QUEUED= PARSEERR=
 while [ $# -gt 0 ]; do
   case $1 in --) shift; break;; -h|--help) usage;; esac
@@ -589,7 +592,7 @@ SIGTAB_DISCARD="URG CONT CHLD IO WINCH INFO"
 SIGTAB_ALL="$SIGTAB_TERM $SIGTAB_FAULT $SIGTAB_STOP $SIGTAB_DISCARD KILL STOP"
 export PIRUN_SIGTAB_ALL="$SIGTAB_ALL"
 sig_num() { kill -l "$1" 2>/dev/null; }
-STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+STARTED=${_CARRIED_STARTED:-$(now)}; CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 fin_ending() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" ending "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }
 fin_commit() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" finalize "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }
@@ -610,13 +613,25 @@ QUEUED=
 if [ -n "$OUT" ]; then
   OUT=$(abs "$OUT")
   QUEUED=1
-  [ -d "$(dirname "$OUT")" ] || { echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
-  if ! mkdir "$OUT.lock" 2>/dev/null; then
+  if [ "$_REEXEC_PASS" = 2 ]; then
+    # Pass 2: the lock and the watcher were taken in pass 1 before the
+    # re-exec. Take neither again and clear nothing: only check the lock
+    # pid file still names this pid (os.execv kept it). Touch nothing and
+    # exit 125 when it does not.
+    _lp=$(cat "$OUT.lock/pid" 2>/dev/null)
+    [ "$_lp" = "$$" ] || { echo "pirun: lock pid is not this pirun (pass 2)" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
+  elif [ -d "$(dirname "$OUT")" ]; then
+    : # pass 1 dir check and lock below
+  else
+    echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125
+  fi
+  if [ "$_REEXEC_PASS" = 1 ] && ! mkdir "$OUT.lock" 2>/dev/null; then
     _p=$(cat "$OUT.lock/pid" 2>/dev/null)
     if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; fi
     rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
   fi
   REPORT=$(abs "$REPORT")
+  if [ "$_REEXEC_PASS" = 1 ]; then
   case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
   [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
   case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
@@ -634,7 +649,23 @@ if [ -n "$OUT" ]; then
   _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
   { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
   unset _paths_slots _paths_state _paths_holds
+  fi
 fi
+# The python re-exec comes after the lock and the watcher (pass 1) and
+# before validation, so a signal during the python step is recorded by the
+# watcher as 137, killed, KILL. STARTED and any deferred signal caught by
+# pass 1's trap are carried in the environment and unset again in pass 2
+# (above), so pi never sees them. With no --out, pass 1 needs no lock or
+# watcher and re-execs here as before. Pass 2 skips this block.
+if [ "$_REEXEC_PASS" = 1 ]; then
+  if [ -n "$SIGP" ]; then _CARRIED_SIG=$SIGP; fi
+  PIRUN_REEXEC=1 PIRUN_STARTED="$STARTED" PIRUN_REEXEC_SIG="$_CARRIED_SIG" exec python3 -I -B -c 'import os,signal,sys
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
+    if s is not None: signal.signal(s, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "${ORIGARGS[@]}"
+fi
+unset _REEXEC_PASS _CARRIED_STARTED
+[ -n "$_CARRIED_SIG" ] && SIGP=$_CARRIED_SIG; unset _CARRIED_SIG
 if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
 [ -n "$HAVEPROMPT" ] || usage "missing --prompt"
