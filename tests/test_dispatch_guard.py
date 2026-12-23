@@ -1106,6 +1106,57 @@ class ClaudeUnscoredTests(GuardCase):
             engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
         self.assertIn("model revert refused", str(caught.exception))
 
+    def test_example_does_not_offer_a_launch_of_the_id_prepare_refuses_as_a_revert(self):
+        # QA01-A0-parity behaviour (r8e0/F-C1b-1): the diverging shape
+        # beside test_example_does_not_offer_a_tier_left_by_another_session_launch
+        # above, which covers the track's own family. Here terra (codex
+        # low) moves v1 -> v2 as the track's own family, the track falls
+        # back to sol, and terra moves to v3 only inside a sol launch's
+        # models map. `prepare`'s current terra id is therefore v3
+        # (`ids[-1]`) and it refuses terra-v2 for low; the guard must not
+        # allow a launch of -- or offer -- that id either. Its printed
+        # example (from this session's newest medium run, terra-v2) must
+        # leave `low` out, and every tier still offered must prepare.
+        engine = self.enable_codex()
+        steps = list(range(6))
+        def low(terra, wanted_steps):
+            return engine.prepare(SESSION, "codex", "executor", "low",
+                                  {"terra": terra, "sol": "sol-v1"}, wanted_steps)
+        low_v1 = low("terra-v1", steps)
+        low_v2 = low("terra-v2", steps)
+        fallback = low("terra-v2", [3, 4, 5])
+        self.assertEqual((fallback["step"], fallback["family"]), (3, "sol"))
+        launched = low("terra-v3", [3, 4, 5])
+        self.assertEqual((launched["family"], launched["models"]["terra"]), ("sol", "terra-v3"))
+        medium = engine.prepare(SESSION, "codex", "executor", "medium",
+                                {"terra": "terra-v2", "sol": "sol-v1"}, steps)
+        for run, execution in ((low_v1, "exec-low-v1"), (low_v2, "exec-low-v2"),
+                               (fallback, "exec-low-fallback"),
+                               (launched, "exec-low-launched"),
+                               (medium, "exec-medium-v2")):
+            self.assess(run, engine, execution)
+        medium_name = "/root/ox_%s_tests" % medium["run_id"][:12]
+        example = request_from_reason(self.denial(self.codex_payload(task_name=medium_name)))
+        self.assertEqual(example["platform"], "codex")
+        self.assertEqual(example["role"], "executor")
+        self.assertEqual(example["models"], {"terra": "terra-v2", "sol": "sol-v1"})
+        self.assertEqual(example["available_steps"], steps)
+        offered = example["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high"])
+        for tier in offered:
+            filled = dict(example, tier=tier)
+            prepared = engine.prepare(SESSION, filled["platform"], "executor", filled["tier"],
+                                      filled["models"], filled["available_steps"])
+            self.assertEqual(prepared["tier"], tier)
+        with self.assertRaises(ValueError) as caught:
+            engine.prepare(SESSION, "codex", "executor", "low",
+                           {"terra": "terra-v2", "sol": "sol-v1"}, steps)
+        self.assertIn("model revert refused: this track already moved from terra-v2 to terra-v3",
+                      str(caught.exception))
+        accepted = low("terra-v3", steps)
+        self.assertEqual((accepted["family"], accepted["models"]["terra"]), ("sol", "terra-v3"))
+
     def test_example_does_not_offer_a_tier_that_left_a_model_under_an_older_policy_on_a_legacy_ledger(self):
         # r7el/F-C1b-1 (QA08-A3-policy): the reviewer replay on a legacy-header
         # ledger (no tier projection column; schema 1). The codex low track

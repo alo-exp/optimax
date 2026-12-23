@@ -3611,6 +3611,353 @@ class A0OfferParityTests(ControllerCase):
                               "printer %s never hit case %d" % (printer, case))
         self.assertTrue(self._left_out, "no shape left a tier out in executor case 1")
 
+class A0ViewParityTests(ControllerCase):
+    """QA01-A0-parity (r8e0/F-C1b-1, ADV-R9 section 2): the views the
+    printers judge against must equal the view `prepare` really uses.
+
+    Comparing guard output with a recomputation through the same helper
+    proves nothing once there is one helper, so this test spies on
+    `ladder.accept`: a recording wrapper stores its `view` argument and
+    then calls the real function. `prepare` is run on a copy of the
+    ledger with every family filled in (the view is recorded before any
+    refusal, so even a refused probe records it), and the guard's
+    `views[tier]`, the status Executor `track_views` and the status
+    Advisor view must equal the recorded `(step, current_ids, history)`
+    over the families `prepare` checks. Ledgers are built through the
+    real Engine (the existing A0 sweep shapes plus four new ones), never
+    hand-built views.
+
+    The assessment window cannot differ: `prepare` passes the recorded
+    window (performance.py:3060-3062) while the templates pass none, but
+    `recommend`'s refusals do not depend on the window
+    (ladder.py:837-845 decides availability before the window is read
+    for a move, and the window only picks among supported rungs), so
+    only the view -- step, current ids, history -- is compared here.
+
+    Expected red today (QA02 turns it green; no production edit in this
+    cycle): the guard subTests of the four new shapes fail, because the
+    guard copy of the current-id rule takes a non-track family's id
+    from its last own-family row while `prepare` takes `ids[-1]`; the
+    status and prepare comparisons pass.
+    """
+
+    # ------------------------------------------------------------ builders
+    def _families(self, host):
+        return ("terra", "sol", "astra") if host == "codex" else ("haiku", "sonnet", "opus", "fable")
+
+    def _gen(self, host, gen):
+        return {family: "%s-v%s" % (family, gen) for family in self._families(host)}
+
+    def _all_steps(self, host, role, tier=None):
+        return list(range(len(ladder.track_ladder(performance.POLICY_VERSION, host, role, tier))))
+
+    def _low(self, engine, host, gen, steps, session="s1", **extra):
+        return engine.prepare(session, host, "executor", "low",
+                              self._gen(host, gen), steps, **extra)
+
+    def _diverge(self, engine, host, moved_gen, session="s1"):
+        """Own-family move, fallback up, then a launch-only move of the old
+        family inside the new family's launches (shapes 1 and 4)."""
+        if host == "codex":
+            own, new_steps = "terra", [3, 4, 5]
+        else:
+            own, new_steps = "haiku", [3]
+        engine.set_enabled("s1", True)
+        steps = self._all_steps(host, "executor", "low")
+        self._low(engine, host, 1, steps)
+        self._low(engine, host, 2, steps)
+        fallen = self._low(engine, host, 2, new_steps)
+        self.assertEqual(fallen["family"], "sol" if host == "codex" else "sonnet")
+        moved = self._gen(host, 2)
+        moved[own] = "%s-v%s" % (own, moved_gen)
+        return engine.prepare(session, host, "executor", "low", moved, new_steps)
+
+    def _shape_fallback_then_launch_move(self, engine, host):
+        # r8e0, r8el/F-C1b-1, r8ehi/F-P2a-1: terra (codex) / haiku (claude)
+        # moves v1 -> v2 as the track's own family, the track falls back
+        # up into sol/sonnet, then the old family moves to v3 only inside
+        # a sol/sonnet launch's models map.
+        launched = self._diverge(engine, host, 3)
+        own = "terra" if host == "codex" else "haiku"
+        self.assertEqual(launched["models"][own], own + "-v3")
+
+    def _shape_rollback_aba_across_family(self, engine, host):
+        # r8el/F-C1a-1: an allow_model_revert A>B>A rollback across a family
+        # switch (v2 -> v1 while on the new family), then the old family
+        # advances to v3 launch-only. The last own-family row is the v2
+        # transition; the recorded current id is v3.
+        if host == "codex":
+            own, new_steps = "terra", [3, 4, 5]
+        else:
+            own, new_steps = "haiku", [3]
+        engine.set_enabled("s1", True)
+        steps = self._all_steps(host, "executor", "low")
+        self._low(engine, host, 1, steps)
+        self._low(engine, host, 2, steps)
+        self._low(engine, host, 2, new_steps)
+        self._low(engine, host, 1, steps, allow_model_revert=True)
+        moved = self._gen(host, 1)
+        moved[own] = own + "-v3"
+        engine.prepare("s1", host, "executor", "low", moved, new_steps)
+
+    def _shape_demotion_then_launch_move(self, engine, host):
+        # r8exh/F-C1a-1: perfect scores demote the track, it bumps its own
+        # family, falls back up, then the old family moves launch-only.
+        engine.set_enabled("s1", True)
+        if host == "codex":
+            start_steps, lower_steps, new_steps = [1], [0, 1], [3, 4, 5]
+            own = "terra"
+        else:
+            start_steps, lower_steps, new_steps = [2], [0, 1, 2], [3]
+            own = "haiku"
+        # setUp enabled s1 already in other shapes via _low; the demotion
+        # seed needs its own prepares from a fresh engine here.
+        run = self._low(engine, host, 1, start_steps)
+        for index in range(5):
+            engine.assess(run["run_id"], 5, run["model_id"], run["effort"],
+                          "a0-demote-%d" % index, True)
+            if index < 4:
+                run = self._low(engine, host, 1, start_steps)
+        demoted = self._low(engine, host, 1, lower_steps)
+        self.assertEqual(demoted["reason"], "perfect_performance")
+        self._low(engine, host, 2, lower_steps, allow_model_revert=False)
+        self._low(engine, host, 2, new_steps)
+        moved = self._gen(host, 2)
+        moved[own] = own + "-v3"
+        engine.prepare("s1", host, "executor", "low", moved, new_steps)
+
+    def _shape_two_session_models_move(self, engine, host):
+        # r8ehi/F-PXa-1, r8emx/F-PXa-1: same diverging route as shape 1,
+        # but the launch-only move is written by a second session.
+        engine.set_enabled("s2", True)
+        self._diverge(engine, host, 3, session="s2")
+
+    # ------------------------------------------------------------ spy
+    @staticmethod
+    def _clone_view(view):
+        if isinstance(view, tuple) and len(view) == 3:
+            step, current_ids, history = view
+            return (step, dict(current_ids),
+                    {family: list(ids) for family, ids in history.items()})
+        if isinstance(view, tuple) and len(view) == 2 and view[0] == "retired":
+            return ("retired", view[1])
+        return view
+
+    def _recorded_view(self, engine, original, host, role, tier, models, steps):
+        """Run `prepare` on a restored copy under a recording `ladder.accept`
+        wrapper; return the cloned view it was called with (or None when
+        `prepare` never reached `accept`, e.g. a fresh-track refusal)."""
+        engine.path.write_bytes(original)
+        recorded = []
+        real_accept = ladder.accept
+
+        def recording(view, *args, **kwargs):
+            recorded.append(self._clone_view(view))
+            return real_accept(view, *args, **kwargs)
+
+        ladder.accept = recording
+        try:
+            try:
+                engine.prepare("s1", host, role, tier, dict(models), list(steps),
+                               advice_level="medium" if role == "advisor" else None)
+            except Exception:
+                pass  # the view is recorded before any refusal
+        finally:
+            ladder.accept = real_accept
+            engine.path.write_bytes(original)
+        return recorded[0] if recorded else None
+
+    def _status_views(self, engine, rows, host):
+        """The status Executor `track_views` and Advisor view `_templates`
+        hands to `executor_template`/`advisor_template`, captured by
+        wrapping those two template functions in the performance module
+        and calling the real ones. Returns (track_views dict, advisor
+        view); a tier absent from the dict is "absent" (fresh)."""
+        with engine._locked(create=False) as access:
+            state = engine._state(engine._load(access))
+        captured = {}
+
+        def executor_template(runs, platform=None, policy_version=performance.POLICY_VERSION,
+                              current_steps=None, track_views=None):
+            if track_views is not None:
+                captured["executor"] = {tier: self._clone_view(view)
+                                        for tier, view in track_views.items()}
+            return ladder.executor_template(runs, platform, policy_version,
+                                            current_steps, track_views)
+
+        def advisor_template(runs, platform=None, policy_version=performance.POLICY_VERSION,
+                             advisor_view="absent"):
+            captured["advisor"] = self._clone_view(advisor_view)
+            return ladder.advisor_template(runs, platform, policy_version, advisor_view)
+
+        real_executor, real_advisor = performance.executor_template, performance.advisor_template
+        performance.executor_template, performance.advisor_template = executor_template, advisor_template
+        try:
+            engine._templates("s1", state, host, windows=False, rows=rows)
+        finally:
+            performance.executor_template, performance.advisor_template = real_executor, real_advisor
+        return captured.get("executor", {}), captured.get("advisor", "absent")
+
+    @staticmethod
+    def _project(view, families):
+        """`(step, current_ids, history)` restricted to `families` (the set
+        `prepare` checks when every family is filled in), or None."""
+        if not (isinstance(view, tuple) and len(view) == 3):
+            return None
+        step, current_ids, history = view
+        return (step,
+                {family: current_ids[family] for family in families if family in current_ids},
+                {family: list(history[family]) for family in families if family in history})
+
+    def _assert_view_parity(self, host, role, tier, label, recorded, other):
+        """Assert `other` equals the recorded `prepare` view over the checked
+        families. A recorded retired/fresh view is not a live triple: the
+        guard may then only leave the tier unknown (step None) or absent,
+        and status may only carry the retired form -- one-directional
+        live/retired/unknown parity (guard-offered means
+        prepare-accepted; the guard cannot see retirement)."""
+        families = set(self._families(host))
+        if isinstance(recorded, tuple) and len(recorded) == 2 and recorded[0] == "retired":
+            if label == "guard":
+                self.assertTrue(
+                    other is None or (isinstance(other, tuple) and len(other) == 3 and other[0] is None),
+                    "guard view %r for a retired %s/%s track (recorded retired)" % (other, host, tier))
+            else:
+                # Status carries the retired form when it can judge the
+                # migrated rung with the printed steps, else None (its
+                # `track_views` catches the migration refusal): both mean
+                # "no revert check", exactly as prepare. When it carries
+                # the form, the source must be prepare's source.
+                if other is not None:
+                    self.assertEqual(("retired", recorded[1]), other,
+                                     "%s view for retired %s/%s" % (label, host, tier))
+            return
+        if recorded is None:
+            if label == "guard":
+                self.assertTrue(
+                    other is None or (isinstance(other, tuple) and len(other) == 3 and other[0] is None),
+                    "guard view %r for a fresh %s/%s track (recorded None)" % (other, host, tier))
+            else:
+                self.assertTrue(
+                    other in (None, "absent"),
+                    "%s view %r for a fresh %s/%s track" % (label, other, host, tier))
+            return
+        expected = self._project(recorded, families)
+        self.assertIsNotNone(expected, "recorded view for %s/%s is not a live triple" % (host, tier))
+        self.assertEqual(expected, self._project(other, families),
+                         "%s view != prepare's recorded view for %s %s %s"
+                         % (label, host, role, tier))
+        if other is not None and isinstance(other, tuple) and len(other) == 3:
+            # Track step parity: the step is part of the triple above;
+            # assert it by name so a step-only drift is quoted.
+            self.assertEqual(expected[0], other[0],
+                             "%s track step != prepare's step for %s %s %s"
+                             % (label, host, role, tier))
+
+    # ------------------------------------------------------------ sweep
+    def test_views_match_what_prepare_uses(self):
+        shapes = [
+            ("clean-current", A0OfferParityTests._shape_clean),
+            ("design-only", A0OfferParityTests._shape_design_only),
+            ("design-newest-revert", A0OfferParityTests._shape_design_newest_revert),
+            ("retired-high-rung", A0OfferParityTests._shape_retired_high_rung),
+            ("retired-revert-exempt", A0OfferParityTests._shape_retired_revert_exempt),
+            ("launch-only-this-session", A0OfferParityTests._shape_launch_only_this),
+            ("launch-only-other-session", A0OfferParityTests._shape_launch_only_other),
+            ("dropped-family", A0OfferParityTests._shape_dropped_family),
+            ("rollback-aba", A0OfferParityTests._shape_rollback_aba),
+            ("alias-spellings", A0OfferParityTests._shape_alias_spellings),
+            ("promoted-track", A0OfferParityTests._shape_promoted_track),
+            ("capability-fallback", A0OfferParityTests._shape_capability_fallback),
+            ("older-policy-history", A0OfferParityTests._shape_older_policy_guard),
+            ("guard-case2-design", A0OfferParityTests._shape_guard_case2_design),
+            ("advisor-retired-replacement", A0OfferParityTests._shape_advisor_retired_replacement),
+            ("advisor-case2-live-revert", A0OfferParityTests._shape_advisor_case2_live_revert),
+            ("advisor-raised-floor", A0OfferParityTests._shape_advisor_raised_floor),
+            ("v4-v5-retired", A0OfferParityTests._shape_v4_retired),
+            ("unadopted-v6", A0OfferParityTests._shape_unadopted_v6),
+            ("other-platform-only", A0OfferParityTests._shape_other_platform_only),
+            ("no-runs-this-session", A0OfferParityTests._shape_no_runs),
+            ("fallback-then-launch-move", self._shape_fallback_then_launch_move),
+            ("rollback-aba-across-family", self._shape_rollback_aba_across_family),
+            ("demotion-then-launch-move", self._shape_demotion_then_launch_move),
+            ("two-session-models-move", self._shape_two_session_models_move),
+        ]
+        offer_helper = A0OfferParityTests("test_offer_paths_match_prepare")
+        offer_helper._exec_n = 0
+        offer_helper._left_out = False
+        diverging = False
+        for shape_name, builder in shapes:
+            for host in ("claude", "codex"):
+                with self.subTest(shape=shape_name, host=host):
+                    root = self.base / ("a0view-%s-%s" % (shape_name, host))
+                    root.mkdir()
+                    engine = Engine(root, "u1")
+                    # Existing A0 shapes run on a fresh sweep helper (their
+                    # builders carry sweep state); the four new shapes are
+                    # bound helpers of this class.
+                    if getattr(builder, "__self__", None) is self:
+                        builder(engine, host)
+                    else:
+                        builder(offer_helper, engine, host)
+                    original = engine.path.read_bytes()
+                    with engine._locked(create=False) as access:
+                        rows = engine._load(access)
+                    scan = dispatch_guard._scan(
+                        engine.path.read_text(encoding="utf-8"), "s1", ())
+                    _steps_view, guard_views = dispatch_guard._example_track_views(
+                        host, [], scan)
+                    guard_views = guard_views or {}
+                    status_exec, status_adv = self._status_views(engine, rows, host)
+                    families = self._families(host)
+                    probe = {family: family + "-probe" for family in families}
+                    for tier in ("low", "medium", "high", "design"):
+                        recorded = self._recorded_view(
+                            engine, original, host, "executor", tier, probe,
+                            self._all_steps(host, "executor", tier))
+                        with self.subTest(check="guard-executor", shape=shape_name,
+                                          host=host, tier=tier):
+                            self._assert_view_parity(
+                                host, "executor", tier, "guard", recorded,
+                                guard_views.get(tier))
+                        with self.subTest(check="status-executor", shape=shape_name,
+                                          host=host, tier=tier):
+                            self._assert_view_parity(
+                                host, "executor", tier, "status-executor", recorded,
+                                status_exec.get(tier, "absent"))
+                    recorded_adv = self._recorded_view(
+                        engine, original, host, "advisor", None, probe,
+                        self._all_steps(host, "advisor"))
+                    # The guard builds no Advisor view (Executor-only by
+                    # design); Advisor parity is status-only, asserted next.
+                    with self.subTest(check="status-advisor", shape=shape_name, host=host):
+                        self._assert_view_parity(
+                            host, "advisor", None, "status-advisor", recorded_adv,
+                            status_adv)
+                    # Non-vacuity: at least one shape has a family whose
+                    # last own-family row id differs from the last id
+                    # (the two current-id rules disagree there).
+                    for tier in ("low", "medium", "high", "design"):
+                        entry = scan.histories.get((host, tier))
+                        if not entry:
+                            continue
+                        current_ids, history = entry
+                        for family, ids in history.items():
+                            own_row_ids = [
+                                data.get("model_id")
+                                for row in rows
+                                if row["event_type"] in ("transition", "launch")
+                                for data in [row["data"]]
+                                if (data.get("platform"), data.get("role"), data.get("tier"))
+                                == (host, "executor", tier)
+                                and data.get("family") == family
+                                and isinstance(data.get("model_id"), str)]
+                            if own_row_ids and own_row_ids[-1] != ids[-1]:
+                                diverging = True
+                    engine.path.write_bytes(original)
+        self.assertTrue(diverging,
+                        "no shape has a family whose last own-family row differs from the last id")
+
 class PrepareCharacterisationPins(ControllerCase):
     """ADV-R8 section 4 pins (QA01-pins): retrospective characterisation of
     prepare behaviour that is green on C42r1 and must not move while prepare
