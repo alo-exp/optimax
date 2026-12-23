@@ -145,7 +145,7 @@ print(json.dumps(result, ensure_ascii=True, separators=(",", ":")))
 
 try:
     from .ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, _migrated_step, accept, advisor_template, executor_template, family_history, model_revert, model_values_ok, track_ladder,
+                         FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, _migrated_step, accept, advisor_template, executor_template, family_history, model_revert, model_values_ok, track_ladder, track_view,
                          parse_timestamp, policy, policy_lineage, recommend)
     from .session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from .instruction_audit import audit_instructions
@@ -155,7 +155,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from ladder import (_FLOORS, _LADDERS, _TRACK_FIELDS, _validate_fields, ADVICE_FLOORS, CONTEXTUAL_ADVISOR_POLICIES,
-                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, _migrated_step, accept, advisor_template, executor_template, family_history, model_revert, model_values_ok, track_ladder,
+                        FIFTH_POLICY_VERSION, SIXTH_POLICY_VERSION, FOURTH_POLICY_VERSION, NEXT_POLICY, POLICY_VERSION, V4_TO_V5_STEPS, _migrated_step, accept, advisor_template, executor_template, family_history, model_revert, model_values_ok, track_ladder, track_view,
                         parse_timestamp, policy, policy_lineage, recommend)
     from session_policy import advisor_context, execution_contract, orchestrator_recommendation
     from instruction_audit import audit_instructions
@@ -1964,29 +1964,9 @@ class Engine:
                 key = (platform, "advisor", None)
                 source = state.get("tracks", {}).get(key)
                 if source is not None:
-                    stored = source.get("models") if isinstance(source.get("models"), dict) else {}
-                    families = set(stored)
-                    if isinstance(source.get("family"), str):
-                        families.add(source["family"])
-                    for _row in rows:
-                        if _row["event_type"] not in ("transition", "launch"):
-                            continue
-                        _data = _row["data"]
-                        if (_data.get("platform"), _data.get("role"), _data.get("tier")) != (platform, "advisor", None):
-                            continue
-                        _stored = _data.get("models")
-                        if isinstance(_stored, dict):
-                            families.update(_stored)
-                        if isinstance(_data.get("family"), str):
-                            families.add(_data["family"])
-                    current_ids, history = {}, {}
-                    for family in families:
-                        ids = _family_model_ids(rows, source, family)
-                        if not ids:
-                            continue
-                        history[family] = ids
-                        current_ids[family] = (source.get("model_id") if family == source.get("family")
-                                               and isinstance(source.get("model_id"), str) else ids[-1])
+                    _payloads = [_row["data"] for _row in rows
+                                 if _row["event_type"] in ("transition", "launch")]
+                    current_ids, history = track_view(_payloads, key, source)
                     view = (source.get("step"), current_ids, history)
                 elif state.get("retired", {}).get(key) is not None:
                     view = ("retired", state["retired"][key])
@@ -2055,32 +2035,13 @@ class Engine:
                     # to it (the migrated step above still judges the rung).
                     views[tier] = ("retired", source)
                     continue
-                stored = source.get("models") if isinstance(source.get("models"), dict) else {}
-                current_ids, history = {}, {}
-                # Every family any row of this track ever stored, not only the
-                # stored map's: `prepare` judges every requested family against
-                # all rows, so a family dropped from the map still reverts (r7el/F-C1a-1).
-                families = set(stored)
-                if isinstance(source.get("family"), str):
-                    families.add(source["family"])
-                for _row in rows:
-                    if _row["event_type"] not in ("transition", "launch"):
-                        continue
-                    _data = _row["data"]
-                    if (_data.get("platform"), _data.get("role"), _data.get("tier")) != (platform, "executor", tier):
-                        continue
-                    _stored = _data.get("models")
-                    if isinstance(_stored, dict):
-                        families.update(_stored)
-                    if isinstance(_data.get("family"), str):
-                        families.add(_data["family"])
-                for family in families:
-                    ids = _family_model_ids(rows, source, family)
-                    if not ids:
-                        continue
-                    history[family] = ids
-                    current_ids[family] = (source.get("model_id") if family == source.get("family")
-                                           and isinstance(source.get("model_id"), str) else ids[-1])
+                # `track_view`: every family any row of this track ever
+                # stored, not only the stored map's, so a family dropped
+                # from the map still reverts (r7el/F-C1a-1), exactly as
+                # `prepare` judges it.
+                _payloads = [_row["data"] for _row in rows
+                             if _row["event_type"] in ("transition", "launch")]
+                current_ids, history = track_view(_payloads, key, source)
                 views[tier] = (step, current_ids, history)
             return steps_view, views
 
@@ -3046,13 +3007,11 @@ class Engine:
             # nothing (the adoption rows above stay in memory only until
             # commit), so a refused prepare writes nothing.
             if track is not None:
-                _view_ids, _view_history = {}, {}
-                for _family in models:
-                    _ids = _family_model_ids(rows, track, _family)
-                    if not _ids:
-                        continue
-                    _view_history[_family] = _ids
-                    _view_ids[_family] = track["model_id"] if _family == track["family"] else _ids[-1]
+                _payloads = [_row["data"] for _row in rows
+                             if _row["event_type"] in ("transition", "launch")]
+                _all_ids, _all_history = track_view(_payloads, (platform, role, tier), track)
+                _view_ids = {family: _all_ids[family] for family in models if family in _all_ids}
+                _view_history = {family: _all_history[family] for family in models if family in _all_history}
                 _ladder_module.accept((track["step"], _view_ids, _view_history), role, platform, tier,
                        models, available_steps, floor=floor, advice_level=advice_level,
                        allow_model_revert=allow_model_revert,
@@ -3115,26 +3074,6 @@ class Engine:
             extra["receipt_command"] = _receipt_commands([platform], session, run["run_id"],
                                                          launched=written["launched"][run["run_id"]])[0]
             return dict(run, brief_marker="optimax-run: " + run["run_id"], pending_runs=pending, **extra)
-
-    @staticmethod
-    def _refuse_model_revert(rows, track, models):
-        """A flip back to an id the track already left is a revert: refuse it, unless the host says so. Judged per
-        model family, for every family the request can write: the requested id differs from the family's latest
-        stored id and equals an earlier one. Checked before any transition (a new model, a raised Advisor floor,
-        a capability fallback), so none of them can write the reverted id. The comparison is
-        `ladder.model_revert` through the one acceptance check `ladder.accept`, shared with the templates
-        that must not offer such a tier."""
-        current_ids, history = {}, {}
-        for family in models:
-            ids = _family_model_ids(rows, track, family)
-            if not ids:
-                continue
-            history[family] = ids
-            current_ids[family] = track["model_id"] if family == track["family"] else ids[-1]
-        _ladder_module.accept((track["step"], current_ids, history), track["role"], track["platform"],
-               track["tier"], models, track["available_steps"], floor=track["step"],
-               advice_level=track.get("advice_level", "medium"),
-               version=track.get("policy_version", POLICY_VERSION))
 
     @staticmethod
     def _known_model_ids(models, track):
