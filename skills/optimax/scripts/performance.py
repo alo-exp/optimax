@@ -3717,7 +3717,7 @@ class Engine:
             result["sync_notes"] = details
         result["status"] = "refused"
         if requested_root is not None:
-            return dict(result, reasons=["root_not_primary_checkout"], detail=ROOT_NOT_PRIMARY % self.root)
+            return dict(result, reasons=["root_not_primary_checkout"], detail=ROOT_NOT_PRIMARY % _shell_word(self.root))
         repo, why, detail = self._repository()
         if repo is None:
             return dict(result, reasons=[why], detail=detail)
@@ -3784,7 +3784,11 @@ class Engine:
             return result
 
         if requested_root is not None:
-            return refuse("root_not_primary_checkout", ROOT_NOT_PRIMARY % self.root)
+            # Not through refuse/_detail: _detail collapses whitespace, which would split a quoted path.
+            result.update(status="refused")
+            result["reasons"].append("root_not_primary_checkout")
+            result["detail"] = ROOT_NOT_PRIMARY % _shell_word(self.root)
+            return result
         repo, why, detail = self._repository()
         if repo is None:
             return refuse(why, detail)
@@ -4065,8 +4069,8 @@ def _unknown_run_text(root, given, user, verb="assess", run_id=None, base=None):
     stray = _stray_ledger(given, user, root)
     text = base if base is not None else (
         "run %s is not in this ledger: unknown run_id in the ledger at the project root %s "
-        "(--root %s was normalized to it)" % (run_id, root, given) if run_id is not None else
-        "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, given))
+        "(--root %s was normalized to it)" % (run_id, root, _shell_word(given)) if run_id is not None else
+        "unknown run_id in the ledger at the project root %s (--root %s was normalized to it)" % (root, _shell_word(given)))
     if stray is not None:
         pending = "?" if stray["pending_runs"] is None else stray["pending_runs"]
         return ("%s; a ledger left at %s holds %s pending run(s): to %s runs recorded there rerun with "
@@ -4089,7 +4093,7 @@ def _command_root(argument, command, exact):
     if exact:
         if command in ("on", "prepare") and given != primary:
             raise ValueError("--exact-root cannot be used with %s here: the project root is the primary "
-                             "checkout %s; rerun with --root %s" % (command, primary, primary))
+                             "checkout %s; rerun with --root %s" % (command, primary, _shell_word(primary)))
         return given, given
     return primary, given
 
@@ -4340,7 +4344,7 @@ def main(argv=None):
             code = 1 if result["status"] in ("refused", "commit_failed", "push_failed") else 0
             primary = activation.primary_root(given)
             if given != primary and not (set(result.get("reasons", ())).isdisjoint(_WORKTREE_NOTE_REASONS)):
-                result["linked_worktree_note"] = LINKED_WORKTREE_NOTE % (given, primary, primary)
+                result["linked_worktree_note"] = LINKED_WORKTREE_NOTE % (given, _shell_word(primary), primary)
         elif command in ("status", "on", "off"):
             if arguments.request is not None:
                 raise ValueError("this command does not accept a request file")
