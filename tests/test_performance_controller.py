@@ -2196,9 +2196,14 @@ class TemplateTests(ControllerCase):
 
     def _assert_prepare_template_command(self, command):
         self.assertTrue(command.startswith("python3 -I -B "))
-        for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
-                       "--user u1", "--session " + _hostcase.quote("s1"), " prepare -"):
-            self.assertIn(needle, command)
+        if not _hostcase.child_is_windows():
+            for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
+                           "--user u1", "--session " + _hostcase.quote("s1"), " prepare -"):
+                self.assertIn(needle, command)
+        words = _hostcase.child_split(command)
+        expected = ["--user", "u1", "--session", "s1", "prepare", "-"]
+        self.assertTrue(any(words[index:index + len(expected)] == expected for index in range(len(words))),
+                        "no adjacent %r in %r" % (expected, words))
 
     def test_templates_appear_for_an_on_session_only(self):
         self.assertNotIn("prepare_template", self.ok(self.root, "u1", "s1", "status"))

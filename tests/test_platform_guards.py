@@ -505,7 +505,7 @@ def dialect_mix_findings(filename, source):
 
 
 # Class 2b (printer dialect): a test that reads a product child's output must parse it in the child's dialect.
-_CHILD_FLAG = re.compile(r"--(?:root|user|session|session-id|parent-thread|run-id)(?:[ \t]+|=)(?=(\S*))")
+_CHILD_FLAG = re.compile(r"--(?:root|user|session|session-id|parent-thread|run-id|agent-id)(?:[ \t]+|=)(?=(\S*))")
 _CHILD_HOLE = re.compile(r"%[sdr]|\{[^{}]*\}")
 # `_decide` is the guard in-process at its default (host) dialect, as the child would print.
 _CHILD_READERS = ("cli", "ok", "run_guard", "denial", "stop_reason", "block", "_decide")
@@ -522,8 +522,10 @@ _CHILD_DIALECT_ALLOWED = {
         "_script_command prints --user raw on both hosts (performance.py:1363)",
     ("test_performance_controller.py", "test_no_id_gives_one_ready_command_and_says_what_the_id_is"):
         "'--user auto found no user id' is error prose, not a printed value",
-    ("test_performance_controller.py", "test_the_prepare_template_is_one_stdin_command_with_the_executor_fields"):
-        "--user u1 is printed raw on both hosts; the root and session words come from _hostcase.quote",
+    ("test_performance_controller.py", "test_claude_abandon_refuses_conflicting_or_invalid_identity"):
+        "argv words passed in; --agent-id appears only in error prose the controller prints back",
+    ("test_performance_controller.py", "test_codex_abandon_accepts_a_labeled_task_name_with_the_reservation_token"):
+        "argv words passed in; --agent-id appears only in error prose the controller prints back",
     ("test_performance_controller.py", "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"):
         "the parse dialect is chosen from the printed text itself (the Windows-only `--json --%` token)",
     ("test_performance_controller.py", "test_off_refusal_for_a_case_variant_ledger_prints_the_owner_repair_command"):
@@ -621,7 +623,7 @@ def child_dialect_findings(filename, source, allowed=None):
     - a parse pinned to POSIX (the `_posix_words` shape): `is_windows` patched to False around `_hostcase.split`,
       unless the function pins the product side too (a `windows=` keyword or a win32/nt/_WINDOWS patch);
     - in a function that reads a product child's output, a string constant with a
-      --root/--user/--session/--session-id/--parent-thread/--run-id flag followed by an unquoted literal value
+      --root/--user/--session/--session-id/--parent-thread/--run-id/--agent-id flag followed by an unquoted literal value
       (a `%s`/`{}` hole filled by `_hostcase.quote`/`expected_root`/`child_split` is not literal), unless the
       function itself branches on the child's dialect (it calls `child_split`/`child_is_windows`; a helper that does
       is not enough, since the literal is still in this function). A Windows-skip decorator (`posix_only`, `needs_posix_shell`) takes a function out of scope.

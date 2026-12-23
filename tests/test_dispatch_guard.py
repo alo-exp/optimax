@@ -4974,7 +4974,9 @@ class BatchThreeGuardTests(GuardCase):
         (folder / "agent-helper1.jsonl").write_text(json.dumps({"type": "user", "agentId": "helper1",
             "message": {"role": "user", "content": "optimax-run: " + run["run_id"]}}) + "\n", encoding="utf-8")
         line = next(line for line in self.stop_reason().splitlines() if " abandon " in line and line.startswith("python3 "))
-        self.assertIn("--agent-id helper1", line)
+        if not _hostcase.child_is_windows():
+            self.assertIn("--agent-id helper1", line)
+        assert_adjacent(self, line, ["--agent-id", "helper1", "abandon"])
         result = subprocess.run(_hostcase.split(line), text=True, capture_output=True, env=self.env, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual(self.run_guard(self.stop_payload()).stdout.strip(), "")
