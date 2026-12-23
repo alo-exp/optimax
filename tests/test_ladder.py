@@ -792,6 +792,54 @@ class LadderTests(unittest.TestCase):
         key = ("codex", "executor", "low")
         self.assertEqual(ladder.family_history(payloads, key, "terra"), ["terra-v1", "terra-v2"])
         self.assertEqual(ladder.family_history(payloads, key, "sol"), ["sol-v1", "sol-v2"])
+        # QA02-A1-track-view (r8e0/F-C1b-1): the one current-id rule
+        # beside `family_history`. The track's own family's current id
+        # is the state track's `model_id` when one is given, else the
+        # last scanned row for the key's `model_id`; every other
+        # family's current id is its last stored id (`ids[-1]`), even
+        # when a family's last own-family row is older -- the
+        # `prepare` rule the guard copy disagreed with.
+        self.assertTrue(hasattr(ladder, "track_view"), "ladder.track_view")
+        self.assertEqual(
+            ladder.track_view(payloads, key),
+            ({"terra": "terra-v2", "sol": "sol-v2"},
+             {"terra": ["terra-v1", "terra-v2"], "sol": ["sol-v1", "sol-v2"]}))
+        self.assertEqual(
+            ladder.track_view(payloads, key, current={
+                "family": "sol", "model_id": "sol-current"}),
+            ({"terra": "terra-v2", "sol": "sol-current"},
+             {"terra": ["terra-v1", "terra-v2"], "sol": ["sol-v1", "sol-v2"]}))
+        diverging = [
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id="terra-v1", models={"terra": "terra-v1", "sol": "sol-v1"}),
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id="terra-v2", models={"terra": "terra-v2", "sol": "sol-v1"}),
+            dict(platform="codex", role="executor", tier="low", family="sol",
+                 model_id="sol-v1", models={"terra": "terra-v2", "sol": "sol-v1"}),
+            dict(platform="codex", role="executor", tier="low", family="sol",
+                 model_id="sol-v1", models={"terra": "terra-v3", "sol": "sol-v1"}),
+        ]
+        self.assertEqual(
+            ladder.track_view(diverging, key, current=diverging[-1]),
+            ({"sol": "sol-v1", "terra": "terra-v3"},
+             {"sol": ["sol-v1", "sol-v1", "sol-v1"],
+              "terra": ["terra-v1", "terra-v2", "terra-v2", "terra-v3"]}))
+        # Fail-open: malformed payloads never raise, and a tier it
+        # cannot judge comes back empty (left out, never offered).
+        self.assertEqual(ladder.track_view([], key), ({}, {}))
+        self.assertEqual(ladder.track_view(
+            [{"platform": "codex", "role": "executor", "tier": "low",
+              "family": "terra", "model_id": 123,
+              "models": {"terra": 456, "sol": None}}], key), ({}, {}))
+        self.assertEqual(ladder.track_view(
+            ({"terra": "terra-v1"}, {"terra": ["terra-v1"]}), key), ({}, {}))
+        self.assertEqual(ladder.track_view(None, key), ({}, {}))
+        self.assertEqual(ladder.track_view(diverging, None), ({}, {}))
+        self.assertEqual(ladder.track_view(
+            diverging, key, current={"family": "terra", "model_id": 42}),
+            ({"sol": "sol-v1", "terra": "terra-v3"},
+             {"sol": ["sol-v1", "sol-v1", "sol-v1"],
+              "terra": ["terra-v1", "terra-v2", "terra-v2", "terra-v3"]}))
         self.assertEqual(ladder.family_history((p for p in payloads), key, "sol"),
                          ["sol-v1", "sol-v2"], "a one-shot payload iterable is consumed once")
         self.assertIs(_perf._migrated_step, _perf_ladder._migrated_step,

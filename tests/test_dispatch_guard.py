@@ -1228,7 +1228,7 @@ class ClaudeUnscoredTests(GuardCase):
     def test_scan_and_example_do_not_raise_on_malformed_models_or_model_id(self):
         """QA00-P4 pin (r8e0/F-C1b-1, green on C43; ADV-R9 section 3
         fail-open constraint for the coming `track_view` refactor):
-        `_scan`, `_history_view`, `_example_track_views` and `_example`
+        `_scan`, `_example_track_views` and `_example`
         must not raise on malformed `models` (a list, None, a number, a
         map of non-string ids) or `model_id` (a number, None), nor on
         hand-built scans carrying non-dict payloads or the tuple-shaped
@@ -1285,11 +1285,12 @@ class ClaudeUnscoredTests(GuardCase):
 
         steps_view, views = _guard_module._example_track_views("codex", [], _FakeScan())
         self.assertEqual(steps_view["low"], 0)
-        # terra's current id is its last own-family row's (terra-v1), even
-        # though a later sol row's map stores terra-v2: the guard copy of
-        # the rule, pinned here so the `track_view` refactor must move it
-        # deliberately (QA02), not silently.
-        self.assertEqual(views["low"], (0, {"sol": "sol-v1", "terra": "terra-v1"},
+        # terra's current id is its last stored id (terra-v2), even
+        # though a later sol row's map carries that move and terra's own
+        # rows stop at terra-v1: QA02-A1-track-view (r8e0/F-C1b-1) --
+        # the one `ladder.track_view` rule `prepare` uses, not the guard
+        # copy's last own-family row.
+        self.assertEqual(views["low"], (0, {"sol": "sol-v1", "terra": "terra-v2"},
                                         {"sol": ["sol-v1", "sol-v1"],
                                          "terra": ["terra-v1", "terra-v1", "terra-v2"]}))
         tuple_scan = _FakeScan()
