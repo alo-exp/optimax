@@ -6401,6 +6401,152 @@ t_doc_piheavy_signals_and_reclaim() {
   check "doc piheavy: header still forwards TERM/INT/HUP" 'printf "%s" "$hdr" | grep -q "SIGTERM/SIGINT/SIGHUP"' ""
 }
 
+
+_out_lock_case() { # _out_lock_case MODE: seed $C/o.lock per MODE, run pirun --out $C/o with PISLOTGRACE=30; sets OL_RC (OL_SKIP=1 when the eperm row cannot run here)
+  local mode=$1
+  OL_RC=98; OL_SKIP=
+  rm -rf "${C:?}/o.lock"
+  rm -f "${C:?}/o.exit" "${C:?}/o.stop" "${C:?}/o.model" "${C:?}/o.stderr" "${C:?}/o.events.jsonl" "${C:?}/o.paths" "${C:?}/o.child"
+  mkdir -p "${C:?}/o.lock"
+  case $mode in
+    fresh) : ;;
+    old) python3 -I -B -c 'import os,sys,time; t=time.time()-60; os.utime(sys.argv[1], (t, t))' "${C:?}/o.lock" ;;
+    eperm) printf '1\n' > "${C:?}/o.lock/pid" ;;
+  esac
+  check "outlock $mode setup: lock seeded under case dir" '[ -d "$C/o.lock" ]' "$C/o"
+  case $mode in
+    fresh) check "outlock fresh setup: pidless" '[ ! -e "$C/o.lock/pid" ]' "$C/o" ;;
+    eperm)
+      if kill -0 1 2>/dev/null; then
+        check "outlock eperm setup: skip (kill -0 1 succeeds here)" 'true' "$C/o"
+        OL_SKIP=1; return 0
+      fi
+      check "outlock eperm setup: pid 1 is EPERM here" '! kill -0 1 2>/dev/null' "$C/o"
+      check "outlock eperm setup: pid file is 1" '[ "$(cat $C/o.lock/pid)" = 1 ]' "$C/o"
+      ;;
+  esac
+  ( export PISLOTGRACE=30; runp --out "$C/o" --prompt finish ) > "$C/run.$mode.log" 2>&1
+  OL_RC=$?
+}
+
+t_out_lock_fresh_pidless_kept() {
+  # r6-2 RED-1: a fresh pidless --out lock (owner between mkdir and pid write)
+  # is kept: rc 125, lock still pidless, no .exit, cannot-lock message.
+  _out_lock_case fresh
+  check "outlock fresh: rc 125" '[ "$OL_RC" = 125 ]' "$C/o"
+  check "outlock fresh: lock kept pidless" '[ -d "$C/o.lock" ] && [ ! -e "$C/o.lock/pid" ]' "$C/o"
+  check "outlock fresh: no .exit" '[ ! -e "$C/o.exit" ]' "$C/o"
+  check "outlock fresh: cannot lock message" 'grep -qF "pirun: cannot lock $C/o.lock" "$C/run.fresh.log"' "$C/o"
+  check "outlock fresh: no another-pirun message" '! grep -q "another pirun" "$C/run.fresh.log"' "$C/o"
+}
+
+
+t_out_lock_old_pidless_taken() {
+  # r6-2 RED-2 (row of _out_lock_case): the same pidless lock backdated 60 s
+  # with PISLOTGRACE=30 is taken over: rc 0, .exit 0, lock released at end.
+  # May already pass on HEAD (retrospective coverage; HEAD takes any pidless lock).
+  local rc
+  _out_lock_case old
+  rc=$OL_RC
+  check "outlock old: rc 0" '[ "$rc" = 0 ]' "$C/o"
+  check "outlock old: .exit 0" '[ "$(cat $C/o.exit 2>/dev/null)" = 0 ]' "$C/o"
+  check "outlock old: reason finished" '[ "$(field $C/o reason)" = finished ]' "$C/o"
+  check "outlock old: lock released at end" '[ ! -e "$C/o.lock" ]' "$C/o"
+}
+
+t_out_lock_eperm_pid_kept() {
+  # r6-2 RED-3 (row of _out_lock_case): lock pid 1 (live, EPERM on kill -0 here)
+  # gives 125 with the another-pirun message and the lock kept. On HEAD the
+  # kill -0 failure is treated as dead, the lock is taken and rc is 0.
+  local rc
+  _out_lock_case eperm
+  rc=$OL_RC
+  if [ -n "$OL_SKIP" ]; then
+    check "outlock eperm: skip (pid 1 signalable here)" 'true' "$C/o"
+    return 0
+  fi
+  check "outlock eperm: rc 125" '[ "$rc" = 125 ]' "$C/o"
+  check "outlock eperm: lock kept with pid 1" '[ -d "$C/o.lock" ] && [ "$(cat $C/o.lock/pid 2>/dev/null)" = 1 ]' "$C/o"
+  check "outlock eperm: no .exit" '[ ! -e "$C/o.exit" ]' "$C/o"
+  check "outlock eperm: another-pirun message" 'grep -qF "another pirun (pid 1) is using --out $C/o" "$C/run.eperm.log"' "$C/o"
+  check "outlock eperm: no cannot-lock message" '! grep -q "cannot lock" "$C/run.eperm.log"' "$C/o"
+}
+
+t_doc_out_lock_takeover_via_reap() {
+  # r6-2 RED-4 (structural, class A stale-dir closure): no rm -rf of a lock dir
+  # in pirun.sh outside reap/ulk/Python _release_dir; pid_gone, dir_old and reap
+  # are defined before the first mkdir "$OUT.lock"; the default-group parses
+  # (PISLOTGRACE, PIREPORTTO, PIMAXRESUME) appear before that mkdir.
+  local pirun=$HERE/pirun.sh first_mkdir pidgone dirold reapdef graceparse reportparse maxparse bad structpy lockrm reapcall
+  lockrm='rm -rf "$OUT.lock"'
+  reapcall='reap "$OUT.lock"'
+  first_mkdir=$(grep -n 'mkdir "$OUT.lock"' "${pirun:?}" | head -1 | cut -d: -f1)
+  pidgone=$(grep -n '^pid_gone() {' "${pirun:?}" | head -1 | cut -d: -f1)
+  dirold=$(grep -n '^dir_old() {' "${pirun:?}" | head -1 | cut -d: -f1)
+  reapdef=$(grep -n '^reap() {' "${pirun:?}" | head -1 | cut -d: -f1)
+  graceparse=$(grep -n 'env_num PISLOTGRACE' "${pirun:?}" | head -1 | cut -d: -f1)
+  reportparse=$(grep -n 'env_num PIREPORTTO' "${pirun:?}" | head -1 | cut -d: -f1)
+  maxparse=$(grep -n 'env_num PIMAXRESUME' "${pirun:?}" | head -1 | cut -d: -f1)
+  structpy="$C/struct.py"
+  cat > "${structpy:?}" <<'PYEOF'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+def span(start_pred, end_pred):
+    s = None
+    for i, l in enumerate(lines):
+        if s is None and start_pred(l):
+            s = i
+        elif s is not None and end_pred(l):
+            return (s, i)
+    return (s, None)
+reaps = span(lambda l: l.startswith("reap()"), lambda l: l == "}")
+rels = span(lambda l: l.startswith("def _release_dir"), lambda l: l.startswith("def "))
+bad = []
+for i, l in enumerate(lines):
+    if ("rm -rf" in l or "shutil.rmtree" in l) and (".lock" in l or "OUT.lock" in l):
+        inreap = reaps[0] is not None and reaps[1] is not None and reaps[0] <= i <= reaps[1]
+        inrel = rels[0] is not None and rels[1] is not None and rels[0] <= i < rels[1]
+        inulk = l.startswith("ulk()")
+        if not (inreap or inrel or inulk):
+            bad.append("%d:%s" % (i + 1, l.strip()))
+for b in bad:
+    print("BAD " + b)
+print("DONE")
+PYEOF
+  python3 -I -B "${structpy:?}" "${pirun:?}" > "$C/struct.txt" 2>&1
+  bad=$(grep -c '^BAD ' "$C/struct.txt" 2>/dev/null || true)
+  [ "$bad" = 0 ] || cat "$C/struct.txt"
+  check "struct lock: python scan completed" '[ -f "$C/struct.txt" ] && grep -q "^DONE" "$C/struct.txt"' ""
+  check "struct lock: no rm -rf of a lock dir outside reap/ulk/_release_dir" '[ "$bad" = 0 ]' ""
+  check "struct lock: no rm -rf of the out lock anywhere" '! grep -qF "$lockrm" "$pirun"' ""
+  check "struct lock: out lock takeover goes through reap" 'grep -qF "$reapcall" "$pirun"' ""
+  check "struct lock: pid_gone defined before first out-lock mkdir" '[ -n "$pidgone" ] && [ -n "$first_mkdir" ] && [ "$pidgone" -lt "$first_mkdir" ]' ""
+  check "struct lock: dir_old defined before first out-lock mkdir" '[ -n "$dirold" ] && [ -n "$first_mkdir" ] && [ "$dirold" -lt "$first_mkdir" ]' ""
+  check "struct lock: reap defined before first out-lock mkdir" '[ -n "$reapdef" ] && [ -n "$first_mkdir" ] && [ "$reapdef" -lt "$first_mkdir" ]' ""
+  check "struct lock: env_num PISLOTGRACE before first out-lock mkdir" '[ -n "$graceparse" ] && [ -n "$first_mkdir" ] && [ "$graceparse" -lt "$first_mkdir" ]' ""
+  check "struct lock: env_num PIREPORTTO before first out-lock mkdir" '[ -n "$reportparse" ] && [ -n "$first_mkdir" ] && [ "$reportparse" -lt "$first_mkdir" ]' ""
+  check "struct lock: env_num PIMAXRESUME before first out-lock mkdir" '[ -n "$maxparse" ] && [ -n "$first_mkdir" ] && [ "$maxparse" -lt "$first_mkdir" ]' ""
+  return 0
+}
+
+t_env_pimaxresume_note_launch_failed() {
+  # r6-2 RED-5 (ehia/F-P1-3): PIMAXRESUME=abc with a launch check failing after
+  # the lock (pi not found, rc 127) still leaves the PIMAXRESUME default-group
+  # note in .model, exactly once. On HEAD the parse runs after the launch
+  # checks, so the note never reaches .model on this path.
+  local rc notes
+  ( export PIMAXRESUME=abc; runp --out "$C/o" --pi "$C/no-such-pi" --prompt finish ) > "$C/run.log" 2>&1
+  rc=$?
+  notes=$(grep -c '^PIMAXRESUME=abc is not a whole number of at most 9 digits: using 2 ' "$C/o.model" 2>/dev/null || true)
+  check "pimaxresume launchfail setup: no-such-pi really absent" '[ ! -e "$C/no-such-pi" ]' "$C/o"
+  check "pimaxresume launchfail: rc 127" '[ "$rc" = 127 ]' "$C/o"
+  check "pimaxresume launchfail: .exit 127" '[ "$(cat $C/o.exit 2>/dev/null)" = 127 ]' "$C/o"
+  check "pimaxresume launchfail: reason launch-failed" '[ "$(field $C/o reason)" = launch-failed ]' "$C/o"
+  check "pimaxresume launchfail: pi not found in .stderr" 'grep -q "pi not found" "$C/o.stderr"' "$C/o"
+  check "pimaxresume launchfail: PIMAXRESUME default note in .model" '[ "$notes" = 1 ]' "$C/o"
+  check "pimaxresume launchfail: exactly one PIMAXRESUME note line" '[ "$(grep -c "^PIMAXRESUME=" $C/o.model 2>/dev/null || true)" = 1 ]' "$C/o"
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
