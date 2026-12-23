@@ -1981,6 +1981,76 @@ _dead_pid_fast() { local d; sleep 60 & d=$!; echo "$d" >> "$C/pids"; kill -9 "$d
 _no_slots() { local d; for d in "$1"/s*; do [ -e "$d" ] && return 1; done; return 0; }
 _stop_bg() { local pfx=$1 bg=$2 pp; pp=$(field "$pfx" pid 2>/dev/null); if [ -n "$pp" ]; then echo "$pp" >> "$C/pids"; kill -TERM "$pp" 2>/dev/null; else kill -TERM "$bg" 2>/dev/null; fi; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; }
 
+_lk_signal_in_mkdir() {  # _lk_signal_in_mkdir hardcap|psf: XFSZ while pirun waits on its parked lk mkdir leaves no lock
+  local tgt=$1 o="$C/out" pname="" glob="" lockpath="" bg="" ppid="" rc=98 hit=0 i=0
+  case $tgt in
+    hardcap) pname=lkhc; glob="*/hardcap.lock"; lockpath="$PISTATE/hardcap.lock";;
+    *) pname=lkpsf; glob="*/pools/*.lock"; lockpath="$PISTATE/pools/codex_m1.lock";;
+  esac
+  park "$pname" mkdir "$glob"
+  PIHARDCAP=1 PATH=$(park_path) runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  if park_wait "$pname" 15; then hit=1; fi
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  echo "     lk signal in mkdir $tgt: hit=$hit ppid=$ppid lockexists=$( [ -e "$lockpath" ] && echo yes || echo no)"
+  check "lk signal in mkdir $tgt: parked at the $tgt lk mkdir with pirun pid seen" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -XFSZ "$ppid" 2>/dev/null
+  park_go "$pname"
+  _wait_exit "$o.exit" 150
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 25 ] && [ -e "$o.lock" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     lk signal in mkdir $tgt: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) lock=$lockpath lockexists=$( [ -e "$lockpath" ] && echo yes || echo no) pidfile=$(cat "$lockpath/pid" 2>/dev/null)"
+  check "lk signal in mkdir $tgt: .exit 153" '[ "$(cat $o.exit 2>/dev/null)" = 153 ]' "$o"
+  check "lk signal in mkdir $tgt: pirun rc 153" '[ "$rc" = 153 ]' "$o"
+  check "lk signal in mkdir $tgt: no $tgt lock left behind" '[ ! -e "$lockpath" ]' "$o"
+  check "lk signal in mkdir $tgt: no generic lock left behind" '! _generic_locks_bad' "$o"
+  assert_clean "$o" 153
+}
+
+t_lk_signal_in_mkdir_leaves_no_lock() { _lk_signal_in_mkdir hardcap; }
+
+t_lk_signal_in_mkdir_leaves_no_lock_psf() { _lk_signal_in_mkdir psf; }
+
+t_lk_signal_in_retry_mkdir_leaves_no_lock() {  # XFSZ while pirun waits on its parked RETRY lk mkdir (first mkdir failed on a live foreign lock) leaves no lock
+  local o="$C/out" lockpath="$PISTATE/hardcap.lock" bg="" ppid="" rc=98 h1=0 h2=0 holder="" i=0
+  mkdir -p "$PISTATE"
+  sleep 60 & holder=$!
+  echo "$holder" >> "$C/pids"
+  mkdir "$lockpath" && echo "$holder" > "$lockpath/pid"
+  park r1 mkdir "*/hardcap.lock"
+  PIHARDCAP=1 PATH=$(park_path) runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  if park_wait r1 15; then h1=1; fi
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  # the park shim stops at the first glob match even once that park has fired, so a second park on the same glob never fires: drop r1 and register r2 (case-private parks file) before releasing r1
+  : > "$C/parkbin/mkdir.parks"
+  park r2 mkdir "*/hardcap.lock"
+  park_go r1
+  if park_wait r2 15; then h2=1; fi
+  # r2 holds the retry mkdir; only now free the lock (removing it earlier could beat r1's own mkdir), so the parked retry mkdir succeeds
+  rm -rf "${lockpath:?}"
+  kill -KILL "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  echo "     lk signal in retry mkdir: h1=$h1 h2=$h2 ppid=$ppid"
+  check "lk signal in retry mkdir: parked at the first (failing) and the retry mkdir with pirun pid seen" '[ "$h1" = 1 ] && [ "$h2" = 1 ] && [ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -XFSZ "$ppid" 2>/dev/null
+  park_go r2
+  _wait_exit "$o.exit" 150
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 25 ] && [ -e "$o.lock" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     lk signal in retry mkdir: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) lockexists=$( [ -e "$lockpath" ] && echo yes || echo no) pidfile=$(cat "$lockpath/pid" 2>/dev/null)"
+  check "lk signal in retry mkdir: .exit 153" '[ "$(cat $o.exit 2>/dev/null)" = 153 ]' "$o"
+  check "lk signal in retry mkdir: pirun rc 153" '[ "$rc" = 153 ]' "$o"
+  check "lk signal in retry mkdir: no hardcap lock left behind" '[ ! -e "$lockpath" ]' "$o"
+  check "lk signal in retry mkdir: no generic lock left behind" '! _generic_locks_bad' "$o"
+  assert_clean "$o" 153
+}
+
 t_slot_timing_pidless_old_slot_reclaimed() {
   local bg rc ppid
   mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
