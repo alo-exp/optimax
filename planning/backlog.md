@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 40 | 228 | 7 | 275 |
+| S4 Low | 40 | 233 | 7 | 280 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -2063,6 +2063,41 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_performance_controller.py:6097-6101`; `tests/test_performance_controller.py:6107-6114`
 - **Problem:** When the text has no command anchor, the helper checks only for a newline and returns without asserting. Its four callers would pass if the product dropped the command. All four callers carry a command today, so the branch is dead code. This is a static trace only.
 - **Fix:** Require the anchor in `_assert_command_in` itself instead of returning when it is missing. Add a test that calls the helper with text lacking the anchor and expects failure.
+
+### L233. Child dialect scan reports some sites more than once (S4)
+
+- **Source:** `adv10d2/LOW-dup`
+- **Where:** `tests/test_platform_guards.py:836`; `tests/test_performance_user.py:323`; `tests/test_performance_user.py:669`
+- **Problem:** A constant inside a nested def is reported under both the nested function and the enclosing function. Two flag constants on one line give two identical entries. Counts in a report are inflated. No site is missed and no product text is wrong.
+- **Fix:** Report a constant only under its innermost function and drop identical duplicate entries. Add scanner cases for a nested helper constant and for two flag constants on one line, each asserting one entry.
+
+### L234. Ready command test has a vacuous Windows branch (S4)
+
+- **Source:** `adv10d2/LOW-435`
+- **Where:** `tests/test_performance_user.py:434`; `tests/test_performance_user.py:435`
+- **Problem:** On the Windows branch, `assertNotIn("--session -abc", text)` at line 435 passes vacuously because the Windows printer never prints that shape. Line 434 already pins the Windows form, so nothing is unguarded.
+- **Fix:** Guard the line 435 check to the branch where the space form can appear and keep line 434 as the Windows pin. Add a case that fails if a dash id is printed with a space on the branch where the check remains.
+
+### L235. Receipt form test uses plain `split` on child output (S4)
+
+- **Source:** `adv10d2/LOW-split`
+- **Where:** `tests/test_performance_user.py:723`; `tests/test_performance_user.py:725`; `tests/test_performance_user.py:729`; `tests/test_performance_user.py:733`; `tests/_hostcase.py:25`
+- **Problem:** The receipt form test parses child output with plain `_hostcase.split` at lines 723 and 729. The pairing rule for child output says to use `child_split`. The checks at lines 725 and 733 agree on real hosts today, so this is a consistency gap and not a wrong result.
+- **Fix:** Use `child_split` for both parses. Add a case with `is_windows` patched against the child dialect asserting the two receipt checks still pass.
+
+### L236. Child dialect scan stops at base classes in other files (S4)
+
+- **Source:** `adv10d2/N3`
+- **Where:** `tests/test_platform_guards.py:630-636`
+- **Problem:** `bases_of` looks up base classes only in `class_by_name`, which holds classes from the same file. A `self.X()` call whose base is in another test module, such as `base.Sandbox`, `cc.ControllerCase` or `V5Base`, resolves nowhere and passes silently instead of marking the caller in scope. Following those sibling bases adds no findings today, so this is a latent reach gap.
+- **Fix:** Follow base classes into sibling test modules when building ancestors, so `self` calls resolve across files. Add a synthetic case where a base in another module runs `subprocess.run` and a derived test calls it, asserting the derived test is in scope.
+
+### L237. Child dialect scan misses aliased subprocess calls (S4)
+
+- **Source:** `adv10d2/N4`
+- **Where:** `tests/test_platform_guards.py:781-786`
+- **Problem:** The scan seeds a function only when a call is spelled through the bare name `subprocess`. A call written as `from subprocess import run` or `import subprocess as sp` would not seed, so a child read could hide from the scan. There are none in `tests/` today, so this is a latent reach gap.
+- **Fix:** Resolve `from subprocess import ...` and `import subprocess as ...` spellings to the same seed. Add scanner cases for both spellings with a child read.
 
 ## Could do later (hardening and test coverage)
 
