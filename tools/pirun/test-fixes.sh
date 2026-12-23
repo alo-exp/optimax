@@ -3348,6 +3348,132 @@ t_env_zero_limits_clamped() {
   check "zero limits: PIHARDCAP=0 reason finished" '[ "$(field $C/out2 reason)" = finished ]' "$C/out2"
 }
 
+# r5n cycle 1 (characterization, then refactor): the refuse-group vars
+# other than PIHARDCAP already refuse a non-whole-number value with rc 2
+# and a stderr line naming the var, and a leading-zero value runs (rc 0).
+# This passes on HEAD and must stay green after the parses move onto one
+# validator. Good values carry a leading zero to prove base-10 parsing but
+# are harmless per var (see TDD.md): PICPUHI=099 stays above the fake 10%
+# CPU, PICPULO=019 stays above it too, PIPOOLMAX=09, PIWAIT/PIPOOLSTEP/
+# PIPOOLIDLE/PICPUWIN/PICPUSTEP=08 only set intervals/windows, PISTARTS=08
+# still allows 8 starts per PICPUSTEP. Good runs go in the background with
+# a bounded wait so a parked run fails fast instead of hanging the case.
+t_env_table_refuse_group_today() {
+  local rc err var bad good n=0 bg waited
+  for var in PIWAIT PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
+    case $var in
+      PIWAIT) good=08;; PIPOOLSTART) good=08;; PIPOOLMAX) good=09;;
+      PIPOOLSTEP) good=08;; PIPOOLIDLE) good=08;; PICPUHI) good=099;;
+      PICPULO) good=019;; PICPUWIN) good=08;; PICPUSTEP) good=08;;
+      PISTARTS) good=08;;
+    esac
+    for bad in abc 1x -1 1.5; do
+      n=$((n+1))
+      err=$( ( export "${var}=${bad}"; runp --out "$C/out$n" --prompt finish ) 2>&1 >/dev/null ); rc=$?
+      check "env today $var=$bad: rc 2" '[ $rc = 2 ]' ""
+      check "env today $var=$bad: stderr names var" 'printf "%s" "$err" | grep -q "$var"' ""
+    done
+    n=$((n+1))
+    ( export "${var}=${good}"; runp --out "$C/out$n" --prompt finish > "$C/out$n.log" 2>&1 ) &
+    bg=$!; echo "$bg" >> "$C/pids"
+    waited=0; if _wait_bg "$bg" 50; then waited=1; fi
+    if [ "$waited" != 1 ]; then _stop_bg "$C/out$n" "$bg"; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    [ "$waited" = 1 ] || rc=999
+    check "env today $var=$good: rc 0 finished" '[ "$waited" = 1 ] && [ $rc = 0 ] && [ "$(field $C/out$n reason 2>/dev/null)" = finished ]' "$C/out$n"
+  done
+}
+
+# r5n cycle 2 (red: PIHARDCAP refuses): a bad PIHARDCAP is a usage error
+# (rc 2, usage message naming the var and the 9-digit rule) and leaves no
+# slot dir under the case PISLOTS; PIHARDCAP=08 runs (cap 8, base 10).
+t_env_hardcap_bad_value_refused() {
+  local rc err bad n=0 bg waited
+  for bad in abc 1x -1 1.5; do
+    n=$((n+1))
+    err=$( ( export "PIHARDCAP=${bad}"; runp --out "$C/out$n" --prompt finish ) 2>&1 >/dev/null ); rc=$?
+    check "hardcap $bad: rc 2" '[ $rc = 2 ]' ""
+    check "hardcap $bad: usage message" 'printf "%s" "$err" | grep -q "PIHARDCAP must be a whole number of at most 9 digits"' ""
+    check "hardcap $bad: stderr names var" 'printf "%s" "$err" | grep -q "PIHARDCAP"' ""
+    check "hardcap $bad: no slot dir left" '_no_slots "$PISLOTS"' ""
+  done
+  ( export "PIHARDCAP=08"; runp --out "$C/out9" --prompt finish > "$C/out9.log" 2>&1 ) &
+  bg=$!; echo "$bg" >> "$C/pids"
+  waited=0; if _wait_bg "$bg" 50; then waited=1; fi
+  if [ "$waited" != 1 ]; then _stop_bg "$C/out9" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$waited" = 1 ] || rc=999
+  check "hardcap 08: rc 0 finished" '[ "$waited" = 1 ] && [ $rc = 0 ] && [ "$(field $C/out9 reason 2>/dev/null)" = finished ]' "$C/out9"
+}
+
+# r5n cycle 3 (red: 20 digits refused in the refuse group): a 20-digit
+# value in any refuse-group var is a usage error (rc 2, usage message), not
+# a bash-arithmetic overflow. All runs are on usage paths (no pi spawn).
+t_env_refuse_group_twenty_digits() {
+  local rc err var n=0 bg waited
+  for var in PIWAIT PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS PIHARDCAP; do
+    n=$((n+1))
+    # Bounded background run (stderr to a file): on the pre-fix code some
+    # 20-digit values overflow and can park (e.g. a negative PICPUHI closes
+    # the CPU gate), so a foreground run could hang; the bound turns a park
+    # into a plain check failure. On the fixed code every run exits 2 at once.
+    ( export "${var}=12345678901234567890"; runp --out "$C/out$n" --prompt finish > "$C/out$n.stdout" 2> "$C/out$n.err" ) &
+    bg=$!; echo "$bg" >> "$C/pids"
+    waited=0; if _wait_bg "$bg" 25; then waited=1; fi
+    if [ "$waited" != 1 ]; then _stop_bg "$C/out$n" "$bg"; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    [ "$waited" = 1 ] || rc=999
+    err=$(cat "$C/out$n.err" 2>/dev/null)
+    check "env20 $var: rc 2" '[ "$waited" = 1 ] && [ $rc = 2 ]' ""
+    check "env20 $var: usage message" 'printf "%s" "$err" | grep -q "$var must be a whole number of at most 9 digits"' ""
+  done
+}
+
+# r5n cycle 4 (red: the default group writes a note): for PIREPORTTO,
+# PISLOTGRACE and PIMAXRESUME, each bad value (abc, 1x, -1, 1.5, 20-digit)
+# runs rc 0 with the default in effect and exactly one note line in the
+# final PREFIX.model; a good value (08) writes no note. PIREPORTTO's
+# default is read back through a --report script; the other two are
+# checked through the note's "using <default>".
+t_env_default_group_note() {
+  local rc var bad n=0 bg waited def q notes
+  cat > "$C/env.py" <<'PYEOF'
+import os
+print(os.environ.get("PIREPORTTO", ""))
+PYEOF
+  for var in PIREPORTTO PISLOTGRACE PIMAXRESUME; do
+    case $var in PIREPORTTO) def=300;; PISLOTGRACE) def=5;; PIMAXRESUME) def=2;; esac
+    for bad in abc 1x -1 1.5 12345678901234567890; do
+      n=$((n+1))
+      ( export "${var}=${bad}"; runp --out "$C/out$n" --report "$C/env.py" --prompt finish > "$C/out$n.log" 2>&1 ) &
+      bg=$!; echo "$bg" >> "$C/pids"
+      waited=0; if _wait_bg "$bg" 50; then waited=1; fi
+      if [ "$waited" != 1 ]; then _stop_bg "$C/out$n" "$bg"; fi
+      wait "$bg" 2>/dev/null; rc=$?
+      [ "$waited" = 1 ] || rc=999
+      printf -v q '%q' "$bad"
+      notes=$(grep -c "^${var}=${q} is not a whole number of at most 9 digits: using ${def} " "$C/out$n.model" 2>/dev/null || true)
+      check "defnote $var=$bad: rc 0 finished" '[ "$waited" = 1 ] && [ $rc = 0 ] && [ "$(field $C/out$n reason 2>/dev/null)" = finished ]' "$C/out$n"
+      check "defnote $var=$bad: exactly one note" '[ "$notes" = 1 ] && [ "$(grep -c "^${var}=" "$C/out$n.model" 2>/dev/null || true)" = 1 ]' "$C/out$n"
+      if [ "$var" = PIREPORTTO ]; then
+        check "defnote $var=$bad: default 300 in effect" '[ "$(cat $C/out$n.report.md 2>/dev/null)" = 300 ]' "$C/out$n"
+      fi
+    done
+    n=$((n+1))
+    ( export "${var}=08"; runp --out "$C/out$n" --report "$C/env.py" --prompt finish > "$C/out$n.log" 2>&1 ) &
+    bg=$!; echo "$bg" >> "$C/pids"
+    waited=0; if _wait_bg "$bg" 50; then waited=1; fi
+    if [ "$waited" != 1 ]; then _stop_bg "$C/out$n" "$bg"; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    [ "$waited" = 1 ] || rc=999
+    notes=$(grep -c "^${var}=" "$C/out$n.model" 2>/dev/null || true)
+    check "defnote $var=08: rc 0 finished no note" '[ "$waited" = 1 ] && [ $rc = 0 ] && [ "$(field $C/out$n reason 2>/dev/null)" = finished ] && [ "$notes" = 0 ]' "$C/out$n"
+    if [ "$var" = PIREPORTTO ]; then
+      check "defnote $var=08: value 8 in effect" '[ "$(cat $C/out$n.report.md 2>/dev/null)" = 8 ]' "$C/out$n"
+    fi
+  done
+}
+
 t_doc_zero_limits_count_as_one() {
   local readme=$HERE/README.md
   check "doc zero limits: README says below 1 counts as 1" 'grep -qiE "below 1 counts as 1|less than 1 counts as 1|value below 1.*1" "$readme"' ""
@@ -5529,6 +5655,38 @@ t_doc_reexec_after_lock_watcher() {
   check "doc reexec order: README says signal during re-exec recorded 137 killed KILL" 'printf "%s" "$rtext" | grep -qiE "during the re-exec[^.]*137[^.]*killed[^.]*KILL|during the python[^.]*137[^.]*killed[^.]*KILL"' ""
   check "doc reexec order: README says old record cleared before re-exec" 'printf "%s" "$rtext" | grep -qiE "old record[^.]*cleared[^.]*re-exec|clears?[^.]*old[^.]*before[^.]*re-exec"' ""
   return 0
+}
+
+
+# r5n cycle 5 (doc, red first): README has an "## Environment" section
+# before "## Install and test" (one table: variable, default, policy,
+# below-1 behaviour, 9-digit rule; every env var named in the design)
+# and the pirun.sh header carries one short paragraph saying the same.
+t_doc_env_table() {
+  local hdr readme envsec var rowvars missing=""
+  hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  envsec=$(awk '/^## Environment/,/^## Install and test/' "$HERE/README.md")
+  check "doc env: section exists before Install" '[ -n "$envsec" ] && printf "%s" "$envsec" | grep -q "^## Environment"' ""
+  check "doc env: 9-digit rule in section" 'printf "%s" "$envsec" | grep -q "at most 9 digits"' ""
+  check "doc env: refuse policy wording" 'printf "%s" "$envsec" | grep -qi "refuse" && printf "%s" "$envsec" | grep -q "exit 2"' ""
+  check "doc env: default-with-note policy wording" 'printf "%s" "$envsec" | grep -qi "default with a note" && printf "%s" "$envsec" | grep -q "PREFIX.model"' ""
+  check "doc env: flag policy wording" 'printf "%s" "$envsec" | grep -qi "flag"' ""
+  for var in PIWAIT PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS PIHARDCAP PIREPORTTO PISLOTGRACE PIMAXRESUME PIHOLDDEFAULT PIRESUME PILEAN; do
+    rowvars=$(printf "%s" "$envsec" | grep "$var" || true)
+    if [ -z "$rowvars" ]; then missing="$missing $var"
+    elif [ "$var" = PIHOLDDEFAULT ] || [ "$var" = PIRESUME ] || [ "$var" = PILEAN ]; then
+      printf "%s" "$rowvars" | grep -qi "flag" || missing="$missing $var"
+    elif [ "$var" = PIREPORTTO ] || [ "$var" = PISLOTGRACE ] || [ "$var" = PIMAXRESUME ]; then
+      printf "%s" "$rowvars" | grep -qi "default" || missing="$missing $var"
+    else
+      printf "%s" "$rowvars" | grep -qi "refuse" || missing="$missing $var"
+    fi
+  done
+  check "doc env: a row for every variable with its policy word" '[ -z "$missing" ]' ""
+  check "doc env: header paragraph names the rule" 'printf "%s" "$hdr" | grep -q "at most 9 digits"' ""
+  check "doc env: header paragraph refuse exit 2" 'printf "%s" "$hdr" | grep -qi "refuse-group vars" && printf "%s" "$hdr" | grep -q "exit 2 before any slot is taken"' ""
+  check "doc env: header paragraph default note" 'printf "%s" "$hdr" | grep -qi "default-group vars" && printf "%s" "$hdr" | grep -q "one note line to PREFIX.model"' ""
 }
 
 main() {
