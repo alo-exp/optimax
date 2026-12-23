@@ -459,6 +459,50 @@ def printed_path_findings(filename, source):
     return findings
 
 
+def dialect_mix_findings(filename, source):
+    """Return "file:line function" for each fixed-dialect text parsed as the host dialect."""
+    posix_word = re.compile(r"'[^'\\n]*[ /][^'\\n]*'")
+    found = []
+    if "_hostcase.split" not in source and "printed_commands" not in source and "run_command" not in source:
+        return found
+    tree = ast.parse(source, filename=filename)
+    lines = source.splitlines()
+    def _segment(node):
+        return "\n".join(lines[node.lineno - 1:node.end_lineno]) if node.lineno and node.end_lineno else ""
+    for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        deco = " ".join(_segment(d) for d in function.decorator_list)
+        if "posix_only" in deco or "needs_posix_shell" in deco:
+            continue
+        body = _segment(function)
+        if "_hostcase.split" not in body and "printed_commands" not in body and "run_command" not in body:
+            continue
+        if "is_windows" in body and "patch" in body:
+            continue
+        nodes = list(ast.walk(function))
+        has_host_call = False
+        for call in nodes:
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                if call.func.attr in ("split", "printed_commands") and isinstance(call.func.value, ast.Name) and call.func.value.id == "_hostcase":
+                    has_host_call = True
+                if call.func.attr == "run_command":
+                    has_host_call = True
+        if not has_host_call:
+            continue
+        patch_mix = ("_WINDOWS" in body or "sys.platform" in body) and "patch" in body
+        for node in nodes:
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and posix_word.search(node.value):
+                found.append("%s:%d %s" % (filename, node.lineno, function.name))
+            if isinstance(node, ast.Call):
+                if any(k.arg == "windows" for k in node.keywords):
+                    found.append("%s:%d %s" % (filename, node.lineno, function.name))
+                if patch_mix:
+                    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                    attrs = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+                    if "_WINDOWS" in names or "platform" in attrs:
+                        found.append("%s:%d %s" % (filename, node.lineno, function.name))
+    return found
+
+
 class PrintedPathScanTests(unittest.TestCase):
     r"""No printed-command pattern may find a path word by its characters.
 
@@ -2130,50 +2174,34 @@ class StaticPlatformChecks(unittest.TestCase):
             self.assertEqual(len(found), 2, found)
 
     def test_no_fixed_dialect_command_is_parsed_as_host_dialect(self):
-        posix_word = re.compile(r"'[^'\\n]*[ /][^'\\n]*'")
         found = []
         for path in sorted(HERE.glob("*.py")):
             if path.name == "_hostcase.py":
                 continue
-            source = path.read_text(encoding="utf-8")
-            if "_hostcase.split" not in source and "printed_commands" not in source and "run_command" not in source:
-                continue
-            tree = ast.parse(source, filename=str(path))
-            lines = source.splitlines()
-            def _segment(node):
-                return "\n".join(lines[node.lineno - 1:node.end_lineno]) if node.lineno and node.end_lineno else ""
-            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
-                deco = " ".join(_segment(d) for d in function.decorator_list)
-                if "posix_only" in deco or "needs_posix_shell" in deco:
-                    continue
-                body = _segment(function)
-                if "_hostcase.split" not in body and "printed_commands" not in body and "run_command" not in body:
-                    continue
-                if "is_windows" in body and "patch" in body:
-                    continue
-                nodes = list(ast.walk(function))
-                has_host_call = False
-                for call in nodes:
-                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
-                        if call.func.attr in ("split", "printed_commands") and isinstance(call.func.value, ast.Name) and call.func.value.id == "_hostcase":
-                            has_host_call = True
-                        if call.func.attr == "run_command":
-                            has_host_call = True
-                if not has_host_call:
-                    continue
-                patch_mix = ("_WINDOWS" in body or "sys.platform" in body) and "patch" in body
-                for node in nodes:
-                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and posix_word.search(node.value):
-                        found.append("%s:%d %s" % (path.name, node.lineno, function.name))
-                    if isinstance(node, ast.Call):
-                        if any(k.arg == "windows" for k in node.keywords):
-                            found.append("%s:%d %s" % (path.name, node.lineno, function.name))
-                        if patch_mix:
-                            names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-                            attrs = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
-                            if "_WINDOWS" in names or "platform" in attrs:
-                                found.append("%s:%d %s" % (path.name, node.lineno, function.name))
+            found.extend(dialect_mix_findings(path.name, path.read_text(encoding="utf-8")))
         self.assertEqual([], found, "Fixed-dialect text parsed as host dialect (pin is_windows or mark posix_only): %s" % (found,))
+
+    def test_dialect_mix_scan_flags_string_patch_targets_and_paths_with_n(self):
+        synth = (
+            "import _hostcase\n"
+            "from unittest import mock\n"
+            "class T:\n"
+            "    def test_synth_posix_n(self):\n"
+            "        _hostcase.split(\"python3 '/tmp/spaced parent/x' status\")\n"
+            "    def test_synth_patch_windows(self):\n"
+            "        with mock.patch.object(activation, \"_WINDOWS\", True):\n"
+            "            self.run_command(['x'])\n"
+            "    def test_synth_patch_platform(self):\n"
+            "        with mock.patch(\"sys.platform\", \"win32\"):\n"
+            "            self.run_command(['x'])\n"
+            "    def test_synth_posix_plain(self):\n"
+            "        _hostcase.split(\"python3 '/tmp/my repo/x' status\")\n"
+        )
+        self.assertEqual(dialect_mix_findings("test_synth.py", synth),
+                         ["test_synth.py:5 test_synth_posix_n",
+                          "test_synth.py:7 test_synth_patch_windows",
+                          "test_synth.py:10 test_synth_patch_platform",
+                          "test_synth.py:13 test_synth_posix_plain"])
 
     def test_hostcase_join_round_trips_hostile_words_on_both_dialects(self):
         import _hostcase
