@@ -1174,6 +1174,85 @@ class ClaudeUnscoredTests(GuardCase):
             engine.prepare(SESSION, "codex", "executor", "low", v1, steps)
         self.assertIn("model revert refused", str(caught.exception))
 
+    def test_scan_and_example_do_not_raise_on_malformed_models_or_model_id(self):
+        """QA00-P4 pin (r8e0/F-C1b-1, green on C43; ADV-R9 section 3
+        fail-open constraint for the coming `track_view` refactor):
+        `_scan`, `_history_view`, `_example_track_views` and `_example`
+        must not raise on malformed `models` (a list, None, a number, a
+        map of non-string ids) or `model_id` (a number, None), nor on
+        hand-built scans carrying non-dict payloads or the tuple-shaped
+        `(current ids, history)` payloads `_example_track_views`
+        accepts. Only string ids from well-formed maps/rows enter the
+        view; a tier it cannot judge is left as its step alone proves."""
+        import dispatch_guard as _guard_module
+        bad = [
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id=123, models=["terra-v1"], step=0,
+                 policy_version=_guard_module.POLICY_VERSION),
+            dict(platform="codex", role="executor", tier="low", family="sol",
+                 model_id=None, models=None, step=3,
+                 policy_version=_guard_module.POLICY_VERSION),
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id="terra-v1", models={"terra": 456, "sol": None}, step=0,
+                 policy_version=_guard_module.POLICY_VERSION),
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id="terra-v1", models=123, step=0,
+                 policy_version=_guard_module.POLICY_VERSION),
+            dict(platform="codex", role="executor", tier="low", family="terra",
+                 model_id=456, models={"terra": 456, "sol": 999}, step=0,
+                 policy_version=_guard_module.POLICY_VERSION),
+        ]
+        rows = [LEDGER_HEADER,
+                ["2", "1", "2026-12-04T00:00:00+00:00", "metadata", "alice", "", "", "", "", "",
+                 json.dumps({"policy_version": "x", "root": str(self.root), "user_id": "alice"})]]
+        for payload in bad:
+            rows.append(["2", str(len(rows)), "2026-12-04T00:00:00+00:00", "transition", "alice",
+                         "codex", "executor", "low", "run-x", "", json.dumps(payload)])
+        buffer = io.StringIO()
+        csv.writer(buffer).writerows(rows)
+        scan = _guard_module._scan(buffer.getvalue(), SESSION, ())
+        self.assertEqual(scan.tracks.get(("codex", "low")), 0)
+        self.assertEqual(scan.histories.get(("codex", "low")),
+                         ({"terra": "terra-v1"}, {"terra": ["terra-v1"]}))
+        steps_view, views = _guard_module._example_track_views("codex", [], scan)
+        self.assertEqual(steps_view["low"], 0)
+        self.assertEqual(views["low"], (0, {"terra": "terra-v1"}, {"terra": ["terra-v1"]}))
+        example = json.loads(_guard_module._example("codex", [], scan))
+        self.assertEqual(example["models"], {"<family>": "<model id>"})
+        self.assertEqual(example["tier"], "<low|medium|high|design>")
+
+        class _FakeScan(object):
+            damaged = False
+            tracks = {("codex", "low"): 0}
+            histories = {}
+            payloads = {("codex", "low"): bad + [
+                "not-a-dict", None, 42,
+                dict(platform="codex", role="executor", tier="low", family="terra",
+                     model_id="terra-v1", models={"terra": "terra-v1", "sol": "sol-v1"}),
+                dict(platform="codex", role="executor", tier="low", family="sol",
+                     model_id="sol-v1", models={"terra": "terra-v2", "sol": "sol-v1"})]}
+
+        steps_view, views = _guard_module._example_track_views("codex", [], _FakeScan())
+        self.assertEqual(steps_view["low"], 0)
+        # terra's current id is its last own-family row's (terra-v1), even
+        # though a later sol row's map stores terra-v2: the guard copy of
+        # the rule, pinned here so the `track_view` refactor must move it
+        # deliberately (QA02), not silently.
+        self.assertEqual(views["low"], (0, {"sol": "sol-v1", "terra": "terra-v1"},
+                                        {"sol": ["sol-v1", "sol-v1"],
+                                         "terra": ["terra-v1", "terra-v1", "terra-v2"]}))
+        tuple_scan = _FakeScan()
+        tuple_scan.tracks = {}
+        tuple_scan.payloads = {("codex", "low"): ({"terra": "terra-v1"}, {"terra": ["terra-v1"]})}
+        steps_view, views = _guard_module._example_track_views("codex", [], tuple_scan)
+        self.assertIsNone(steps_view["low"])
+        self.assertIsNone(views["low"])
+        malformed_run = dict(platform="codex", role="executor", tier="low",
+                             models=["terra-v1"], available_steps=[0],
+                             policy_version=_guard_module.POLICY_VERSION)
+        example = json.loads(_guard_module._example("codex", [("run-x", malformed_run)], _FakeScan()))
+        self.assertEqual(example["models"], {"<family>": "<model id>"})
+
     def test_example_is_never_built_from_an_advisor_launch(self):
         advisor_steps = _steps("claude", None, role="advisor")
         self.engine_.prepare(SESSION, "claude", "advisor", None, MODELS, advisor_steps)

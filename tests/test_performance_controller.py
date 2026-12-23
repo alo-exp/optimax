@@ -2456,6 +2456,47 @@ class TemplateTests(ControllerCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("model revert refused", refused.stderr)
 
+    def test_executor_template_leaves_out_a_tier_whose_non_track_family_moved_in_a_sol_launch(self):
+        """QA00-P2 pin (r8e0/F-C1b-1, green on C43): P1's diverging shape,
+        seen through the status Executor template. The low track fell back
+        to sol and moved terra to terra-v3 only inside sol launches, so
+        its current terra id is terra-v3 (`ids[-1]`, performance.py:2083);
+        the newest run (medium) prints terra-v2, which `prepare` refuses
+        for low (QA00-P1). The template must therefore leave `low` out --
+        correct today through the status copy of the rule -- while every
+        tier still offered prepares as printed."""
+        steps = [0, 1, 2, 3, 4, 5]
+        def low(terra, wanted_steps):
+            return self.ok(self.root, "u1", "s1", "prepare", request=dict(
+                platform="codex", role="executor", tier="low",
+                models={"terra": terra, "sol": "sol-v1"}, available_steps=wanted_steps))
+        self.ok(self.root, "u1", "s1", "on", "--platform", "codex")
+        low("terra-v1", steps)
+        low("terra-v2", steps)
+        fallback = low("terra-v2", [3, 4, 5])
+        self.assertEqual((fallback["step"], fallback["family"]), (3, "sol"))
+        low("terra-v3", [3, 4, 5])
+        self.ok(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="medium",
+            models={"terra": "terra-v2", "sol": "sol-v1"}, available_steps=steps))
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_template"]
+        _, text = self.body(template)
+        self.assertEqual(json.loads(text)["models"], {"terra": "terra-v2", "sol": "sol-v1"})
+        offered = json.loads(text)["tier"].strip("<>").split("|")
+        self.assertNotIn("low", offered)
+        self.assertEqual(offered, ["medium", "high"])
+        for tier in offered:
+            filled = json.loads(text)
+            filled["tier"] = tier
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["tier"], tier)
+        refused = self.cli(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="executor", tier="low",
+            models={"terra": "terra-v2", "sol": "sol-v1"}, available_steps=steps))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("model revert refused: this track already moved from terra-v2 to terra-v3",
+                      refused.stderr)
+
     def test_executor_template_on_an_unadopted_v6_ledger_judges_the_post_adoption_tracks(self):
         """QA06-A2-unadopted: on an unadopted v6 ledger, `prepare` adopts v7
         first, so the v6 low/medium tracks become retired and migrate with no
@@ -2833,6 +2874,55 @@ class TemplateTests(ControllerCase):
         finally:
             ladder.accept = real_accept
         self.assertEqual((self.root / "model-perf" / "u1-model-perf.csv").read_bytes(), before)
+
+    def test_advisor_template_prints_the_current_non_track_family_id_not_its_last_own_row_id(self):
+        """QA00-P3 pin (r8e0/F-C1b-1, green on C43): the Advisor mirror of
+        P1/P2 on the Claude Advisor ladder, which alternates opus and
+        fable. Real prepares move the advisor track opus-v1 -> opus-v2;
+        a seeded capability-fallback transition (the payload its real
+        prepare writes, as at :2742) then moves it to fable, and a
+        launch-only move -- exactly the shape a real prepare writes for
+        a non-track family change, with no transition -- carries opus-v3
+        in that fable launch's `models` map. Opus is no longer the
+        track's family, so its current id is opus-v3 (`ids[-1]`,
+        performance.py:1989), not the opus-v2 of its last own-family
+        row. The newest Advisor run therefore prints opus-v3, `prepare`
+        refuses opus-v2 for this track and accepts opus-v3, and the
+        status Advisor template must not print opus-v2: under the guard
+        copy of the rule opus-v3 itself would look like a revert to
+        opus-v2 and every level would fall through to placeholders."""
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        engine.prepare("s1", "claude", "advisor", None,
+                       {"opus": "opus-v1", "fable": "fable-v1"}, [0, 1, 2, 3], advice_level="medium")
+        engine.prepare("s1", "claude", "advisor", None,
+                       {"opus": "opus-v2", "fable": "fable-v1"}, [0, 1, 2, 3], advice_level="medium")
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            previous = state["tracks"][("claude", "advisor", None)]
+            fable = engine._transition_payload(
+                "claude", "advisor", None, 1, {"opus": "opus-v2", "fable": "fable-v1"}, [1, 3],
+                "capability_fallback", previous, ladder.POLICY_VERSION, "medium", "advisor-fable-epoch")
+            engine._append(rows, "transition", fable)
+            engine._append(rows, "launch", dict(
+                fable, run_id="advisor-moved-run", session="s1", user_id="u1",
+                session_generation=state["sessions"]["s1"]["generation"], mode="direct",
+                policy_version=ladder.POLICY_VERSION,
+                models={"opus": "opus-v3", "fable": "fable-v1"}))
+            engine._commit(rows, access)
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "claude")["prepare_advisor_template"]
+        _, text = self.body(template)
+        self.assertNotIn("opus-v2", text)
+        self.assertIn("opus-v3", text)
+        self.assertIn('"available_steps":[1,3]', text)
+        with self.assertRaisesRegex(ValueError, "model revert refused: this track already moved from opus-v2 "
+                                                "to opus-v3"):
+            engine.prepare("s1", "claude", "advisor", None,
+                           {"opus": "opus-v2", "fable": "fable-v1"}, [0, 1, 2, 3], advice_level="medium")
+        accepted = engine.prepare("s1", "claude", "advisor", None,
+                                  {"opus": "opus-v3", "fable": "fable-v1"}, [0, 1, 2, 3], advice_level="medium")
+        self.assertEqual((accepted["family"], accepted["models"]["opus"]), ("fable", "opus-v3"))
 
     def test_executor_template_falls_back_to_placeholders_when_latest_models_cover_no_tier(self):
         """A latest run whose models cover no tier's full ladder (here sol alone) must not be
@@ -4863,6 +4953,37 @@ class CrossFamilyRevert(ControllerCase):
         self.assertEqual(fallback["family"], "opus")
         back = self.medium("sonnet-v1", [3, 4])
         self.assertEqual(back["models"]["sonnet"], "sonnet-v1")
+
+    def test_prepare_refuses_a_stale_non_track_family_id_moved_only_in_a_launched_models_map(self):
+        """QA00-P1 pin (r8e0/F-C1b-1, green on C43): the diverging shape the
+        A0 sweep cannot build. The codex low track starts on terra, moves
+        terra-v1 -> terra-v2 while terra is its own family, falls back to
+        sol, and only then moves terra to terra-v3 inside a sol launch's
+        stored `models` map (terra is no longer the track's family). Both
+        current-id rules agree on the older sonnet shape at :4848 (the
+        family never owned a row there); here they differ -- the last
+        own-family row says terra-v2, `ids[-1]` says terra-v3 -- and
+        `prepare` uses `ids[-1]` (performance.py:3055): it refuses
+        terra-v2 as a revert to terra-v3 and accepts terra-v3."""
+        steps = [0, 1, 2, 3, 4, 5]
+        def low(terra, wanted_steps):
+            return self.engine.prepare("s1", "codex", "executor", "low",
+                                       {"terra": terra, "sol": "sol-v1"}, wanted_steps)
+        first = low("terra-v1", steps)
+        self.assertEqual((first["family"], first["model_id"]), ("terra", "terra-v1"))
+        moved = low("terra-v2", steps)
+        self.assertEqual(moved["reason"], "model_version_changed")
+        fallback = low("terra-v2", [3, 4, 5])
+        self.assertEqual((fallback["step"], fallback["family"]), (3, "sol"))
+        launched = low("terra-v3", [3, 4, 5])
+        self.assertEqual((launched["family"], launched["models"]["terra"]), ("sol", "terra-v3"))
+        before = self.engine.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "model revert refused: this track already moved from terra-v2 "
+                                                "to terra-v3"):
+            low("terra-v2", steps)
+        self.assertEqual(self.engine.path.read_bytes(), before, "a refusal writes nothing")
+        accepted = low("terra-v3", steps)
+        self.assertEqual((accepted["family"], accepted["models"]["terra"]), ("sol", "terra-v3"))
 
 
 class DefaultOwnerMismatch(ControllerCase):
