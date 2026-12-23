@@ -2374,6 +2374,79 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertEqual([], found, "Child-output text checked in one dialect (parse with _hostcase.child_split or "
                                     "branch on _hostcase.child_is_windows): %s" % (found,))
 
+    def test_child_scan_reaches_through_a_helper_it_calls(self):
+        # Reach: in-scope spreads from a child-reading helper to every same-file caller (transitively).
+        status_text = (
+            "class T:\n"
+            "    def cli(self, root):\n"
+            "        return 'x'\n"
+            "    def status_text(self):\n"
+            "        return self.cli(root)\n"
+            "    def test_y(self):\n"
+            "        text = self.status_text()\n"
+            "        self.assertIn(\"--root /tmp/x --user bob\", text)\n"
+            "    def mid(self):\n"
+            "        return self.status_text()\n"
+            "    def test_transitive(self):\n"
+            "        self.assertIn(\"--user bob\", self.mid())\n"
+            "    def test_branched_through_helper(self):\n"
+            "        if not _hostcase.child_is_windows():\n"
+            "            self.assertIn(\"--user bob\", self.status_text())\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", status_text, allowed={}),
+                         ["test_synth.py:8 test_y", "test_synth.py:12 test_transitive"])
+        self.assertEqual(child_dialect_findings("test_synth.py", status_text,
+                                                allowed={("test_synth.py", "test_y"): "reason"}),
+                         ["test_synth.py:12 test_transitive"])
+
+    def test_child_scan_recognises_variable_argv_subprocess(self):
+        # A subprocess.run/Popen/check_output call is a child read whatever its first argument is.
+        run_user = (
+            "import subprocess\n"
+            "class T:\n"
+            "    def run_user(self, session):\n"
+            "        command = [sys.executable, '-I', '-B', str(SCRIPT)]\n"
+            "        return subprocess.run(command, capture_output=True, text=True)\n"
+            "    def good(self):\n"
+            "        return self.run_user('s1')\n"
+            "    def test_z(self):\n"
+            "        done = self.run_user('s1')\n"
+            "        self.assertIn(\"--user bob\", done.stdout)\n"
+            "    def test_via_good(self):\n"
+            "        done = self.good()\n"
+            "        self.assertIn(\"--session abc\", done.stdout)\n"
+            "    def test_attr_argv(self):\n"
+            "        done = subprocess.Popen(self.argv)\n"
+            "        self.assertIn(\"--user bob\", done.stdout)\n"
+            "    def test_call_argv(self):\n"
+            "        done = subprocess.check_output(make_argv())\n"
+            "        self.assertIn(\"--user bob\", done.stdout)\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", run_user, allowed={}),
+                         ["test_synth.py:10 test_z", "test_synth.py:13 test_via_good",
+                          "test_synth.py:16 test_attr_argv", "test_synth.py:19 test_call_argv"])
+
+    def test_child_scan_fails_closed_on_an_unresolvable_call(self):
+        # A call target the scan cannot resolve puts its caller in scope (fail closed, never pass).
+        opaque = (
+            "class T:\n"
+            "    def test_unresolvable(self):\n"
+            "        text = mystery()\n"
+            "        self.assertIn(\"--user bob\", text)\n"
+            "    def test_variable(self, fn):\n"
+            "        text = fn()\n"
+            "        self.assertIn(\"--user bob\", text)\n"
+            "    def helper(self):\n"
+            "        return mystery()\n"
+            "    def test_via_opaque_helper(self):\n"
+            "        self.assertIn(\"--user bob\", self.helper())\n"
+            "    def test_plain(self):\n"
+            "        self.assertIn(\"--user bob\", 'literal')\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", opaque, allowed={}),
+                         ["test_synth.py:4 test_unresolvable", "test_synth.py:7 test_variable",
+                          "test_synth.py:12 test_via_opaque_helper"])
+
     def test_dialect_mix_scan_flags_string_patch_targets_and_paths_with_n(self):
         synth = (
             "import _hostcase\n"
