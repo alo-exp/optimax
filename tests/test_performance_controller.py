@@ -6,13 +6,16 @@ Everything here is input canonicalisation, refusals or command output: no new st
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import _hostcase
+import ast
 import csv
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -5284,6 +5287,579 @@ class LinkedWorktreeWithCommittedLedger(ControllerCase):
     def test_sync_at_the_primary_has_no_such_note(self):
         result = json.loads(self.cli(self.repo_path, "u1", "s2", "sync").stdout)
         self.assertNotIn("linked_worktree_note", result)
+
+
+@unittest.skipUnless(shutil.which("git"), "requires git")
+class PrintedPathQuotingTests(ControllerCase):
+    """A5: every path word printed after a path-taking flag is shell-quoted as one word.
+
+    Sweep over the product scripts (AST, not text): a string holding a path flag
+    (or the script slot after ``python3 -I -B``) followed by a placeholder must be
+    filled through a recognised quoter. Anything unresolvable fails closed.
+    """
+
+    _PATH_FLAGS = ("python3 -I -B", "--root set to", "--projects-dir", "--sessions-dir",
+                   "--session-file", "--gateway-log", "--root", "--home", "--project", "-C")
+    _FLAG_RE = re.compile(r"(?:^|[^A-Za-z0-9_-])(?:"
+                          + "|".join(re.escape(flag) for flag in _PATH_FLAGS)
+                          + r")(?:[ \t]+|[ \t]*=[ \t]*)$")
+    _QUOTER_WORDS = ("_shell_word", "_shell_path", "_quote")
+
+    # -- placeholder indexing -------------------------------------------------
+    @staticmethod
+    def _percent_fields(text):
+        fields = []
+        i = 0
+        position = 0
+        while i < len(text):
+            if text[i] != "%":
+                i += 1
+                continue
+            if i + 1 < len(text) and text[i + 1] == "%":
+                i += 2
+                continue
+            j = i + 1
+            key = None
+            if j < len(text) and text[j] == "(":
+                end = text.find(")", j + 1)
+                if end < 0:
+                    break
+                key = text[j + 1:end]
+                j = end + 1
+            while j < len(text) and text[j] in "#0- +":
+                j += 1
+            if j < len(text) and text[j] == "*":
+                j += 1
+            else:
+                while j < len(text) and text[j].isdigit():
+                    j += 1
+            if j < len(text) and text[j] == ".":
+                j += 1
+                if j < len(text) and text[j] == "*":
+                    j += 1
+                else:
+                    while j < len(text) and text[j].isdigit():
+                        j += 1
+            while j < len(text) and text[j] in "hlL":
+                j += 1
+            if j >= len(text):
+                break
+            conversion = text[j]
+            j += 1
+            if conversion in "diouxXeEfFgGcrsa":
+                if key is None:
+                    index = position
+                    position += 1
+                else:
+                    index = None
+                fields.append((i, j, key, index))
+            i = j
+        return fields
+
+    @staticmethod
+    def _format_fields(text):
+        try:
+            return list(string.Formatter().parse(text))
+        except ValueError:
+            return []
+
+    @classmethod
+    def _has_path_slot(cls, text):
+        for start, _end, _key, _index in cls._percent_fields(text):
+            if cls._FLAG_RE.search(text[:start]):
+                return True
+        for literal, field, _spec, _conv in cls._format_fields(text):
+            if field is not None and literal and cls._FLAG_RE.search(literal):
+                return True
+        return False
+
+    @classmethod
+    def _has_any_field(cls, text):
+        if cls._percent_fields(text):
+            return True
+        return any(field is not None for _lit, field, _s, _c in cls._format_fields(text))
+
+    # -- scanner ---------------------------------------------------------------
+    class _Scanner:
+        def __init__(self, sources):
+            self.sources = sources
+            self.trees = {}
+            self.parents = {}
+            self.module_consts = {}
+            self.module_defs = {}
+            self.violations = []
+            self.seen = 0
+            self.covered = set()
+            for fname, source in sources.items():
+                tree = ast.parse(source, filename=fname)
+                self.trees[fname] = tree
+                for node in ast.walk(tree):
+                    for child in ast.iter_child_nodes(node):
+                        self.parents[id(child)] = node
+                defs = {}
+                for stmt in tree.body:
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        defs[stmt.name] = stmt
+                    elif (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                            and isinstance(stmt.targets[0], ast.Name)
+                            and isinstance(stmt.value, ast.Constant)
+                            and isinstance(stmt.value.value, str)):
+                        self.module_consts[(fname, stmt.targets[0].id)] = stmt.value.value
+                    elif (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+                            and isinstance(stmt.value, ast.Constant)
+                            and isinstance(stmt.value.value, str)):
+                        self.module_consts[(fname, stmt.target.id)] = stmt.value.value
+                self.module_defs[fname] = defs
+
+        def _parent(self, node):
+            return self.parents.get(id(node))
+
+        def _scopes(self, node):
+            out = []
+            current = self._parent(node)
+            while current is not None:
+                if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    out.append(current)
+                elif isinstance(current, ast.Module):
+                    out.append(current)
+                    break
+                current = self._parent(current)
+            return out
+
+        @staticmethod
+        def _pos(node):
+            return (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+
+        def _assignments(self, scope, name):
+            results = []
+            stack = list(ast.iter_child_nodes(scope))
+            while stack:
+                node = stack.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name) and target.id == name:
+                            results.append((node, node.value))
+                        else:
+                            for sub in ast.walk(target):
+                                if (isinstance(sub, ast.Name) and sub.id == name
+                                        and isinstance(sub.ctx, ast.Store)):
+                                    results.append((node, None))
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+                    results.append((node, node.value))
+                elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+                    results.append((node, None))
+                elif isinstance(node, (ast.For, ast.AsyncFor)):
+                    for sub in ast.walk(node.target):
+                        if isinstance(sub, ast.Name) and sub.id == name:
+                            results.append((node, None))
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
+                    for item in node.items:
+                        if item.optional_vars is not None:
+                            for sub in ast.walk(item.optional_vars):
+                                if isinstance(sub, ast.Name) and sub.id == name:
+                                    results.append((node, None))
+                elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name) and node.target.id == name:
+                    results.append((node, node.value))
+                stack.extend(ast.iter_child_nodes(node))
+            return results
+
+        @staticmethod
+        def _param_names(func):
+            args = func.args
+            names = {arg.arg for arg in list(getattr(args, "posonlyargs", [])) + list(args.args) + list(args.kwonlyargs)}
+            if args.vararg:
+                names.add(args.vararg.arg)
+            if args.kwarg:
+                names.add(args.kwarg.arg)
+            return names
+
+        def _resolve_name(self, name, use_node):
+            use_pos = self._pos(use_node)
+            for scope in self._scopes(use_node):
+                found = [(node, value) for node, value in self._assignments(scope, name)
+                         if self._pos(node) <= use_pos]
+                if found:
+                    found.sort(key=lambda item: self._pos(item[0]))
+                    return found[-1][1]
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) and name in self._param_names(scope):
+                    return None
+                if isinstance(scope, ast.Module):
+                    break
+            return None
+
+        def _defs_in_scope(self, scope):
+            out = {}
+            stack = list(ast.iter_child_nodes(scope))
+            while stack:
+                node = stack.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    out.setdefault(node.name, node)
+                    continue
+                if isinstance(node, (ast.ClassDef, ast.Lambda)):
+                    continue
+                stack.extend(ast.iter_child_nodes(node))
+            return out
+
+        def _find_def(self, name, use_node, fname):
+            for scope in self._scopes(use_node):
+                defs = self._defs_in_scope(scope)
+                if name in defs:
+                    return defs[name], fname
+                if isinstance(scope, ast.Module) and name in self.module_defs.get(fname, {}):
+                    return self.module_defs[fname][name], fname
+            return None, fname
+
+        def _is_direct_quoter(self, node):
+            if not isinstance(node, ast.Call):
+                return False
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                if func.attr in PrintedPathQuotingTests._QUOTER_WORDS:
+                    return True
+                if func.attr == "quote":
+                    owner = func.value
+                    if isinstance(owner, ast.Name) and owner.id == "shlex":
+                        return True
+                    if isinstance(owner, ast.Attribute) and owner.attr == "shlex":
+                        return True
+                return False
+            if isinstance(func, ast.Name):
+                return func.id in PrintedPathQuotingTests._QUOTER_WORDS
+            return False
+
+        def _wrapper_is_quoter(self, funcdef, fname, depth):
+            stack = list(funcdef.body)
+            while stack:
+                node = stack.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                if isinstance(node, ast.Return) and node.value is not None:
+                    if self._is_direct_quoter(node.value):
+                        return True
+                    if depth < 3 and self._is_quoted(node.value, node, fname, depth + 1):
+                        return True
+                stack.extend(ast.iter_child_nodes(node))
+            return False
+
+        def _is_quoted(self, node, use_node, fname, depth=0):
+            if depth > 6 or node is None:
+                return False
+            if self._is_direct_quoter(node):
+                return True
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name):
+                    bound = self._resolve_name(func.id, node)
+                    if isinstance(bound, (ast.Name, ast.Attribute)):
+                        last = bound.id if isinstance(bound, ast.Name) else bound.attr
+                        if last in PrintedPathQuotingTests._QUOTER_WORDS:
+                            return True
+                        if isinstance(bound, ast.Attribute) and bound.attr == "quote":
+                            owner = bound.value
+                            if isinstance(owner, ast.Name) and owner.id == "shlex":
+                                return True
+                    funcdef, def_file = self._find_def(func.id, node, fname)
+                    if funcdef is not None:
+                        return self._wrapper_is_quoter(funcdef, def_file, depth)
+                    return False
+                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                    stem = func.value.id
+                    for mod_file, defs in self.module_defs.items():
+                        if Path(mod_file).stem == stem and func.attr in defs:
+                            return self._wrapper_is_quoter(defs[func.attr], mod_file, depth)
+                    return False
+                return False
+            if isinstance(node, ast.Name):
+                bound = self._resolve_name(node.id, use_node)
+                if bound is None or bound is node:
+                    return False
+                return self._is_quoted(bound, bound, fname, depth + 1)
+            if isinstance(node, ast.IfExp):
+                return (self._is_quoted(node.body, use_node, fname, depth + 1)
+                        and self._is_quoted(node.orelse, use_node, fname, depth + 1))
+            return False
+
+        def _resolve_template(self, expr, fname, use_node):
+            if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+                return [(expr.value, expr)]
+            if isinstance(expr, ast.IfExp):
+                return (self._resolve_template(expr.body, fname, use_node)
+                        + self._resolve_template(expr.orelse, fname, use_node))
+            if isinstance(expr, ast.Name):
+                bound = self._resolve_name(expr.id, use_node)
+                if isinstance(bound, ast.Constant) and isinstance(bound.value, str):
+                    return [(bound.value, bound)]
+                if isinstance(bound, (ast.Name, ast.Attribute)):
+                    return self._resolve_template(bound, fname, use_node)
+                if (fname, expr.id) in self.module_consts:
+                    return [(self.module_consts[(fname, expr.id)], None)]
+                return []
+            if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+                stem = expr.value.id
+                for (mod_file, const_name), text in self.module_consts.items():
+                    if Path(mod_file).stem == stem and const_name == expr.attr:
+                        return [(text, None)]
+                return []
+            return []
+
+        def _check_slot(self, arg, use_node, fname, keyline):
+            self.seen += 1
+            if not self._is_quoted(arg, use_node, fname, 0):
+                self.violations.append("%s:%s" % (Path(fname).name, keyline))
+
+        def _flatten_add(self, node):
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                return self._flatten_add(node.left) + self._flatten_add(node.right)
+            return [node]
+
+        def _check_joined(self, node, fname, prefix):
+            acc = prefix
+            for part in node.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    acc += part.value
+                elif isinstance(part, ast.FormattedValue):
+                    if PrintedPathQuotingTests._FLAG_RE.search(acc):
+                        self._check_slot(part.value, part, fname, getattr(part, "lineno", node.lineno))
+                    acc = ""
+                    if isinstance(part.format_spec, ast.JoinedStr):
+                        self._check_joined(part.format_spec, fname, "")
+                else:
+                    acc = ""
+            return acc
+
+        def _check_add(self, node, fname):
+            parent = self._parent(node)
+            if isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Add):
+                return
+            acc = ""
+            for segment in self._flatten_add(node):
+                if isinstance(segment, ast.Constant) and isinstance(segment.value, str):
+                    acc += segment.value
+                elif isinstance(segment, ast.JoinedStr):
+                    acc = self._check_joined(segment, fname, acc)
+                elif isinstance(segment, (ast.Name, ast.Attribute)):
+                    templates = self._resolve_template(segment, fname, segment)
+                    if (len(templates) == 1 and not PrintedPathQuotingTests._has_any_field(templates[0][0])):
+                        acc += templates[0][0]
+                        continue
+                    if PrintedPathQuotingTests._FLAG_RE.search(acc):
+                        self._check_slot(segment, segment, fname, getattr(segment, "lineno", node.lineno))
+                    acc = ""
+                else:
+                    if PrintedPathQuotingTests._FLAG_RE.search(acc):
+                        self._check_slot(segment, segment, fname, getattr(segment, "lineno", node.lineno))
+                    acc = ""
+
+        def run(self):
+            for fname, tree in self.trees.items():
+                in_add = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.JoinedStr):
+                                in_add.add(id(sub))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+                        templates = self._resolve_template(node.left, fname, node)
+                        if not templates:
+                            continue
+                        right = node.right
+                        if isinstance(right, ast.Tuple):
+                            positional = list(right.elts)
+                            named = None
+                        elif isinstance(right, ast.Dict):
+                            positional = []
+                            named = {}
+                            for dict_key, dict_value in zip(right.keys, right.values):
+                                if isinstance(dict_key, ast.Constant) and isinstance(dict_key.value, str):
+                                    named[dict_key.value] = dict_value
+                        else:
+                            positional = [right]
+                            named = {}
+                        keyline = getattr(right, "lineno", node.lineno)
+                        for text, const_node in templates:
+                            if const_node is not None:
+                                self.covered.add(id(const_node))
+                            for start, _end, key, index in PrintedPathQuotingTests._percent_fields(text):
+                                if not PrintedPathQuotingTests._FLAG_RE.search(text[:start]):
+                                    continue
+                                if key is not None:
+                                    arg = named.get(key) if named is not None else None
+                                else:
+                                    arg = positional[index] if index is not None and index < len(positional) else None
+                                self._check_slot(arg, node, fname, keyline)
+                    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "format"):
+                        templates = self._resolve_template(node.func.value, fname, node)
+                        if not templates:
+                            continue
+                        positional = list(node.args)
+                        named = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+                        for text, const_node in templates:
+                            if const_node is not None:
+                                self.covered.add(id(const_node))
+                            auto = 0
+                            for literal, field, _spec, _conv in PrintedPathQuotingTests._format_fields(text):
+                                if field is None:
+                                    continue
+                                if not literal or not PrintedPathQuotingTests._FLAG_RE.search(literal):
+                                    if field == "":
+                                        auto += 1
+                                    continue
+                                if field == "":
+                                    index = auto
+                                    auto += 1
+                                    arg = positional[index] if index < len(positional) else None
+                                else:
+                                    base_field = re.split(r"[.\[]", field, maxsplit=1)[0]
+                                    if base_field.isdigit():
+                                        arg = positional[int(base_field)] if int(base_field) < len(positional) else None
+                                    elif base_field == "":
+                                        index = auto
+                                        auto += 1
+                                        arg = positional[index] if index < len(positional) else None
+                                    else:
+                                        arg = named.get(base_field)
+                                self._check_slot(arg, node, fname, node.lineno)
+                    elif isinstance(node, ast.JoinedStr) and id(node) not in in_add:
+                        self._check_joined(node, fname, "")
+                    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                        self._check_add(node, fname)
+            for fname, tree in self.trees.items():
+                doc_ids = set()
+                for node in ast.walk(tree):
+                    if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                            and node.body and isinstance(node.body[0], ast.Expr)
+                            and isinstance(node.body[0].value, ast.Constant)):
+                        doc_ids.add(id(node.body[0].value))
+                for node in ast.walk(tree):
+                    if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                        continue
+                    if id(node) in doc_ids or id(node) in self.covered:
+                        continue
+                    if isinstance(self._parent(node), (ast.JoinedStr, ast.FormattedValue)):
+                        continue
+                    if PrintedPathQuotingTests._has_path_slot(node.value):
+                        self.violations.append("%s:%s" % (Path(fname).name, node.lineno))
+            return self.violations, self.seen
+
+    def _scan_sources(self, sources):
+        return self._Scanner(sources).run()
+
+    def test_every_printed_path_word_is_quoted_onto_one_word(self):
+        here = Path(__file__).resolve().parents[1]
+        sources = {}
+        for folder in ("skills/optimax/scripts", "skills/context-stack/scripts"):
+            for script in sorted((here / folder).glob("*.py")):
+                sources[str(script)] = script.read_text(encoding="utf-8")
+        violations, seen = self._scan_sources(sources)
+        self.assertGreaterEqual(seen, 15, "the sweep must see the known quoted path slots")
+        self.assertEqual(sorted(violations), [], "unquoted printed path words")
+
+    def test_the_printed_path_sweep_rejects_raw_and_accepts_quoted_words(self):
+        bad = [
+            'x = "--root %s" % p\n',
+            'C = "--root %s"\ny = C % p\n',
+            'y = "--root {}".format(p)\n',
+            'y = "--root {where}".format(where=p)\n',
+            'y = f"--root {p}"\n',
+            'y = "--root " + p\n',
+            'y = "--root set to %s" % p\n',
+            'y = "git -C %s status" % p\n',
+            'y = "python3 -I -B %s --root %s" % (p, _shell_word(p))\n',
+            'y = "--root {}".format(word)\n',
+            'def f(p):\n word = _shell_word(p)\n word = str(p)\n return "--root {}".format(word)\n',
+            'y = "--root=%s" % p\n',
+            'y = "--root %(where)s" % {"where": p}\n',
+            'C = "--root %s"\n',
+        ]
+        for snippet in bad:
+            with self.subTest(snippet=snippet):
+                violations, _seen = self._scan_sources({"synthetic.py": snippet})
+                self.assertTrue(violations, "raw printed path must be named: %r" % snippet)
+        good = [
+            'y = "--root %s" % _shell_word(p)\n',
+            'import activation\ny = "--root %s" % activation._shell_path(p, "<x>")\n',
+            'y = "--root {}".format(_quote(p, "<x>"))\n',
+            'import shlex\ny = "--root %s" % shlex.quote(p)\n',
+            'def outer(p):\n word = _shell_word(p)\n def inner():\n  return "--root {}".format(word)\n return inner()\n',
+            'def f(p):\n def quote(v):\n  return activation._shell_path(v, "<x>")\n return "python3 -I -B {} --root {}".format(quote(p), quote(p))\n',
+            'y = "--user %s --source %s" % (p, p)\n',
+            'y = "ledger at %s" % p\n',
+            'def f(p):\n word = _shell_word(p)\n return "--root {}".format(word)\n',
+            'C = "--root %s"\ny = C % _shell_word(p)\n',
+            'y = "--root=%s" % _shell_word(p)\n',
+            'y = "--root %(where)s" % {"where": _shell_word(p)}\n',
+            'y = "python3 -I -B scripts/x.py --root <p>"\n',
+        ]
+        for snippet in good:
+            with self.subTest(snippet=snippet):
+                violations, _seen = self._scan_sources({"synthetic.py": snippet})
+                self.assertEqual(violations, [], "quoted printed path must pass: %r" % snippet)
+
+    # -- behavioural tests ------------------------------------------------------
+    def _spaced_primary(self):
+        checkout = self.repo("my  $repo")
+        (checkout / ".optimax").mkdir()
+        (checkout / ".optimax" / "team.json").write_text('{"schema": 1, "sync": "on"}\n', encoding="utf-8")
+        git(checkout, "add", ".optimax/team.json")
+        git(checkout, "commit", "-q", "-m", "team")
+        git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        return checkout
+
+    def _assert_quoted_path_word(self, text, marker, checkout):
+        tail = text.split(marker, 1)[1]
+        words = _hostcase.split(tail)
+        expected_word = _hostcase.split(performance._shell_word(checkout))[0]
+        self.assertEqual(words[0], expected_word)
+        # On a host whose quoter agrees with the guard placeholder this is also
+        # _hostcase.expected_root(checkout); the $ in the fixture only splits
+        # the two placeholders on Windows, so the split word is taken from
+        # _shell_word itself and the exact quoted form is asserted below.
+        self.assertIn(marker + performance._shell_word(checkout), text)
+
+    def test_sync_and_reconcile_from_a_subdirectory_quote_the_primary_root(self):
+        checkout = self._spaced_primary()
+        subdir = checkout / "src"
+        subdir.mkdir()
+        for verb in ("sync", "reconcile"):
+            with self.subTest(verb=verb):
+                done = self.cli(subdir, "u1", "s1", verb)
+                payload = json.loads(done.stdout)
+                self.assertEqual(payload["reasons"], ["root_not_primary_checkout"], done.stderr)
+                detail = payload["detail"]
+                self._assert_quoted_path_word(detail, "--root set to ", checkout)
+
+    def test_linked_worktree_note_and_exact_root_refusal_quote_the_primary_root(self):
+        checkout = self._spaced_primary()
+        self.ok(checkout, "u1", "s1", "on")
+        self.ok(checkout, "u1", "s1", "prepare", request=self.prepare_request())
+        git(checkout, "add", "model-perf")
+        git(checkout, "commit", "-q", "-m", "ledger")
+        worktree = self.base / "wt"
+        git(checkout, "worktree", "add", "-q", "-b", "side", str(worktree))
+        self.ok(checkout, "u1", "s2", "on")
+        result = json.loads(self.cli(worktree, "u1", "s2", "sync").stdout)
+        self.assertIn("session_not_on", result["reasons"])
+        note = result["linked_worktree_note"]
+        self._assert_quoted_path_word(note, "--root ", checkout)
+        subdir = checkout / "src"
+        subdir.mkdir(exist_ok=True)
+        done = self.cli(subdir, "u1", "s1", "--exact-root", "on")
+        self.assertEqual(done.returncode, 1)
+        self._assert_quoted_path_word(done.stderr, "rerun with --root ", checkout)
+
+    def test_unknown_run_from_other_dir_quotes_the_given_root_as_one_word(self):
+        checkout = self.repo()
+        self.ok(checkout, "u1", "s1", "on")
+        other = checkout / "other dir"
+        other.mkdir()
+        done = self.cli(other, "u1", "s1", "assess", request=dict(
+            run_id="r" * 32, score=5, effective_model_id="m", effective_effort="low", execution_id="e", verified=True))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self._assert_quoted_path_word(done.stderr, "--root ", other)
 
 
 # ---- batch 3 (ladder rung 1 pass 1) ----
