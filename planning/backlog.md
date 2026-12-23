@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 40 | 226 | 7 | 273 |
+| S4 Low | 40 | 228 | 7 | 275 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -2049,6 +2049,20 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `skills/optimax/scripts/performance.py:1990-1991`; `skills/optimax/scripts/dispatch_guard.py:787`; `skills/optimax/scripts/performance.py:2044`; `skills/optimax/scripts/performance.py:3012`; `tests/test_performance_controller.py:3529`
 - **Problem:** The comment and the guard docstring name `_family_model_ids` as the shared path. Production calls `track_view` directly in the templates and in `prepare`. The helper is called only from the test at line 3529, so this is a stale comment only.
 - **Fix:** Point both comments at the direct `track_view` calls production makes. Add a scan test that fails while either comment names `_family_model_ids` as the shared path.
+
+### L231. Dialect-mix scan misses helper, f-string and product-default text (S4)
+
+- **Source:** `sw10/F-SW-2`
+- **Where:** `tests/test_platform_guards.py:479-480`; `tests/test_platform_guards.py:464`; `tests/test_platform_guards.py:477-478`; `tests/test_platform_guards.py:482-490`
+- **Problem:** The scan checks each function alone. Fixed-dialect text built in a helper, in an f-string, or by a product call that defaults to the host dialect is missed when the split is in another function. A function that mentions `is_windows` and `patch` anywhere is skipped whole, even for a split outside the pin. No real test file is shown using a missed shape, so this is a latent scanner gap.
+- **Fix:** Track the text across functions to the split site, or scan whole files for these shapes. Scope the pin exemption to splits inside the pin. Add scanner cases for helper-built text, an f-string split, a split after the pin block, and product-default text.
+
+### L232. `_assert_command_in` passes when the command anchor is missing (S4)
+
+- **Source:** `sw10o/O-4`
+- **Where:** `tests/test_performance_controller.py:6097-6101`; `tests/test_performance_controller.py:6107-6114`
+- **Problem:** When the text has no command anchor, the helper checks only for a newline and returns without asserting. Its four callers would pass if the product dropped the command. All four callers carry a command today, so the branch is dead code. This is a static trace only.
+- **Fix:** Require the anchor in `_assert_command_in` itself instead of returning when it is missing. Add a test that calls the helper with text lacking the anchor and expects failure.
 
 ## Could do later (hardening and test coverage)
 
