@@ -4950,6 +4950,14 @@ class AbandonNamesTheRightUser(ControllerCase):
         self.assertNotIn("another project", message)
 
 
+def assert_relocate_names_the_bound(test, words, text, old):
+    """The printed relocate command (`words`, parsed from `text`) carries the bound root `old`."""
+    test.assertIn("relocate", words, "no relocate word in %r" % (words,))
+    test.assertEqual(words[words.index("relocate") + 1], "--json")
+    test.assertIn("--json", words)
+    test.assertEqual(json.loads(words[words.index("--json") + 1]), {"from_root": str(old)})
+
+
 class BindingMismatchRemedyRuns(ControllerCase):
     """P2-12: the printed relocate command is complete, quoted and runnable."""
 
@@ -4966,9 +4974,11 @@ class BindingMismatchRemedyRuns(ControllerCase):
         command = message.split("run: ", 1)[1]
         tokens = _hostcase.split(command)
         self.assertEqual(tokens[:3], ["python3", "-I", "-B"])
+        self.assertIn("--root", tokens)
         self.assertEqual(tokens[tokens.index("--root") + 1], str(new))
+        self.assertIn("--user", tokens)
         self.assertEqual(tokens[tokens.index("--user") + 1], "u1")
-        self.assertEqual(json.loads(tokens[tokens.index("--json") + 1]), {"from_root": str(old)})
+        assert_relocate_names_the_bound(self, tokens, message, old)
         self.assertNotIn("<", command, "no placeholder is left in the command")
         done = subprocess.run([sys.executable, *tokens[1:]], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -5876,15 +5886,21 @@ class PrintedCommandOutputTests(ControllerCase):
         except ValueError as error:
             self.fail("printed command does not parse: %s (%s)" % (error, text[:200]))
 
-    def _printed_command_words(self, text, checkout):
+    def _printed_command_words(self, text, expected):
+        # `expected` is the fixture's own --root word: the real path, or a literal such as "<path>".
         anchor = "python3 -I -B "
         self.assertIn(anchor, text, "no printed command in %r" % text[:300])
         words = self._posix_words(anchor + text.split(anchor, 1)[1])
-        self.assertEqual(words[words.index("--root") + 1], str(checkout))
+        self.assertIn("--root", words, "no --root word in %r" % (words,))
+        self.assertEqual(words[words.index("--root") + 1], expected)
         return words
 
+    def _hostile_name(self):
+        # The doctor-command cases' hostile checkout name, one the child's dialect prints verbatim.
+        return self._HOSTILE_NAME
+
     def _sync_ready(self, name=None):
-        checkout = self.repo(name or self._HOSTILE_NAME)
+        checkout = self.repo(name or self._hostile_name())
         git(checkout, "branch", "-M", "main")
         (checkout / ".optimax").mkdir()
         (checkout / ".optimax" / "team.json").write_text('{"schema": 1, "sync": "on"}\n', encoding="utf-8")
@@ -5916,7 +5932,7 @@ class PrintedCommandOutputTests(ControllerCase):
         payload = json.loads(done.stdout)
         self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
         self.assertNotIn("\n", payload["detail"])
-        self._printed_command_words(payload["detail"], checkout)
+        self._printed_command_words(payload["detail"], str(checkout))
 
     def test_reconcile_failed_detail_is_not_cut_or_collapsed(self):
         checkout = self._sync_ready()
@@ -5947,7 +5963,7 @@ class PrintedCommandOutputTests(ControllerCase):
         done = self.cli(checkout, "u1", "s1", "sync")
         payload = json.loads(done.stdout)
         self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
-        self._printed_command_words(payload["detail"], checkout)
+        self._printed_command_words(payload["detail"], str(checkout))
 
     def test_sync_merge_refuse_keeps_the_error_whole(self):
         checkout = self._sync_ready()
@@ -5995,7 +6011,7 @@ class PrintedCommandOutputTests(ControllerCase):
         done = self.cli(checkout, "u1", "s1", "reconcile")
         payload = json.loads(done.stdout)
         self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
-        self._printed_command_words(payload["detail"], checkout)
+        self._printed_command_words(payload["detail"], str(checkout))
 
     def test_relocate_command_keeps_the_long_hostile_bound(self):
         old = self.base / ("old  bound$'`" + "x" * 180)
@@ -6006,10 +6022,8 @@ class PrintedCommandOutputTests(ControllerCase):
         done = self.cli(checkout, "u1", "s1", "reconcile")
         payload = json.loads(done.stdout)
         self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
-        words = self._printed_command_words(payload["detail"], checkout)
-        self.assertEqual(words[words.index("relocate") + 1], "--json")
-        bound_word = words[words.index("--json") + 1]
-        self.assertEqual(json.loads(bound_word)["from_root"], str(old))
+        words = self._printed_command_words(payload["detail"], str(checkout))
+        assert_relocate_names_the_bound(self, words, payload["detail"], old)
 
     # R3b: the CLI error line keeps U+2028 inside a quoted root.
     def test_stderr_keeps_u2028_inside_the_quoted_root(self):
@@ -6019,7 +6033,7 @@ class PrintedCommandOutputTests(ControllerCase):
         ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
         done = self.cli(checkout, "u1", "s1", "status")
         self.assertEqual(done.returncode, 1, done.stdout)
-        self._printed_command_words(done.stderr, checkout)
+        self._printed_command_words(done.stderr, str(checkout))
 
     # R5: static sweep -- no new collapsing join or except-slice outside the
     # shared normaliser or the allow-list.
@@ -6094,24 +6108,22 @@ class PrintedCommandOutputTests(ControllerCase):
         ledger = self.ledger(checkout, "u1")
         ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
 
-    def _assert_command_in(self, text, checkout):
-        if "python3 -I -B " not in text:
-            self.assertNotIn("\n", text)
-            return None
-        return self._printed_command_words(text, checkout)
+    def _assert_command_in(self, text, expected):
+        # Every caller's output carries a printed command; the helper fails on a missing anchor.
+        return self._printed_command_words(text, expected)
 
     def test_printed_commands_survive_every_cli_output_path(self):
         checkout = self._sync_ready()
         self.ok(checkout, "u1", "s1", "on")
         self._damage(checkout)
-        self._assert_command_in(json.loads(self.cli(checkout, "u1", "s1", "reconcile").stdout)["detail"], checkout)
-        self._assert_command_in(json.loads(self.cli(checkout, "u1", "s1", "sync").stdout)["detail"], checkout)
+        self._assert_command_in(json.loads(self.cli(checkout, "u1", "s1", "reconcile").stdout)["detail"], str(checkout))
+        self._assert_command_in(json.loads(self.cli(checkout, "u1", "s1", "sync").stdout)["detail"], str(checkout))
         done = self.cli(checkout, "u1", "s1", "status")
         self.assertEqual(done.returncode, 1)
-        self._assert_command_in(done.stderr, checkout)
+        self._assert_command_in(done.stderr, str(checkout))
         report = self._cli_payload(checkout, "doctor")
         self.assertFalse(report["healthy"])
-        self._assert_command_in(report["repair"]["command"], checkout)
+        self._assert_command_in(report["repair"]["command"], str(checkout))
 
     @_hostcase.needs_posix_shell
     def test_printed_doctor_command_runs_as_printed(self):
@@ -6166,6 +6178,67 @@ class PrintedCommandOutputTests(ControllerCase):
                         "--reason", "waited  twice")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["reason"], "waited twice")
+
+    # R-a (class 2b): the child's printed text is parsed in the child's dialect (sys.platform, as
+    # performance.py reads it), never in the dialect a patched _hostcase.is_windows simulates.
+    def test_child_split_follows_the_child_dialect_not_the_patched_host(self):
+        self.assertTrue(hasattr(_hostcase, "child_split"), "_hostcase.child_split must exist")
+        self.assertTrue(hasattr(_hostcase, "child_is_windows"), "_hostcase.child_is_windows must exist")
+        posix_table = [
+            ("python3 -I -B '/opt/checkout x/performance.py' --root '/tmp/my  repo'\"'\"'x' --user u1 doctor",
+             ["python3", "-I", "-B", "/opt/checkout x/performance.py", "--root", "/tmp/my  repo'x", "--user", "u1",
+              "doctor"]),
+            ('C:\\opt\\a "b c"', ["C:opta", "b c"]),
+        ]
+        windows_table = [
+            ('python3 -I -B C:\\opt\\performance.py --root "C:\\my  repo\'x" --user u1 doctor',
+             ["python3", "-I", "-B", "C:\\opt\\performance.py", "--root", "C:\\my  repo'x", "--user", "u1", "doctor"]),
+            ("'/tmp/my  repo'", ["'/tmp/my", "repo'"]),
+            ('"ab\\"c" "\\\\" d', ['ab"c', "\\", "d"]),
+        ]
+        for child, table in ((False, posix_table), (True, windows_table)):
+            for host in (False, True):
+                with patch.object(_hostcase, "child_is_windows", return_value=child), \
+                        patch.object(_hostcase, "is_windows", return_value=host):
+                    for text, expected in table:
+                        with self.subTest(child=child, host=host, text=text):
+                            self.assertEqual(_hostcase.child_split(text), expected)
+        for platform, host, expected in (("win32", False, True), ("darwin", True, False), ("linux", True, False)):
+            with self.subTest(platform=platform, host=host):
+                with patch.object(sys, "platform", platform), \
+                        patch.object(_hostcase, "is_windows", return_value=host):
+                    self.assertIs(_hostcase.child_is_windows(), expected)
+
+    # R-b (class 2b): Windows text from the pure builders (as WindowsQuoting builds it), fed with the
+    # child dialect set to Windows to the helpers the CLI tests above use, gives the Windows expectations.
+    def test_windows_printed_commands_parse_to_the_windows_expectations(self):
+        script = str(Path(performance.__file__).resolve())
+        with patch.object(_hostcase, "child_is_windows", return_value=True):
+            with self.subTest("the doctor cases' hostile name is one Windows prints verbatim"):
+                self.assertEqual(self._hostile_name(), "my  repo'x")
+            with self.subTest("the helper parses in the child's dialect"), \
+                    patch.object(_hostcase, "is_windows", return_value=False):
+                self.assertEqual(self._posix_words('C:\\opt\\performance.py --root "C:\\my  repo\'x"'),
+                                 ["C:\\opt\\performance.py", "--root", "C:\\my  repo'x"])
+        for name, placeholder in (("my  repo'x", None), ("my  repo$'`x", "<path>"), ("'" * 120, None)):
+            with self.subTest(name=name):
+                checkout = self.base / name
+                checkout.mkdir()
+                expected = str(checkout) if placeholder is None else placeholder
+                bound = str(self.base / ("old  bound$'`" + "x" * 20))
+                engine = Engine(checkout, "u1")
+                with patch.object(sys, "platform", "win32"):
+                    doctor = engine.doctor_command()
+                    relocate = engine._relocate_command(bound)
+                detail = ("ledger project binding mismatch: ledger is bound to project root %s, not %s; "
+                          "if this project moved, verify it and run: %s" % (bound, checkout, relocate))
+                with patch.object(_hostcase, "child_is_windows", return_value=True):
+                    words = self._assert_command_in(doctor, expected)
+                    self.assertEqual(words, ["python3", "-I", "-B", script, "--root", expected, "--user", "u1", "doctor"])
+                    relocated = self._printed_command_words(detail, expected)
+                    self.assertEqual(relocated, ["python3", "-I", "-B", script, "--root", expected, "--user", "u1",
+                                                 "--session", "optimax-relocate", "relocate", "<request.json>"])
+                    assert_relocate_names_the_bound(self, relocated, detail, bound)
 
     # Windows literal table: hard-coded expectations, never the quoter itself.
     def test_windows_shell_word_literal_table(self):

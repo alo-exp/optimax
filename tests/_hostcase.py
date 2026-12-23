@@ -14,6 +14,16 @@ def is_windows():
     return os.name == "nt"
 
 
+def child_is_windows():
+    """Whether a product child prints the Windows command form (today: the host's dialect)."""
+    return is_windows()
+
+
+def child_split(line):
+    """The words of a command a product child printed (today: the host's dialect)."""
+    return split(line)
+
+
 def quote(text):
     """One path as the printed command text spells it on this host: double quotes on Windows, shlex.quote elsewhere.
 
