@@ -850,34 +850,24 @@ t_retry_timing_sigkill_in_slot_wait_counts_try() {
 }
 
 t_signal_timing_term_after_exit_keeps_code() {
-  local bg ppid rc i
-  mkdir -p "$C/shim"
-  cat > "$C/shim/rm" <<'SHEOF'
-#!/bin/bash
-for a in "$@"; do
-  if [ "$a" = "$C/out.lock" ] && [ -e "$C/out.exit" ]; then
-    : > "$C/rm.started"
-    sleep 4
-  fi
-done
-/bin/rm "$@"
-SHEOF
-  chmod +x "$C/shim/rm"
-  # bake case dir into shim (env $C is not passed through to pirun's PATH shim reliably as a var in script? use literal)
-  # Rewrite with literal paths for reliability inside sandbox? rm shim runs in pirun shell (not sandbox), env inherits.
-  # Keep $C expansion at creation time by using unquoted heredoc above would expand; we used quoted, so sed replace.
-  python3 - "$C/shim/rm" "$C" <<'PYEOF'
-import sys
-path, cdir = sys.argv[1], sys.argv[2]
-t = open(path).read().replace("$C/", cdir + "/")
-open(path, "w").write(t)
-PYEOF
-  chmod +x "$C/shim/rm"
-  PATH="$C/shim:$PATH" runp --prompt finish >"$C/run.log" 2>&1 &
+  local bg ppid rc i hit
+  # .exit is the commit point. The ending verb writes the report and .stop;
+  # the commit verb (finalize) writes .exit and removes PREFIX.lock. Park the
+  # commit verb only: its glob needs the verb word followed by the out prefix,
+  # which the embedded program text and the ending/running calls never match.
+  park fincommit /usr/bin/python3 "* finalize /*/out *"
+  PATH=$(park_path) runp --prompt finish >"$C/run.log" 2>&1 &
   bg=$!
-  i=0
-  while [ $i -lt 100 ] && [ ! -e "$C/rm.started" ]; do sleep 0.2; i=$((i+1)); done
-  check "term after exit: rm.started seen" '[ -e "$C/rm.started" ]' "$C/out"
+  echo "$bg" >> "$C/pids"
+  hit=0; i=0
+  while [ $i -lt 150 ]; do
+    if [ -e "$C/park/fincommit.hit" ]; then hit=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  check "term after exit: commit step parked" '[ $hit = 1 ]' "$C/out"
+  check "term after exit: stop already ended exit 0 at the park" '[ "$(field $C/out state)" = ended ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "term after exit: .exit absent at the park" '[ ! -e "$C/out.exit" ]' "$C/out"
   ppid=
   i=0
   while [ $i -lt 100 ]; do
@@ -886,6 +876,7 @@ PYEOF
     sleep 0.2; i=$((i+1))
   done
   [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  park_go fincommit
   i=0
   while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
   wait "$bg" 2>/dev/null; rc=$?
@@ -893,6 +884,45 @@ PYEOF
   check "term after exit: pirun rc 0" '[ $rc = 0 ]' "$C/out"
   check "term after exit: .exit 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
   check "term after exit: stop finished exit 0" '[ "$(field $C/out reason)" = finished ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+}
+
+t_signal_timing_term_in_ending_is_killed() {
+  local bg ppid rc i hit nrun
+  # TERM while the ending verb is parked (before .stop is ended and before
+  # .exit): the term wins. The report runs once.
+  cat > "$C/rep.py" <<PYEOF
+with open("$C/runs", "a") as f: f.write("run\n")
+print("done")
+PYEOF
+  park finending /usr/bin/python3 "* ending /*/out *"
+  PATH=$(park_path) runp --report "$C/rep.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  hit=0; i=0
+  while [ $i -lt 150 ]; do
+    if [ -e "$C/park/finending.hit" ]; then hit=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  check "term in ending: ending step parked" '[ $hit = 1 ]' "$C/out"
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  park_go finending
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  echo "$bg" >> "$C/pids"; [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  nrun=0; [ -f "$C/runs" ] && nrun=$(wc -l < "$C/runs" | tr -d ' ')
+  check "term in ending: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term in ending: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term in ending: stop killed TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
+  check "term in ending: report ran once" '[ "$nrun" = 1 ]' "$C/out"
 }
 
 t_signal_timing_group_int_report_no_traceback() {
@@ -1872,14 +1902,23 @@ t_slot_timing_reap_honours_guard() {
   [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"; [ -n "$child" ] && echo "$child" >> "$C/pids"
   check "guard (3) watcher: child, slot, pirun pid seen" '[ -n "$child" ] && [ -n "$slot" ] && [ -n "$ppid" ]' "$C/o3"
   slotname=$(basename "$slot")
-  mkdir -p "$(dirname "$slot")/.reap.$slotname"
+  local guard tp held exitseen
+  guard="$(dirname "$slot")/.reap.$slotname"
+  mkdir -p "$guard"
+  ( while :; do touch "$guard"; sleep 0.5; done ) &
+  tp=$!
+  echo "$tp" >> "$C/pids"
   [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
   _wait_bg "$bg" 25; wait "$bg" 2>/dev/null
+  held=1; exitseen=0; i=0
+  while [ $i -lt 15 ]; do if [ ! -d "$slot" ] || [ -e "$C/o3.exit" ]; then held=0; fi; [ -e "$C/o3.exit" ] && exitseen=1; sleep 0.2; i=$((i+1)); done
+  check "guard (3) watcher: slot dir still exists and .exit not yet written while guard held" '[ "$held" = 1 ] && [ "$exitseen" = 0 ] && [ -d "$slot" ] && [ ! -e "$C/o3.exit" ]' "$C/o3"
+  kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
+  rmdir "$guard" 2>/dev/null || rm -rf "$guard"
   _wait_exit "$C/o3.exit" 100
-  i=0; while [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
   check "guard (3) watcher: .exit 137" '[ "$(cat $C/o3.exit 2>/dev/null)" = 137 ]' "$C/o3"
-  check "guard (3) watcher: slot dir still exists (watcher honoured guard)" '[ -d "$slot" ]' "$C/o3"
-  rmdir "$(dirname "$slot")/.reap.$slotname" 2>/dev/null || rm -rf "$(dirname "$slot")/.reap.$slotname"
+  check "guard (3) watcher: slot dir is gone after guard removed" '[ ! -d "$slot" ]' "$C/o3"
+  check "guard (3) watcher: no reap guard left" '[ ! -e "$guard" ]' "$C/o3"
 }
 
 t_doc_reap_guard() {
@@ -3791,12 +3830,24 @@ _clean_capture() { # _clean_capture PFX: assert_clean in a subshell with its own
   _out=$( trap - EXIT; pass=0; fail=0; assert_clean "$1" 0; printf 'CLEANP\t%s\t%s\n' "$pass" "$fail" )
   printf '%s\n' "$_out" > "$C/cap.txt"
 }
-_clean_expect() { # _clean_expect LABEL PFX: exactly one FAIL, naming LABEL, 6 ok / 1 fail captured
-  local label=$1 p=$2 _cp _cf _nf
+_clean_expect() { # _clean_expect LABEL PFX [EXTRA_LABEL...]: exactly n = 1 + extras checks FAIL (all named, none other), 10 - n pass
+  local label=$1 p=$2 _cp _cf _nf _n _l _line _named=1 _stray=0 _ok
+  shift 2
+  _n=$((1 + $#))
   _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
   _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
   _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
-  check "clean catches: $label" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: $label" "$C/cap.txt"' "$p"
+  grep -q "^FAIL clean: $label" "$C/cap.txt" || _named=0
+  for _l in "$@"; do grep -q "^FAIL clean: $_l" "$C/cap.txt" || _named=0; done
+  while IFS= read -r _line; do
+    case $_line in "FAIL clean: $label"*) continue;; esac
+    _ok=0
+    for _l in "$@"; do case $_line in "FAIL clean: $_l"*) _ok=1;; esac; done
+    [ $_ok = 1 ] || _stray=1
+  done <<EOF_CLEAN_FAILS
+$(grep '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
+EOF_CLEAN_FAILS
+  check "clean catches: $label (n=$_n: $_nf fail lines, $_cf fail, $_cp pass)" '[ "$_nf" = "$_n" ] && [ "$_cf" = "$_n" ] && [ "$_cp" = "$((10 - _n))" ] && [ $_named = 1 ] && [ $_stray = 0 ]' "$p"
 }
 _clean_fixture() { # _clean_fixture N [noexit]: fresh $C/dN/out copied from the base run; sets _clean_pfx
   local d=$C/d$1
@@ -3823,10 +3874,10 @@ t_testlib_clean_catches() {
   sleep 30 & dead=$!; _clean_killwait "$dead"
   trap cleanup EXIT
   _clean_fixture 1; pfx=$_clean_pfx; mkdir "$pfx.lock"
-  _clean_capture "$pfx"; _clean_expect "out lock absent" "$pfx"
+  _clean_capture "$pfx"; _clean_expect "out lock absent" "$pfx" "generic locks and tmps"
   rm -rf "${pfx:?}.lock"
   _clean_fixture 2; pfx=$_clean_pfx; : > "$pfx.stop.tmp.$dead"
-  _clean_capture "$pfx"; _clean_expect "tmp files" "$pfx"
+  _clean_capture "$pfx"; _clean_expect "tmp files" "$pfx" "generic locks and tmps"
   rm -f "${pfx:?}".stop.tmp.*
   _clean_fixture 3 noexit; pfx=$_clean_pfx
   _clean_capture "$pfx"; _clean_expect "exit file" "$pfx"
@@ -3842,11 +3893,14 @@ t_testlib_clean_catches() {
   _clean_fixture 7; pfx=$_clean_pfx; mkdir -p "${PIHOLDS:?}"; printf 'abc\n' > "$PIHOLDS/codex_m1"
   _clean_capture "$pfx"; _clean_expect "holds" "$pfx"
   rm -f "${PIHOLDS:?}/codex_m1"
+  _clean_fixture 9; pfx=$_clean_pfx; : > "$pfx.exit.$dead.tmp"
+  _clean_capture "$pfx"; _clean_expect "generic locks and tmps" "$pfx"
+  rm -f "${pfx:?}".exit.*.tmp
   _clean_fixture 8; pfx=$_clean_pfx
   _clean_capture "$pfx"
   _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
   _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
-  check "clean catches: clean again passes" '[ "$_cp" = 7 ] && [ "$_cf" = 0 ]' "$pfx"
+  check "clean catches: clean again passes" '[ "$_cp" = 10 ] && [ "$_cf" = 0 ]' "$pfx"
 }
 
 
@@ -3898,29 +3952,389 @@ t_testlib_clean_holds() {
   _clean_capture "$C/base"
   _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
   _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
-  check "clean holds: live epoch hold passes" '[ "$_cp" = 7 ] && [ "$_cf" = 0 ]' "$C/base"
+  check "clean holds: live epoch hold passes" '[ "$_cp" = 10 ] && [ "$_cf" = 0 ]' "$C/base"
   rm -f "${PIHOLDS:?}/codex_m1"
   _clean_fixture 71; pfx=$_clean_pfx; printf 'abc\n' > "${PIHOLDS:?}/codex_m1"
   _clean_capture "$pfx"
   _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
   _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
   _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
-  check "clean holds: abc fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
+  check "clean holds: abc fails" '[ "$_nf" = 1 ] && [ "$_cp" = 9 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
   rm -f "${PIHOLDS:?}/codex_m1"
   _clean_fixture 72; pfx=$_clean_pfx; : > "${PIHOLDS:?}/codex_m1"
   _clean_capture "$pfx"
   _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
   _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
   _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
-  check "clean holds: empty fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
+  check "clean holds: empty fails" '[ "$_nf" = 1 ] && [ "$_cp" = 9 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
   rm -f "${PIHOLDS:?}/codex_m1"
   _clean_fixture 73; pfx=$_clean_pfx; printf '5\n6\n' > "${PIHOLDS:?}/codex_m1"
   _clean_capture "$pfx"
   _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
   _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
   _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
-  check "clean holds: two lines fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
+  check "clean holds: two lines fails" '[ "$_nf" = 1 ] && [ "$_cp" = 9 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
   rm -f "${PIHOLDS:?}/codex_m1"
+}
+
+
+_generic_capture() { # _generic_capture PFX PID: assert_clean_generic in a subshell with its own pass/fail
+  local _out
+  _out=$( trap - EXIT; pass=0; fail=0; assert_clean_generic "$1" "$2"; printf 'CLEANP\t%s\t%s\n' "$pass" "$fail" )
+  printf '%s\n' "$_out" > "$C/gcap.txt"
+}
+
+t_finalize_clean_generic() {
+  local rc bg ppid deadpid sleeper i _cp _cf
+  runp --out "$C/out" --prompt finish >"$C/run.log" 2>&1; rc=$?
+  check "generic clean: ordinary rc 0" '[ $rc = 0 ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  assert_clean_generic "$C/out" "$ppid"
+  runp --out "$C/o2" --prompt slow >"$C/run2.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ]; do
+    [ -n "$(field "$C/o2" child)" ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/o2" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "generic clean: term case pirun pid seen" '[ -n "$ppid" ]' "$C/o2"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  check "generic clean: term rc 143" '[ $rc = 143 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 143 ]' "$C/o2"
+  check "generic clean: term reason killed signal TERM" '[ "$(field $C/o2 reason)" = killed ] && [ "$(field $C/o2 signal)" = TERM ]' "$C/o2"
+  assert_clean_generic "$C/o2" "$ppid"
+  trap - EXIT
+  sleep 30 & deadpid=$!; _clean_killwait "$deadpid"
+  trap cleanup EXIT
+  mkdir -p "${PISTATE:?}/cpu.lock"
+  printf '%s\n' "$deadpid" > "${PISTATE:?}/cpu.lock/pid"
+  printf '%s\n' "$deadpid" > "$C/dirty.txt"
+  _generic_capture "$C/out" "$deadpid"
+  check "generic clean: dirty pid word and locks fail" 'grep -q "^FAIL clean: generic pid word" "$C/gcap.txt" && grep -q "^FAIL clean: generic locks and tmps" "$C/gcap.txt"' "$C/out"
+  rm -rf "${PISTATE:?}/cpu.lock"
+  rm -f "${C:?}/dirty.txt"
+  python3 -I -B -c 'import time,sys; time.sleep(30)' -- "$C" >"$C/sleeper.log" 2>&1 &
+  sleeper=$!
+  : > "$C/procalive.$sleeper"
+  echo "$sleeper" >> "$C/pids"
+  _generic_capture "$C/out" "$deadpid"
+  check "generic clean: dirty case process fails" 'grep -q "^FAIL clean: generic case processes" "$C/gcap.txt"' "$C/out"
+  _clean_killwait "$sleeper"
+  rm -f "${C:?}/procalive.$sleeper"
+  _generic_capture "$C/out" "$deadpid"
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/gcap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/gcap.txt" 2>/dev/null)
+  check "generic clean: clean again passes" '[ "$_cp" = 3 ] && [ "$_cf" = 0 ]' "$C/out"
+}
+
+
+_fin_no_slot_mine() { # _fin_no_slot_mine PID: true (0) when no slot dir in $PISLOTS names PID
+  local _d
+  for _d in "$PISLOTS"/s*; do
+    [ -d "$_d" ] || continue
+    [ "$(cat "$_d/pid" 2>/dev/null)" = "$1" ] && return 1
+  done
+  return 0
+}
+
+_fin_kill() { # _fin_kill POINT MODE: park at POINT, SIGKILL pirun (pid only or its group), expect 137/killed/KILL + generic clean
+  local point=$1 mode=$2 o="$C/out" lbl="$point $mode" pname="" bg="" ppid="" rc=0 hit=0 lockgone=0 i=0
+  local -a rargs=(--out "$o" --prompt finish)
+  case $point in
+    cpugate) pname=fincp; park fincp mkdir "*/cpu.lock";;
+    psflock) pname=finps; park finps mv "*pools*";;
+    hardcap) pname=finhc; park finhc mv "*pools*"; export PIHARDCAP=1;;
+    starts) pname=finst; park finst mkdir "*/starts.lock";;
+    slotrec) pname=finsl; park finsl rm "*pools*";;
+    betweentry) pname=finbt; park finbt git "*/wd rev-parse --git-dir"; rargs=(--out "$o" --retry-on '"finalError":"503' --tries 3 --backoff 2 --prompt flaky);;
+    launchrec) pname=finlr; park finlr /usr/bin/python3 "* ending /*/out *127 launch-failed*"; rargs=(--out "$o" --prompt finish --pi "$C/nopi");;
+  esac
+  if [ "$mode" = group ]; then set -m; fi
+  PATH=$(park_path) runp "${rargs[@]}" >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  if park_wait "$pname" 15; then hit=1; fi
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "fin $lbl: park hit" '[ $hit = 1 ] && [ -n "$ppid" ]' "$o"
+  if [ "$mode" = group ]; then
+    kill -KILL -- -"$bg" 2>/dev/null
+    set +m
+  else
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  fi
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  _wait_exit "$o.exit" 150
+  i=0
+  while [ $i -lt 25 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     fin $lbl: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) reason=$(field "$o" reason) signal=$(field "$o" signal) stop_exit=$(field "$o" exit) lockgone=$lockgone ppid=$ppid"
+  check "fin $lbl: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "fin $lbl: stop exit 137" '[ "$(field $o exit)" = 137 ]' "$o"
+  check "fin $lbl: reason killed" '[ "$(field $o reason)" = killed ]' "$o"
+  check "fin $lbl: signal KILL" '[ "$(field $o signal)" = KILL ]' "$o"
+  check "fin $lbl: out lock gone" '[ $lockgone = 1 ]' "$o"
+  check "fin $lbl: child empty" '[ ! -s "$o.child" ]' "$o"
+  check "fin $lbl: no slot names dead pid" '_fin_no_slot_mine "$ppid"' "$o"
+  assert_clean_generic "$o" "$ppid"
+}
+
+for _fin_pt in cpugate psflock hardcap starts slotrec betweentry launchrec; do
+  for _fin_md in pid group; do
+    eval "t_finalize_kill_${_fin_pt}_${_fin_md}() { _fin_kill ${_fin_pt} ${_fin_md}; }"
+  done
+done
+
+
+t_finalize_single_releaser() {
+  local src=$HERE/pirun.sh bad="" line lineno fn=""
+  while IFS= read -r line; do
+    lineno=$((lineno+1))
+    case $line in
+      *'() {'*'{'*) fn=$(printf '%s' "$line" | sed 's/^[[:space:]]*//' | cut -d'(' -f1 | tr -d ' ') ;;
+      *'()'*) case $(printf '%s' "$line" | sed 's/^[[:space:]]*//') in [A-Za-z_]*'()'*|'') fn=$(printf '%s' "$line" | sed 's/^[[:space:]]*//' | cut -d'(' -f1 | tr -d ' ') ;; esac ;;
+    esac
+    case $line in '#'*) continue;; esac
+    case $line in
+      *'rm -rf "$OUT.lock"; mkdir "$OUT.lock"'*) : ;;   # stale-lock takeover before taking the lock, not a release
+      *'lock_release_mine'*|*'ulk "$PSF.lock"'*|*'ulk "$PISTATE/'*)
+        case $fn in
+          ulk|reap|lk|pool_halve|pool_err|cpu_avg|cpu_open|start_ok|slot_take|slot_free|pool_write) : ;;
+          *) bad="$bad line$lineno[$fn]:$line" ;;
+        esac ;;
+      *'slot_free'*)
+        case $fn in finish|onsig|usage_failed|launch_failed) bad="$bad line$lineno[$fn]:$line" ;; *) : ;; esac ;;
+    esac
+    case $line in
+      *'echo "$1" > "$OUT.exit"'*|*'echo 2 > "$OUT.exit"'*|*'echo 125 > "$OUT.exit"'*)
+        bad="$bad line$lineno[$fn]:$line" ;;
+    esac
+  done < "$src"
+  check "finalize single: no release outside finalize" '[ -z "$bad" ]' ""
+  [ -n "$bad" ] && echo "     offenders:$bad"
+  check "finalize single: finalize command exists" 'grep -q "cmd == \"finalize\"" "$HERE/pirun.sh"' ""
+  check "finalize single: finish routes through fin" 'grep -q "fin \"\$1\"" "$HERE/pirun.sh"' ""
+}
+
+t_finalize_release_covers_locks() {
+  local src=$HERE/pirun.sh bad="" line lineno
+  lineno=0
+  while IFS= read -r line; do
+    lineno=$((lineno+1))
+    case $line in '#'*) continue;; esac
+    case $line in
+      *'lk "$PISTATE/'*|*'lk "$PSF.lock"'*|*'mkdir "$OUT.lock"'*|*'lk "$OUT.lock"'*)
+        case $line in *PISTATE*|*PSF.lock*|*OUT.lock*) : ;; *) bad="$bad line$lineno:$line" ;; esac ;;
+      *'mkdir "$d"'*|*'mkdir "$PISLOTS/'*)
+        : ;;
+      *'lk "'*)
+        case $line in *PISTATE*|*PSF*) : ;; *) bad="$bad line$lineno:$line" ;; esac ;;
+    esac
+  done < "$src"
+  check "finalize covers: every lk/mkdir lock target under PISTATE/PSF/OUT.lock or PISLOTS" '[ -z "$bad" ]' ""
+  [ -n "$bad" ] && echo "     uncovered:$bad"
+  check "finalize covers: scan reads PREFIX.paths" 'grep -q "release_scan" "$HERE/pirun.sh" && grep -q ".paths" "$HERE/pirun.sh"' ""
+}
+
+t_finalize_usage_failed_after_lock() {
+  local rc ppid
+  runp --out "$C/out" --prompt finish --timeout notanum >"$C/run.log" 2>&1; rc=$?
+  check "usage_failed after lock: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "usage_failed after lock: .exit 2 and stop exit 2 agree" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ] && [ "$(field $C/out exit)" = 2 ]' "$C/out"
+  check "usage_failed after lock: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "usage_failed after lock: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  assert_clean_generic "$C/out" "$ppid"
+}
+
+t_finalize_state_dir_failure_after_lock() {
+  local rc ppid _saved
+  _saved=$PISTATE
+  PISTATE="$C/statefile"
+  printf 'x\n' > "$C/statefile"
+  export PISTATE="$C/statefile"
+  runp --out "$C/out" --prompt finish >"$C/run.log" 2>&1; rc=$?
+  export PISTATE="$_saved"
+  check "state dir failure: rc 125" '[ $rc = 125 ]' "$C/out"
+  check "state dir failure: .exit 125 and stop exit 125 agree" '[ "$(cat $C/out.exit 2>/dev/null)" = 125 ] && [ "$(field $C/out exit)" = 125 ]' "$C/out"
+  check "state dir failure: reason launch-failed" '[ "$(field $C/out reason)" = launch-failed ]' "$C/out"
+  check "state dir failure: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
+  ppid=$(field "$C/out" pid)
+  assert_clean_generic "$C/out" "$ppid"
+}
+
+
+_fin_after_exit() { # _fin_after_exit MODE: interrupt the ending after records, SIGKILL pirun; lock must still go
+  # Seam: the commit verb (finalize), after .stop is ended and before .exit and PREFIX.lock.
+  local mode=$1 o="$C/out" bg="" ppid="" rc=0 hit=0 lockgone=0 i=0
+  park finax /usr/bin/python3 "* finalize /*/out *"
+  if [ "$mode" = group ]; then set -m; fi
+  PATH=$(park_path) runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 150 ]; do
+    if [ -e "$C/park/finax.hit" ]; then hit=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "fin after exit $mode: park hit" '[ $hit = 1 ] && [ -n "$ppid" ]' "$o"
+  check "fin after exit $mode: lock still present while parked" '[ -e "$o.lock" ]' "$o"
+  if [ "$mode" = group ]; then
+    kill -KILL -- -"$bg" 2>/dev/null
+    set +m
+  else
+    [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  fi
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 100 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     fin after exit $mode: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) lockgone=$lockgone ppid=$ppid"
+  check "fin after exit $mode: lock gone within 20s" '[ $lockgone = 1 ]' "$o"
+  assert_clean_generic "$o" "$ppid"
+}
+
+for _fin_ax in pid group; do
+  eval "t_finalize_kill_after_exit_${_fin_ax}() { _fin_after_exit ${_fin_ax}; }"
+done
+
+
+t_finalize_watcher_keeps_committed_exit() {
+  # The commit step is parked after .stop is ended 0; the test writes .exit 0
+  # (a commit that landed) and SIGKILLs pirun before PREFIX.lock is removed.
+  # The watcher releases only: it must not rewrite .exit or .stop as 137.
+  local o="$C/out" bg="" ppid="" rc=0 hit=0 lockgone=0 i=0
+  park fincommit /usr/bin/python3 "* finalize /*/out *"
+  PATH=$(park_path) runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  if park_wait fincommit 15; then hit=1; fi
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "watcher keeps exit: park hit" '[ $hit = 1 ] && [ -n "$ppid" ]' "$o"
+  check "watcher keeps exit: stop already ended 0" '[ "$(field $o state)" = ended ] && [ "$(field $o exit)" = 0 ]' "$o"
+  printf '0\n' > "$o.exit"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  while [ $i -lt 100 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  sleep 1
+  echo "     watcher keeps exit: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) reason=$(field "$o" reason) lockgone=$lockgone ppid=$ppid"
+  check "watcher keeps exit: .exit still 0" '[ "$(cat $o.exit 2>/dev/null)" = 0 ]' "$o"
+  check "watcher keeps exit: stop reason still finished" '[ "$(field $o reason)" = finished ] && [ "$(field $o exit)" = 0 ]' "$o"
+  check "watcher keeps exit: out lock gone within 20s" '[ $lockgone = 1 ]' "$o"
+  assert_clean_generic "$o" "$ppid"
+}
+
+_py_text() { # _py_text: print the embedded Python program of pirun.sh
+  awk 'BEGIN{on=0} /^PY=.$/{on=1; next} on && /^.$/{exit} on{print}' "$HERE/pirun.sh"
+}
+t_finalize_refuses_committed_exit() {
+  # A second pass over a run whose .exit is committed may only release: both
+  # verbs, called with a different code, must leave .exit and .stop alone and
+  # still remove PREFIX.lock.
+  local o="$C/out" pyt dead v rc1 rc2
+  pyt=$(_py_text)
+  check "refuse committed: embedded program extracted" '[ -n "$pyt" ]' ""
+  sleep 30 & dead=$!; echo "$dead" >> "$C/pids"
+  trap - EXIT; _clean_killwait "$dead"; trap cleanup EXIT
+  for v in ending finalize; do
+    rm -rf "${o:?}.lock" "${o:?}.stop" "${o:?}.exit" "${o:?}.paths"
+    mkdir "$o.lock"; printf '%s\n' "$dead" > "$o.lock/pid"
+    printf '{"state": "ended", "pid": %s, "started": "t0", "ended": "t1", "exit": 0, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0}\n' "$dead" > "$o.stop"
+    printf '0\n' > "$o.exit"
+    python3 -I -B -c "$pyt" "$v" "$o" "$dead" t0 137 killed KILL 1 0 0 "" 1 >/dev/null 2>&1
+    check "refuse committed $v: .exit still 0" '[ "$(cat $o.exit 2>/dev/null)" = 0 ]' "$o"
+    check "refuse committed $v: stop still finished exit 0" '[ "$(field $o reason)" = finished ] && [ "$(field $o exit)" = 0 ]' "$o"
+    check "refuse committed $v: out lock released" '[ ! -e "$o.lock" ]' "$o"
+  done
+}
+
+t_finalize_watcher_expires_stale_guard() {
+  # A guard left by a killed reaper (older than PISLOTGRACE) must not block the
+  # watcher for ever: it expires, and the watcher releases PREFIX.lock.
+  local o="$C/out" g="$C/.reap.out.lock" bg="" ppid="" rc=0 lockgone=0 gone=0 i=0
+  PISLOTGRACE=1 runp --out "$o" --prompt slow --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ]; do ppid=$(cat "$o.lock/pid" 2>/dev/null); [ -n "$ppid" ] && [ "$(field "$o" state)" = running ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  mkdir "$g"; _backdate "$g" 60
+  check "stale guard: run is up and guard planted" '[ -n "$ppid" ] && [ -d "$g" ] && [ -d "$o.lock" ]' "$o"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 75 ]; do
+    [ ! -e "$o.lock" ] && lockgone=1
+    [ ! -e "$g" ] && gone=1
+    [ $lockgone = 1 ] && [ $gone = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  _wait_exit "$o.exit" 50
+  echo "     stale guard: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) lockgone=$lockgone guardgone=$gone"
+  check "stale guard: out lock gone within 15s" '[ $lockgone = 1 ]' "$o"
+  check "stale guard: guard gone" '[ $gone = 1 ]' "$o"
+  check "stale guard: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+}
+
+t_finalize_watcher_honours_fresh_guard() {
+  # A fresh guard (younger than PISLOTGRACE) is honoured: the lock stays while
+  # the guard is fresh, and goes once the guard has aged out.
+  local o="$C/out" g="$C/.reap.out.lock" bg="" ppid="" rc=0 held=0 lockgone=0 i=0
+  PISLOTGRACE=4 runp --out "$o" --prompt slow --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ]; do ppid=$(cat "$o.lock/pid" 2>/dev/null); [ -n "$ppid" ] && [ "$(field "$o" state)" = running ] && break; sleep 0.2; i=$((i+1)); done
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  mkdir "$g"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  sleep 1
+  [ -d "$o.lock" ] && [ -d "$g" ] && held=1
+  check "fresh guard: lock still present while the guard is fresh" '[ $held = 1 ]' "$o"
+  i=0
+  while [ $i -lt 75 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  check "fresh guard: lock released after the guard expires" '[ $lockgone = 1 ]' "$o"
+  check "fresh guard: guard gone" '[ ! -e "$g" ]' "$o"
+}
+
+t_doc_finalize_residuals() {
+  local hdr readme
+  hdr=$(sed -n '1,110p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  check "doc residuals: header pidless lock taken over after it ages out" 'printf "%s" "$hdr" | grep -qiE "pidless[^.]*taken over|taken over[^.]*ages out|lock dir made before its pid[^.]*pidless"' ""
+  check "doc residuals: header reap guards expire by age" 'printf "%s" "$hdr" | grep -qiE "reap[^.]*expire|guard[^.]*not released"' ""
+  check "doc residuals: header sigkill before lock leaves no records" 'printf "%s" "$hdr" | grep -qiE "before the lock is taken[^.]*no records|sigkill before[^.]*no records"' ""
+  check "doc residuals: readme pidless lock taken over after it ages out" 'printf "%s" "$readme" | grep -qiE "pidless[^.]*taken over|taken over[^.]*ages out|lock dir made before its pid[^.]*pidless"' ""
+  check "doc residuals: readme reap guards expire by age" 'printf "%s" "$readme" | grep -qiE "reap[^.]*expire|guard[^.]*not released"' ""
+  check "doc residuals: readme sigkill before lock leaves no records" 'printf "%s" "$readme" | grep -qiE "before the lock is taken[^.]*no records|sigkill before[^.]*no records"' ""
+  check "doc residuals: header says .exit is the commit point" 'printf "%s" "$hdr" | grep -qiE "exit.? is the commit point"' ""
+  check "doc residuals: header says a signal after it does not change the exit code" 'printf "%s" "$hdr" | grep -qiE "a signal after it does not change the exit code"' ""
+  check "doc residuals: readme says .exit is the commit point" 'printf "%s" "$readme" | grep -qiE "exit.? is the commit point"' ""
+  check "doc residuals: readme says a signal after it does not change the exit code" 'printf "%s" "$readme" | grep -qiE "a signal after it does not change the exit code"' ""
+}
+
+t_doc_exit_backticks() {
+  local ok1=0 ok2=0 ok3=0
+  python3 -I -B -c 'import sys
+sentence = ""
+for line in open(sys.argv[1]):
+    if "own exit code" in line and "agree" in line:
+        sentence = line; break
+good_exit = ("`" + ".exit" + "`") in sentence
+good_stop = ("`" + ".stop" + "` `" + "exit" + "`") in sentence
+good_pirun = ("`" + "pirun" + "`") in sentence
+print("%d%d%d" % (good_exit, good_stop, good_pirun))' "$HERE/README.md" > "$C/backticks.txt"
+  check "doc backticks: .exit in backticks" 'grep -q "^1" "$C/backticks.txt"' ""
+  check "doc backticks: .stop exit field in backticks" 'grep -q "^.1" "$C/backticks.txt"' ""
+  check "doc backticks: pirun own exit code in backticks" 'grep -q "^..1" "$C/backticks.txt"' ""
+  _bt=$(cat "$C/backticks.txt" 2>/dev/null)
+  echo "     doc backticks flags=$_bt (exit/stop/pirun as 1/0 digits)"
 }
 
 # --- sigtab (r5c cycle 1): fault signals are not trapped; the watcher records them ---
