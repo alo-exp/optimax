@@ -788,15 +788,20 @@ reap() { # reap DIR: decide maybe-stale from DIR/pid, then under guard DIR/.reap
   rmdir "$_g" 2>/dev/null
   return 0
 }
-lk() {  # lk DIR: a mkdir lock; a lock whose owner is gone is taken over (via reap); 1 when DIR cannot be made on 20 tries with DIR absent
-  local i=0 miss=0
+lk() {  # lk DIR: mkdir lock + pid write are one deferred-signal section; taken over via reap once owner gone; 1 when DIR cannot be made on 20 tries with DIR absent
+  local i=0 miss=0 _own=0 _ok=1
+  [ -n "$SIGQ" ] || { _own=1; SIGQ=1; }
   while ! mkdir "$1" 2>/dev/null; do
-    if [ -d "$1" ]; then miss=0; else miss=$((miss+1)); [ $miss -ge 20 ] && return 1; fi
+    [ $_own = 1 ] && sig_replay
+    if [ -d "$1" ]; then miss=0; else miss=$((miss+1)); [ $miss -ge 20 ] && { [ $_own = 1 ] || SIGQ=1; _ok=0; break; }; fi
     i=$((i+1))
     if [ $i -ge 50 ]; then reap "$1"; i=0; fi
     sleep 0.1
+    [ $_own = 1 ] && SIGQ=1
   done
-  echo $$ > "$1/pid"
+  if [ $_ok = 1 ]; then echo $$ > "$1/pid"; fi
+  if [ $_own = 1 ]; then sig_replay; else SIGQ=1; fi
+  [ $_ok = 1 ]
 }
 ulk() { rm -rf "$1"; }
 PSF=$PISTATE/pools/$POOL
