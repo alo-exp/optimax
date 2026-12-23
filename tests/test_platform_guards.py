@@ -2726,6 +2726,15 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertEqual([], found, "Child-output text checked in one dialect (parse with _hostcase.child_split or "
                                     "branch on _hostcase.child_is_windows): %s" % (found,))
 
+    def test_the_r4_abandon_allow_list_reasons_cite_their_printing_lines(self):
+        # Each reason names the line (file:line) that prints the --agent-id prose; these two entries only.
+        cited = re.compile(r"\b[a-z_]+\.py:\d+\b")
+        keys = (("test_performance_controller.py", "test_claude_abandon_refuses_conflicting_or_invalid_identity"),
+                ("test_performance_controller.py",
+                 "test_codex_abandon_accepts_a_labeled_task_name_with_the_reservation_token"))
+        uncited = ["%s:%s" % key for key in keys if not cited.search(_CHILD_DIALECT_ALLOWED.get(key, ""))]
+        self.assertEqual([], uncited, "Allow-list reasons must name the printing line as file:line: %s" % (uncited,))
+
     def test_child_scan_reaches_through_a_helper_it_calls(self):
         # Reach: in-scope spreads from a child-reading helper to every same-file caller (transitively).
         status_text = (

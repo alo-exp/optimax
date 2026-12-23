@@ -2236,6 +2236,28 @@ class TemplateTests(ControllerCase):
             command, _text = self.body(templates["prepare_template"])
             self._assert_prepare_template_command(command)
 
+    def test_prepare_template_command_checks_the_script_and_root_on_a_windows_child(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        state = engine._state(engine._load())
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(_hostcase, "child_is_windows", return_value=True), \
+                patch.object(_hostcase, "is_windows", return_value=True):
+            command, _text = self.body(engine._templates("s1", state, "codex")["prepare_template"])
+            self._assert_prepare_template_command(command)
+            script = _hostcase.quote(str(SCRIPT))
+            root = _hostcase.quote(_hostcase.expected_root(self.root))
+            self.assertIn(script, command)
+            self.assertIn("--root " + root, command)
+            wrong_script = command.replace(script, _hostcase.quote("C:\\wrong\\other.py"))
+            wrong_root = command.replace("--root " + root, "--root " + _hostcase.quote("C:\\nowhere"))
+            self.assertNotEqual(wrong_script, command)
+            self.assertNotEqual(wrong_root, command)
+            for bad in (wrong_script, wrong_root):
+                with self.subTest(command=bad):
+                    with self.assertRaises(AssertionError):
+                        self._assert_prepare_template_command(bad)
+
     def test_the_advisor_template_carries_the_advisor_fields_and_no_tier(self):
         template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_advisor_template"]
         command, text = self.body(template)
