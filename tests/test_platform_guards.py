@@ -1766,6 +1766,30 @@ class StaticPlatformChecks(unittest.TestCase):
             self.assertEqual(words, _hostcase.split(command))
             self.assertEqual(["--session-id=-dash-1"], _hostcase.split('--session-id="-dash-1"'))
 
+    def test_printed_commands_returns_one_argv_per_printed_command(self):
+        import _hostcase
+        self.assertTrue(hasattr(_hostcase, "printed_commands"), "_hostcase.printed_commands must exist")
+        spaced = ("Run `python3 -I -B '/tmp/spaced checkout/scripts/performance.py' --root "
+                  "'/tmp/spaced parent/project' --session sess-123 status` now.")
+        self.assertEqual(_hostcase.printed_commands(spaced),
+                         [["python3", "-I", "-B", "/tmp/spaced checkout/scripts/performance.py",
+                           "--root", "/tmp/spaced parent/project", "--session", "sess-123", "status"]])
+        plain = "Run `python3 -I -B /opt/scripts/performance.py --root /tmp/project --session sess-123 status` now."
+        self.assertEqual(_hostcase.printed_commands(plain),
+                         [["python3", "-I", "-B", "/opt/scripts/performance.py", "--root", "/tmp/project",
+                           "--session", "sess-123", "status"]])
+        windows_text = ('Run `python3 -I -B "C:\\Program Files\\scripts\\performance.py" --root '
+                        '"C:\\work\\my project" --session sess-123 status` now.')
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(_hostcase.printed_commands(windows_text),
+                             [["python3", "-I", "-B", r"C:\Program Files\scripts\performance.py",
+                               "--root", r"C:\work\my project", "--session", "sess-123", "status"]])
+        two = ("Run `python3 -I -B /opt/a.py --root /tmp/p --session s status` then "
+               "`python3 -I -B /opt/a.py --root /tmp/p --session s on --user alice`.")
+        self.assertEqual(len(_hostcase.printed_commands(two)), 2)
+        self.assertEqual(_hostcase.printed_commands(two)[1][-1], "alice")
+        self.assertEqual(_hostcase.printed_commands("no commands here"), [])
+
     def test_printed_commands_use_host_aware_shell_helpers(self):
         # These calls exercise POSIX shell fixtures, a POSIX-specific quote implementation,
         # documentation examples, or stack's separately tested rerun quoting.
