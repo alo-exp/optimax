@@ -140,6 +140,60 @@ print(1 if v==30 else 0)
 check "no secrets" "! grep -q 'secrets\\.' \"\$WF\""
 
 
+check "pirun job steps pinned by equality" "python3 -I -B -c '
+import sys, re
+t = open(sys.argv[1]).read()
+parts = re.split(r\"(?m)^(?=      - name:)\", t)
+steps = [p for p in parts if p.startswith(\"      - name:\")]
+def parse(s):
+    lines = s.splitlines()
+    name = lines[0].strip()[2:].strip()
+    if name.startswith(\"name:\"):
+        name = name[5:].strip()
+    timeout = None
+    run = None
+    uses = None
+    i = 0
+    while i < len(lines):
+        l = lines[i]
+        st = l.strip()
+        if timeout is None and st.startswith(\"timeout-minutes:\"):
+            timeout = st[len(\"timeout-minutes:\"):].strip()
+        if run is None and uses is None and st.startswith(\"run:\"):
+            rest = st[4:].strip()
+            if rest == \"|\":
+                block = []
+                i = i + 1
+                while i < len(lines) and (lines[i].strip() == \"\" or lines[i].startswith(\"          \")):
+                    block.append(lines[i][10:] if lines[i].startswith(\"          \") else lines[i])
+                    i = i + 1
+                run = \"|\\n\" + \"\\n\".join(block)
+                continue
+            else:
+                run = rest
+        if uses is None and run is None and st.startswith(\"uses:\"):
+            uses = st[len(\"uses:\"):].strip()
+        i = i + 1
+    detail = (\"run: \" + run) if run is not None else ((\"uses: \" + uses) if uses is not None else None)
+    return (name, timeout, detail)
+got = [parse(s) for s in steps]
+expected = [
+    (\"Check out source\", \"10\", \"uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\"),
+    (\"Preflight tools\", \"10\", \"run: |\\nsw_vers\\necho \\\"ImageOS=\$ImageOS ImageVersion=\$ImageVersion\\\"\\nif command -v timeout >/dev/null 2>&1; then\\n  :\\nelse\\n  brew install coreutils\\n  echo \\\"\$(brew --prefix coreutils)/libexec/gnubin\\\" >> \\\"\$GITHUB_PATH\\\"\\n  export PATH=\\\"\$(brew --prefix coreutils)/libexec/gnubin:\$PATH\\\"\\nfi\\ncommand -v timeout\\ncommand -v sandbox-exec\\ncommand -v python3\\nv=\$(date +%s.%N)\\ncase \$v in *[!0-9.]*|\\x27\\x27) echo \\\"date +%s.%N not numeric: \$v\\\" >&2; exit 1;; esac\\ncase \$v in *.*) :;; *) echo \\\"date +%s.%N missing dot: \$v\\\" >&2; exit 1;; esac\\necho \\\"date +%s.%N=\$v\\\"\"),
+    (\"Test workflow contract\", \"5\", \"run: tools/pirun/test-workflow.sh\"),
+    (\"Test mutant gate\", \"5\", \"run: tools/pirun/test-mutants.sh\"),
+    (\"Run focused fixes\", \"30\", \"run: tools/pirun/test-fixes.sh\"),
+    (\"Run focused fixes timing three times\", \"35\", \"run: tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27\"),
+    (\"Run pirun test suite\", \"30\", \"run: tools/pirun/test-pirun.sh\"),
+    (\"Upload kept case dirs on failure\", \"5\", \"uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\"),
+]
+if got != expected:
+    print(\"steps mismatch\", file=sys.stderr)
+    print(\"got=%r\" % (got,), file=sys.stderr)
+    print(\"want=%r\" % (expected,), file=sys.stderr)
+print(1 if got == expected else 0)
+' \"\$WF\" | grep -qx 1"
+
 # --- Self-check: step mutations must be caught (only when PIRUN_WORKFLOW unset) ---
 if [ -z "${PIRUN_WORKFLOW:-}" ]; then
   self_root=$(mktemp -d /private/tmp/fx-wfeq.XXXXXX) || self_root=
