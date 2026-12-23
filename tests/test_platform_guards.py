@@ -2846,6 +2846,22 @@ class StaticPlatformChecks(unittest.TestCase):
                          ["test_synth.py:4 test_unresolvable", "test_synth.py:7 test_variable",
                           "test_synth.py:11 test_via_opaque_helper"])
 
+    def test_child_scan_covers_the_agent_id_flag(self):
+        # --agent-id is printed through dispatch_guard._flag, so the Windows child quotes it like the other flags.
+        agent = (
+            "import _hostcase\n"
+            "class T:\n"
+            "    def stop_reason(self):\n"
+            "        return 'x'\n"
+            "    def test_bare_agent_id(self):\n"
+            "        self.assertIn(\"--agent-id helper1\", self.stop_reason())\n"
+            "    def test_branched_agent_id(self):\n"
+            "        if not _hostcase.child_is_windows():\n"
+            "            self.assertIn(\"--agent-id helper1\", self.stop_reason())\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", agent, allowed={}),
+                         ["test_synth.py:6 test_bare_agent_id"])
+
     def test_dialect_mix_scan_flags_string_patch_targets_and_paths_with_n(self):
         synth = (
             "import _hostcase\n"

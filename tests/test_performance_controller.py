@@ -2194,6 +2194,12 @@ class TemplateTests(ControllerCase):
         assert lines[-1] == "EOF" and lines[0].endswith("<<'EOF'"), template
         return lines[0], "\n".join(lines[1:-1])
 
+    def _assert_prepare_template_command(self, command):
+        self.assertTrue(command.startswith("python3 -I -B "))
+        for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
+                       "--user u1", "--session " + _hostcase.quote("s1"), " prepare -"):
+            self.assertIn(needle, command)
+
     def test_templates_appear_for_an_on_session_only(self):
         self.assertNotIn("prepare_template", self.ok(self.root, "u1", "s1", "status"))
         on = self.ok(self.root, "u1", "s1", "on")
@@ -2208,14 +2214,22 @@ class TemplateTests(ControllerCase):
     def test_the_prepare_template_is_one_stdin_command_with_the_executor_fields(self):
         template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_template"]
         command, text = self.body(template)
-        self.assertTrue(command.startswith("python3 -I -B "))
-        for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
-                       "--user u1", "--session " + _hostcase.quote("s1"), " prepare -"):
-            self.assertIn(needle, command)
+        self._assert_prepare_template_command(command)
         self.assertEqual(len(text.splitlines()), 1)
         for needle in ('"platform":"codex"', '"role":"executor"', '"tier":"<low|medium|high|design>"',
                        '"models":', '"available_steps":'):
             self.assertIn(needle, text)
+
+    def test_prepare_template_command_checks_the_user_in_the_childs_dialect(self):
+        engine = Engine(self.root, "u1")
+        engine.set_enabled("s1", True)
+        state = engine._state(engine._load())
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(_hostcase, "child_is_windows", return_value=True), \
+                patch.object(_hostcase, "is_windows", return_value=True):
+            templates = engine._templates("s1", state, "codex")
+            command, _text = self.body(templates["prepare_template"])
+            self._assert_prepare_template_command(command)
 
     def test_the_advisor_template_carries_the_advisor_fields_and_no_tier(self):
         template = self.ok(self.root, "u1", "s1", "on", "--platform", "codex")["prepare_advisor_template"]
