@@ -315,6 +315,35 @@ class RootNormalisationTests(ControllerCase):
             run_id="r" * 32, score=5, effective_model_id="m", effective_effort="low", execution_id="e", verified=True))
         self.assertEqual(done.stderr.strip(), "error: unknown run_id", "at the primary root the text is unchanged")
 
+    def test_exact_root_hints_quote_a_spaced_subdirectory_as_one_word(self):
+        def printed_root(text):
+            words = _hostcase.split(text)
+            index = words.index("--exact-root")
+            self.assertEqual(words[index + 1], "--root")
+            return words[index + 2]
+
+        repo = self.repo()
+        sub = repo / "my dir"
+        sub.mkdir()
+        run = self.make_stray(sub)
+        result = self.ok(sub, "u1", "s1", "status")
+        self.assertEqual(printed_root(result["stray_ledger"]["hint"]), str(sub))
+        self.ok(repo, "u1", "s1", "on")
+        request = dict(run_id=run["run_id"], score=5, effective_model_id=run["model_id"],
+                       effective_effort=run["effort"], execution_id="e2", verified=True)
+        done = self.cli(sub, "u1", "s1", "assess", request=request)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(printed_root(done.stderr), str(sub))
+        done = self.cli(sub, "u1", "s1", "abandon", run["run_id"], "--no-helper-id")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(printed_root(done.stderr), str(sub))
+        other = repo / "other dir"
+        other.mkdir()
+        done = self.cli(other, "u1", "s1", "assess", request=dict(
+            run_id="r" * 32, score=5, effective_model_id="m", effective_effort="low", execution_id="e", verified=True))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(printed_root(done.stderr), str(other))
+
     def test_exact_root_is_refused_for_on_and_prepare_away_from_the_primary(self):
         repo = self.repo()
         sub = repo / "pkg"
