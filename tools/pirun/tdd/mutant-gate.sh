@@ -4,7 +4,10 @@
 #   --tests CMD  run "CMD <killer-name>" in the mutated copy instead of the default
 #                tools/pirun/test-fixes.sh -k <killer-name> (test-mutants.sh plugs
 #                in a fake runner this way). CMD is one word: a path.
-# For each PATCH, in a fresh mktemp -d copy of the tools/pirun dir (only that dir):
+# PATCH arguments may be relative to the caller cwd: each is resolved to an
+# absolute path before the gate changes into its mktemp copy (a missing file
+# is still BADPATCH). For each PATCH, in a fresh mktemp -d copy of the
+# tools/pirun dir (only that dir):
 #   1. killer names from "# killer: t_name" lines before the first "--- " line
 #      (none is an error: BADPATCH, "no killer"). patch ignores those lines.
 #   2. patch -p3 in the flattened copy (the copy dir is tools/pirun, so
@@ -40,6 +43,14 @@ if [ -z "$patches" ]; then echo "usage: mutant-gate.sh [--tests CMD] PATCH..." >
 
 killed=0; bad=0; survived=0
 for patch_path in $patches; do
+  # Resolve a relative PATCH against the caller cwd before any cd into the
+  # mktemp copy; a missing file stays relative-but-unreadable and is BADPATCH.
+  case $patch_path in
+    /*) :;;
+    *) if [ -e "$patch_path" ]; then
+         patch_path=$(cd "$(dirname "$patch_path")" 2>/dev/null && pwd -P)/$(basename "${patch_path:?}")
+       fi;;
+  esac
   base=$(basename "${patch_path:?}")
   # 1. killer names from header lines before the first --- line
   killers=$(awk '/^--- /{exit} /^# killer:/{sub(/^# killer:[ \t]*/,""); print}' "${patch_path:?}" 2>/dev/null)
