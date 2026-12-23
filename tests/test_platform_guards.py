@@ -265,6 +265,199 @@ def fixture_hazards(source):
     return hazards
 
 
+# --- printed-path scan (next to PrintedRootScanTests) -----------------------
+# A pattern argument is weak for a path when it matches a word by its characters
+# (`\S`, `[^ ]` or `[^\s]`) right after a path-bearing flag, or right before an
+# escaped file name. A quoted spaced path is one shell word, so such a pattern
+# stops at the space inside it. Flags for values that never hold a space
+# (--since, --user, --session, --platform, --scope, --task-name, ...) are not
+# path flags and are never flagged; that keeps the --user/--since assertions in
+# test_activation_user.py and test_dispatch_guard.py clean.
+PATH_FLAGS = ("--root", "--home", "--project", "--projects-dir", "--sessions-dir",
+              "--session-file", "--gateway-log")
+WEAK_PATH_TOKENS = (r"\S", "[^ ]", r"[^\s]")
+_REGEX_CALLS = ("assertRegex", "assertNotRegex", "assertRegexpMatches", "assertNotRegexpMatches")
+
+
+def _weak_at(pattern, index):
+    return any(pattern.startswith(token, index) for token in WEAK_PATH_TOKENS)
+
+
+def _skip_separator(pattern, index):
+    end = len(pattern)
+    while index < end:
+        char = pattern[index]
+        if char in " \t\"'=(":
+            if pattern.startswith("(?:", index):
+                index += 3
+                continue
+            if pattern.startswith("(?P<", index):
+                close = pattern.find(">", index)
+                if close == -1:
+                    break
+                index = close + 1
+                continue
+            if pattern.startswith("(?", index):
+                close = index + 2
+                while close < end and pattern[close] not in ":)":
+                    close += 1
+                if close >= end:
+                    break
+                index = close + 1
+                continue
+            index += 1
+            continue
+        if pattern.startswith((r"\s", r"\t", r"\n", r"\r"), index):
+            index += 2
+            if index < end and pattern[index] in "*+?":
+                index += 1
+            if index < end and pattern[index] == "?":
+                index += 1
+            continue
+        if char == "{":
+            close = pattern.find("}", index)
+            if close == -1:
+                break
+            index = close + 1
+            continue
+        break
+    return index
+
+
+def _skip_quantifier(pattern, index):
+    end = len(pattern)
+    if index < end and pattern[index] in "*+?":
+        index += 1
+        if index < end and pattern[index] == "?":
+            index += 1
+    elif index < end and pattern[index] == "{":
+        close = pattern.find("}", index)
+        if close != -1:
+            index = close + 1
+    return index
+
+
+def _weak_after_path_flag(pattern):
+    for flag in PATH_FLAGS:
+        start = 0
+        while True:
+            index = pattern.find(flag, start)
+            if index == -1:
+                break
+            start = index + 1
+            after = index + len(flag)
+            if after < len(pattern) and (pattern[after].isalnum() or pattern[after] in "_-"):
+                continue
+            if _weak_at(pattern, _skip_separator(pattern, after)):
+                return flag
+    return None
+
+
+def _weak_before_escaped_py(pattern):
+    for token in WEAK_PATH_TOKENS:
+        start = 0
+        while True:
+            index = pattern.find(token, start)
+            if index == -1:
+                break
+            start = index + 1
+            rest = _skip_quantifier(pattern, index + len(token))
+            if rest < len(pattern) and pattern[rest] in "\"'":
+                rest += 1
+            if pattern.startswith(r"\.py", rest):
+                return token
+            if pattern.startswith(r"\w", rest):
+                if pattern.startswith(r"\.py", _skip_quantifier(pattern, rest + 2)):
+                    return token
+                continue
+            if rest < len(pattern) and pattern[rest] == "[":
+                close = pattern.find("]", rest)
+                if close == -1:
+                    continue
+                closing = _skip_quantifier(pattern, close + 1)
+                while closing < len(pattern) and (pattern[closing].isalnum() or pattern[closing] in "_-."):
+                    closing += 1
+                if pattern.startswith(r"\.py", closing):
+                    return token
+                continue
+            closing = rest
+            while closing < len(pattern) and (pattern[closing].isalnum() or pattern[closing] in "_-."):
+                closing += 1
+            if closing > rest and pattern.startswith(r"\.py", closing):
+                return token
+    return None
+
+
+def _pattern_argument(node):
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr in _REGEX_CALLS:
+        return node.args[1] if len(node.args) >= 2 else None
+    return node.args[0] if node.args else None
+
+
+def _is_regex_pattern_call(node):
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    func = node.func
+    if func.attr in _REGEX_CALLS:
+        return True
+    return (isinstance(func.value, ast.Name) and func.value.id == "re"
+            and func.attr not in ("escape",))
+
+
+def _all_literal(node):
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _all_literal(node.left) and _all_literal(node.right)
+    if isinstance(node, ast.JoinedStr):
+        return all(_all_literal(part) for part in node.values)
+    if isinstance(node, ast.FormattedValue):
+        return _all_literal(node.value)
+    return False
+
+
+def _uses_quoted_word(node):
+    for child in ast.walk(node):
+        if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)):
+            continue
+        owner = child.func.value
+        if (child.func.attr in ("quote", "expected_root")
+                and isinstance(owner, ast.Name) and owner.id == "_hostcase"):
+            return True
+    return False
+
+
+def printed_path_findings(filename, source):
+    """(file:line) for each regex argument that matches a path word by its characters."""
+    findings = []
+    for node in ast.walk(ast.parse(source)):
+        if not _is_regex_pattern_call(node):
+            continue
+        argument = _pattern_argument(node)
+        if argument is None:
+            continue
+        constants = [child for child in ast.walk(argument)
+                     if isinstance(child, ast.Constant) and isinstance(child.value, str)]
+        constants.sort(key=lambda child: (getattr(child, "lineno", 0), getattr(child, "col_offset", 0)))
+        values = [child.value for child in constants]
+        # Each literal on its own, plus the joined literals of a constant
+        # concatenation (adjacent literals / `+` of literals) only when every
+        # term is a literal: a term built by a call (aside from `_hostcase.quote`
+        # / `expected_root`, which supply the exact quoted word) is not read, so
+        # `re.escape("--root ") + r"\S+"` is not reconstructed as one pattern.
+        candidates = list(values)
+        if len(values) > 1 and _all_literal(argument) and not _uses_quoted_word(argument):
+            candidates.append("".join(values))
+        for candidate in candidates:
+            flag = _weak_after_path_flag(candidate)
+            token = _weak_before_escaped_py(candidate)
+            if flag is not None or token is not None:
+                findings.append("%s:%s" % (filename, node.lineno))
+                break
+    return findings
+
+
 class PrintedPathScanTests(unittest.TestCase):
     r"""No printed-command pattern may find a path word by its characters.
 
