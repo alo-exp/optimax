@@ -592,10 +592,22 @@ class LadderTests(unittest.TestCase):
         self.assertTrue(result["reset_required"])
 
     def test_no_supported_higher_fallback_rejected(self):
-        base = request(step=2)
-        base["available_steps"] = [0, 1]
-        with self.assertRaises(ValueError):
-            ladder.recommend(base)
+        # QA11-A5-refusal: the refusal names the current rung (family effort)
+        # and tells the caller to include that rung or a higher one, while
+        # keeping the "no supported higher rung" text existing pins match.
+        for step, pair, available in (
+                (2, "terra high", [0, 1]),
+                (3, "sonnet high", [0, 1])):
+            with self.subTest(step=step):
+                base = request(platform="codex" if step == 2 else "claude", step=step)
+                base["available_steps"] = available
+                with self.assertRaises(ValueError) as caught:
+                    ladder.recommend(base)
+                message = str(caught.exception)
+                self.assertIn(f"current rung {step} ({pair}) unavailable", message)
+                self.assertIn("no supported higher rung", message)
+                self.assertIn(f"; include rung {step} or higher in available_steps "
+                              "if the host supports it", message)
 
     def test_availability_below_floor_does_not_allow_downshift(self):
         base = request(tier="medium", step=2, scores=[5] * 5)
