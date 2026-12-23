@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 39 | 226 | 7 | 272 |
+| S4 Low | 40 | 226 | 7 | 273 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -482,6 +482,14 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** The setUp sets only HOME in the child env and in os.environ. On Windows a lock file is left under the real profile. This is a static trace only.
 - **Why deferred:** The HOME only setUp is the same in 0.7.5, so the Windows lock file under the real profile predates 0.7.6, in the deferred Windows home family.
 - **Fix:** Set USERPROFILE to the fixture home alongside HOME in both places. Assert that both keys are set.
+
+### D58. CI has no Windows job for the host quoting suites (S4)
+
+- **Source:** `coord/F-WINCI-1`
+- **Where:** `.github/workflows/tests.yml:18`; `.github/workflows/tests.yml:86`; `tests/_hostcase.py:29-32`; `tests/test_platform_guards.py:2019-2023`; `tests/test_activation_user.py:1020`
+- **Problem:** Every test job runs on ubuntu, so no CI run exercises the Windows command dialect in `tests/_hostcase.py`. The round-9 review found two Windows-only test failures this way in the host and quoting suites.
+- **Why deferred:** The coordinator decided on 2026-12-23 to add the job in 0.7.7 and not in 0.7.6, because a new CI job changes the 0.7.6 release scope.
+- **Fix:** Add a non-blocking windows-latest job in 0.7.7 that runs only `tests/test_platform_guards.py` and `tests/test_activation_user.py`, which split commands with `tests/_hostcase.py`. Add a workflow assertion that the job runs on windows-latest and stays non-blocking.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
