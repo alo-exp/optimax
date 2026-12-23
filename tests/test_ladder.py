@@ -879,6 +879,43 @@ class LadderTests(unittest.TestCase):
         self.assertFalse(hasattr(_perf.Engine, "_refuse_model_revert"),
                          "the dead _refuse_model_revert copy is deleted")
 
+        # QA04-A3-docstring (r8emx/F-C1a-1, ADV-R9 section 5): every
+        # `performance.<name>` a ladder docstring names exists in
+        # performance.py, and `model_revert` names the function `prepare`
+        # actually calls (`ladder.accept`, proved above by the sentinel
+        # patch) -- not a deleted helper. `_refuse_model_revert` was
+        # deleted in QA03, so the stale docstring named nothing.
+        import ast as _ast
+        import re as _re
+        _ladder_tree = _ast.parse((_scripts / "ladder.py").read_text(encoding="utf-8"))
+        _performance_tree = _ast.parse((_scripts / "performance.py").read_text(encoding="utf-8"))
+        self.assertIn("_ladder_module.accept",
+                      (_scripts / "performance.py").read_text(encoding="utf-8"),
+                      "prepare calls ladder.accept")
+        _performance_names = set()
+        for _node in _ast.walk(_performance_tree):
+            if isinstance(_node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                _performance_names.add(_node.name)
+            elif isinstance(_node, _ast.Assign):
+                for _target in _node.targets:
+                    if isinstance(_target, _ast.Name):
+                        _performance_names.add(_target.id)
+        _doc_refs = []
+        for _node in _ast.walk(_ladder_tree):
+            if isinstance(_node, (_ast.Module, _ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                _doc = _ast.get_docstring(_node) or ""
+                for _match in _re.finditer(r"performance\.([A-Za-z_][A-Za-z0-9_]*)", _doc):
+                    _doc_refs.append(_match.group(1))
+        self.assertIn("_string", _doc_refs,
+                      "the scan found the live performance._string doc reference")
+        self.assertEqual([], [_name for _name in _doc_refs if _name not in _performance_names],
+                         "a ladder docstring names a performance name that does not exist: %r" % (_doc_refs,))
+        _revert_doc = ladder.model_revert.__doc__ or ""
+        self.assertNotIn("_refuse_model_revert", _revert_doc,
+                         "model_revert must not name the deleted helper")
+        self.assertIn("`ladder.accept`", _revert_doc,
+                      "model_revert must name ladder.accept, the function prepare actually calls")
+
 
 V4 = "optimal-ultra-ladder-v4"
 V5 = "optimal-ultra-ladder-v5"
