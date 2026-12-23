@@ -84,6 +84,35 @@ t_harness_fake_resume_whole_prompt() {
 
 
 
+t_harness_real_tool_follows_path() {
+  # r5m cycle 2: real_tool must follow the harness PATH (macOS-15 CI puts the
+  # real timeout only in gnubin, prepended to PATH; /usr/bin/timeout does not
+  # exist there). Skip dirs are passed explicitly as args 2..; the finalize
+  # cases pass their own shim dir ($C/toshim, $C/toshim2) so a case shim is
+  # never chosen, while $C/gnubin below is a stand-in for the CI gnubin dir
+  # and is NOT passed as a skip.
+  local_gnubin="$C/gnubin" _shimdir="$C/toshim" got="" rc=0
+  mkdir -p "${local_gnubin:?}" "${_shimdir:?}"
+  printf '#!/bin/bash\nexit 0\n' > "${local_gnubin:?}/timeout"
+  printf '#!/bin/bash\nexit 0\n' > "${_shimdir:?}/timeout"
+  chmod +x "${local_gnubin:?}/timeout" "${_shimdir:?}/timeout"
+  got=$(export PATH="${local_gnubin:?}:/usr/bin:/bin"; real_tool timeout "${_shimdir:?}")
+  check "real_tool follows harness PATH (gnubin timeout)" '[ "$got" = "$local_gnubin/timeout" ]' ""
+  echo "     real_tool follows PATH: got=$got want=$local_gnubin/timeout"
+  got=$(export PATH="${_shimdir:?}:${local_gnubin:?}:/usr/bin:/bin"; real_tool timeout "${_shimdir:?}")
+  check "real_tool skips a listed shim dir first on PATH" '[ "$got" = "$local_gnubin/timeout" ]' ""
+  echo "     real_tool skip shim: got=$got want=$local_gnubin/timeout"
+  mkdir -p "$C/cwdtest"
+  printf '#!/bin/bash\nexit 0\n' > "$C/cwdtest/timeout"
+  chmod +x "$C/cwdtest/timeout"
+  got=$(cd "$C/cwdtest" && export PATH=":/nonexistent-r5m-dir"; real_tool timeout "$C/no-such-tool-dir")
+  check "real_tool empty PATH entry is not cwd" '[ -z "$got" ]' ""
+  echo "     real_tool empty entry: got=[$got]"
+  got=$(export PATH="/nonexistent-r5m-dir"; real_tool timeout "$C/no-such-tool-dir"); rc=$?
+  check "real_tool missing tool prints nothing" '[ -z "$got" ]' ""
+  check "real_tool missing tool returns non-zero" '[ $rc -ne 0 ]' ""
+}
+
 t_harness_newcase_clears_ambient_settings() {
   local callerroot stillfile innerfile innerdir runlog runrc rc rrc leftdirs d v val
   callerroot=$C/callerroot
