@@ -2739,6 +2739,101 @@ class TemplateTests(ControllerCase):
             ladder.accept = real_accept
         self.assertEqual((self.root / "model-perf" / "u1-model-perf.csv").read_bytes(), before)
 
+    def test_advisor_template_does_not_offer_a_level_whose_track_left_a_printed_model(self):
+        """QA10-A4-advisor (r7exh/F-C1a-1): the status Advisor template goes
+        through `ladder.accept` in case 2 then case 1. The latest Advisor
+        run is a v6 run with the v1 models (covering the full v7 Advisor
+        ladder), while the live v7 advisor track already moved to v2 (a
+        seeded policy_migrated transition, as the A0 parity shape does):
+        filling the printed v1 models for any level is refused ("model
+        revert refused": the advisor track already left v1), so case 2
+        must leave every level out and fall through to placeholders --
+        status builds the advisor view even without a current Advisor
+        run -- while every level still offered (the placeholders) must
+        prepare with the fill the docs prescribe (every supported rung, a
+        consultable purpose/complexity). A sentinel refusing every
+        `accept` call must likewise leave the template with placeholders."""
+        v1 = {"terra": "terra-v1", "sol": "sol-v1", "astra": "astra-v1"}
+        v2 = {"terra": "terra-v2", "sol": "sol-v2", "astra": "astra-v2"}
+        engine = Engine(self.root, "u1")
+        rows = []
+        engine._append(rows, "metadata", dict(root=str(engine.root), user_id="u1",
+                                              policy_version=ladder.SIXTH_POLICY_VERSION))
+        engine._append(rows, "session", dict(session="s1", enabled=True,
+                                             generation="gen-v6-advisor", source="explicit"))
+        track = engine._transition_payload("codex", "advisor", None, 0, v1, [0],
+                                           "initial", None, ladder.SIXTH_POLICY_VERSION,
+                                           "medium", "codex-advisor-v6-v1")
+        engine._append(rows, "transition", track)
+        engine._append(rows, "launch", dict(
+            track, run_id="v6-advisor-v1", session="s1", user_id="u1",
+            session_generation="gen-v6-advisor", mode="direct",
+            policy_version=ladder.SIXTH_POLICY_VERSION, models=v1))
+        engine._commit(rows)
+        engine.adopt_policy()
+        # The live v7 advisor track holds v2 (a transition only, no run: the
+        # latest Advisor run -- and so case 2's printed models -- stays v1).
+        available = list(range(len(ladder.track_ladder(performance.POLICY_VERSION, "codex", "advisor"))))
+        with engine._locked() as access:
+            rows = engine._load(access)
+            state = engine._state(rows)
+            retired = state["retired"][("codex", "advisor", None)]
+            step = performance._migrated_step(retired, None, 0, available,
+                                              performance.POLICY_VERSION, "medium")
+            payload = engine._transition_payload("codex", "advisor", None, step, v2, available,
+                                                 "policy_migrated", retired,
+                                                 performance.POLICY_VERSION, "medium",
+                                                 "advisor-live-epoch")
+            engine._append(rows, "transition", payload)
+            engine._commit(rows, access)
+        template = self.ok(self.root, "u1", "s1", "status", "--platform", "codex")["prepare_advisor_template"]
+        _, text = self.body(template)
+        # Every level is left out: case 2 falls through to placeholders, and
+        # the v1 models are no longer prefilled.
+        self.assertIn('"models":{"<family>":"<model id>"}', text)
+        self.assertNotIn(json.dumps(v1, sort_keys=True, separators=(",", ":")), text)
+        self.assertIn('"available_steps":[<supported rung indices>]', text)
+        offered = text.split('"advice_level":"<')[1].split('>"')[0].split("|")
+        self.assertEqual(offered, ["medium", "high", "super_high"])
+        # The placeholder offer itself prepares with a fresh fill.
+        before_fill = (self.root / "model-perf" / "u1-model-perf.csv").read_bytes()
+        for level in offered:
+            filled = json.loads(text.replace("[<supported rung indices>]", "[]")
+                                .replace('"<planning|design|execution>"', '"planning"')
+                                .replace('"<low|medium|high|super_high>"', '"low"')
+                                .replace('"<medium|high|super_high>"', '"%s"' % level)
+                                .replace("<true|false>", "true"))
+            filled["models"] = {"sol": "sol-v2", "astra": "astra-v2"}
+            filled["available_steps"] = available
+            result = self.ok(self.root, "u1", "s1", "prepare", request=filled)
+            self.assertEqual(result["advice_level"], level)
+            self.root.joinpath("model-perf", "u1-model-perf.csv").write_bytes(before_fill)
+        # The refusal this template must not offer: v1 reverts the live track.
+        refused = self.cli(self.root, "u1", "s1", "prepare", request=dict(
+            platform="codex", role="advisor", models=v1, available_steps=available,
+            advice_level="medium", purpose="planning", complexity="low", needed=True))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("model revert refused", refused.stderr)
+        before = (self.root / "model-perf" / "u1-model-perf.csv").read_bytes()
+        real_accept = ladder.accept
+        def refuse_all(*args, **kwargs):
+            raise ValueError("accept sentinel refusal")
+        try:
+            ladder.accept = refuse_all
+            engine = Engine(self.root, "u1")
+            with engine._locked(create=False) as access:
+                rows = engine._load(access)
+            state = engine._state(rows)
+            templates = engine._templates("s1", state, "codex", windows=False, rows=rows)
+            _head, body = self.body(templates["prepare_advisor_template"])
+            refused_body = json.loads(body.replace("[<supported rung indices>]", '"<steps>"')
+                                          .replace("<true|false>", "true"))
+            self.assertEqual(refused_body["models"], {"<family>": "<model id>"})
+            self.assertEqual(refused_body["advice_level"], "<medium|high|super_high>")
+        finally:
+            ladder.accept = real_accept
+        self.assertEqual((self.root / "model-perf" / "u1-model-perf.csv").read_bytes(), before)
+
     def test_executor_template_falls_back_to_placeholders_when_latest_models_cover_no_tier(self):
         """A latest run whose models cover no tier's full ladder (here sol alone) must not be
         prefilled as a partial fill; the template falls back to placeholder models with all tiers."""

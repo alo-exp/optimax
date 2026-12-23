@@ -260,6 +260,66 @@ class LadderTests(unittest.TestCase):
                          (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
         self.assertEqual(ladder.advisor_template([], "codex"),
                          (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        # (2b) Cases 2 and 1 judge the printed models through `ladder.accept`
+        # (QA10-A4-advisor, r7exh/F-C1a-1): a level whose track already left a
+        # printed id (live view) is left out in both cases -- case 2 falls
+        # through to placeholders when every level is left out -- and a
+        # retired track is not judged for a revert (case 2 never judges the
+        # rung for placeholder steps, so a case-1 rung failure falls through
+        # to case 2 with the same models and placeholder steps). Without views the historical coverage checks alone decide
+        # (the run-only assertions above). A view mapped to None cannot be
+        # proved and is left out.
+        retired = dict(platform="codex", role="advisor", tier=None, step=2,
+                       model_id="astra-v1", epoch="retired-epoch",
+                       policy_version=ladder.SIXTH_POLICY_VERSION,
+                       models={"sol": "sol-v1", "astra": "astra-v1"})
+        live_revert = (1, {"sol": "sol-v2", "astra": "astra-v2"},
+                       {"sol": ["sol-v1", "sol-v2"], "astra": ["astra-v1", "astra-v2"]})
+        self.assertEqual(
+            ladder.advisor_template([older_full], "codex", advisor_view=live_revert),
+            (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        self.assertEqual(
+            ladder.advisor_template([older_full], "codex", advisor_view=("retired", retired)),
+            ({"sol": "sol-v1", "astra": "astra-v1"}, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        self.assertEqual(
+            ladder.advisor_template([older_full], "codex", advisor_view=None),
+            (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        self.assertEqual(
+            ladder.advisor_template([run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0])], "codex",
+                                    advisor_view=live_revert),
+            (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        # Case 1 with a retired view: the migrated rung (2) is outside the
+        # printed steps [0], so no level qualifies in case 1; case 2 then
+        # offers the same models with placeholder steps (the rung is never
+        # judged for placeholder steps), which `prepare` accepts with every
+        # supported rung filled.
+        self.assertEqual(
+            ladder.advisor_template([run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0])], "codex",
+                                    advisor_view=("retired", retired)),
+            ({"sol": "sol-v1", "astra": "astra-v1"}, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        self.assertEqual(
+            ladder.advisor_template([run("codex", {"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2])], "codex",
+                                    advisor_view=("retired", retired)),
+            ({"sol": "sol-v1", "astra": "astra-v1"}, [0, 1, 2], "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        # (2c) Every printer calls `ladder.accept` (QA10-A4-advisor): cases 1
+        # and 2 both route the printed models/steps through the one check. A
+        # sentinel that refuses every check must leave both forms with
+        # placeholders; without routing through `accept`, the sentinel is
+        # never called and both forms still offer a level `prepare` would
+        # refuse.
+        _real_accept = ladder.accept
+        def _refuse_all(*args, **kwargs):
+            raise ValueError("accept sentinel refusal")
+        try:
+            ladder.accept = _refuse_all
+            self.assertEqual(ladder.advisor_template(
+                [run("codex", {"sol": "sol-v1"}, [0])], "codex"),
+                (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+            self.assertEqual(
+                ladder.advisor_template([older_full], "codex", advisor_view=live_revert),
+                (placeholder, None, "<medium|high|super_high>", "<low|medium|high|super_high>"))
+        finally:
+            ladder.accept = _real_accept
 
     def test_latest_executor_ladders_are_exact(self):
         expected = {
