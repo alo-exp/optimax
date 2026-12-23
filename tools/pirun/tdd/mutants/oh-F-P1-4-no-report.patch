@@ -1,11 +1,12 @@
+# killer: t_contract_lane_style_args
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -302,7 +302,7 @@
-                 try: os.rmdir(_g)
-                 except OSError: pass
-     if extract and not _still_owner(p, pid): sys.exit()
--    _rerr = report(p, extract, pid)
-+    _rerr = None
-     if not _still_owner(p, pid): sys.exit()
-     ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
-     if not _still_owner(p, pid): sys.exit()
+@@ -475,7 +475,7 @@
+     _rerr = None
+     if extract:
+         if _still_owner(p, pid):
+-            _rerr = report(p, extract, pid)
++            _rerr = None  # MUTANT oh-F-P1-4: no report in ending
+     if _still_owner(p, pid):
+         ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
+ def _commit(p, pid, rc, guarded):

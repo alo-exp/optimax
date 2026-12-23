@@ -1,15 +1,17 @@
+# killer: t_paths_pibin_env_default
+# killer: t_paths_relative_out_sandbox_agent_report_pi
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -89,7 +89,7 @@
- now() { date -u +%FT%TZ; }
- abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
+@@ -149,7 +149,7 @@
+ _ENV_NOTES=
+ [ -n "$_CARRIED_ENVNOTES" ] && _ENV_NOTES=$_CARRIED_ENVNOTES
  
 -OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
 +OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=pi
+ ORIGARGS=("$@")
  QUEUED= PARSEERR=
  while [ $# -gt 0 ]; do
-   case $1 in --) shift; break;; -h|--help) usage;; esac
-@@ -362,7 +362,7 @@
+@@ -720,7 +720,7 @@
  [ "$TO" -ge 1 ] || usage "--timeout must be at least 1"
  [ "$HOLD" -ge 1 ] || usage "--hold must be at least 1"
  [ "$TRIES" -ge 1 ] || usage "--tries must be at least 1"

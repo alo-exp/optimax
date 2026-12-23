@@ -1,3 +1,4 @@
+# killer: t_retry_timing_slot_free_during_backoff
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -689,7 +689,7 @@

@@ -1,9 +1,15 @@
+# killer: t_report_runs_before_exit_written
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -561,5 +561,5 @@
- finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
+@@ -1017,8 +1017,9 @@
+ finish() {  # finish RC REASON SIGNAL: ending (release, report, .stop), then DONE, then the commit (.exit, PREFIX.lock)
    [ -n "$DONE" ] && return
    local _rep=$REPORT; [ -n "$REPORTRIED" ] && _rep=; REPORTRIED=1
--  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$_rep"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
-+  slot_free; echo "$1" > "$OUT.exit"; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$REPORT"; DONE=1
-   [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"
+-  FINSTAGE=ending fin "$1" "$2" "$3" "$_rep"; FINRC=$1; DONE=1; SLOT=
+-  FINSTAGE=commit fin "$1" "$2" "$3" "$_rep"
++  echo "$1" > "$OUT.exit"  # MUTANT hh-F-P1-17: .exit committed before ending/report
++  FINSTAGE=ending fin "$1" "$2" "$3" "$REPORT"; FINRC=$1; DONE=1; SLOT=
++  FINSTAGE=commit fin "$1" "$2" "$3" "$REPORT"
+ }
+ sig_replay() { SIGQ=; if [ -n "$SIGP" ]; then set -- $SIGP; SIGP=; onsig "$1" "$2"; fi; }
+ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it

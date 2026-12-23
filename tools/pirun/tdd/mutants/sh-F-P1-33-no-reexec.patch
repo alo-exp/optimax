@@ -1,10 +1,17 @@
+# killer: t_signal_timing_quit_pipe_when_started_ignored
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -83,4 +83,0 @@
--if [ "${PIRUN_REEXEC:-}" != 1 ]; then
--  PIRUN_REEXEC=1 exec python3 -I -B -c 'import os,signal,sys
+@@ -702,13 +702,6 @@
+ # pass 1's trap are carried in the environment and unset again in pass 2
+ # (above), so pi never sees them. With no --out, pass 1 needs no lock or
+ # watcher and re-execs here as before. Pass 2 skips this block.
+-if [ "$_REEXEC_PASS" = 1 ]; then
+-  if [ -n "$SIGP" ]; then _CARRIED_SIG=$SIGP; fi
+-  PIRUN_REEXEC=1 PIRUN_STARTED="$STARTED" PIRUN_REEXEC_SIG="$_CARRIED_SIG" PIRUN_ENVNOTES="$_ENV_NOTES" exec python3 -I -B -c 'import os,signal,sys
 -for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
 -    if s is not None: signal.signal(s, signal.SIG_DFL)
--os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+-os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "${ORIGARGS[@]}"
 -fi
--unset PIRUN_REEXEC
+ unset _REEXEC_PASS _CARRIED_STARTED _CARRIED_ENVNOTES
+ if [ -n "$_ENV_NOTES" ]; then printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; fi
+ [ -n "$_CARRIED_SIG" ] && SIGP=$_CARRIED_SIG; unset _CARRIED_SIG

@@ -1,5 +1,12 @@
+# killer: t_signal_timing_term_stubborn_child
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -576,1 +576,1 @@
--    kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
-+    wait "$CHILD" 2>/dev/null
+@@ -1030,7 +1030,7 @@
+   if [ -n "$CHILD" ]; then
+     kill -TERM -- -"$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
+     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+-    kill -KILL -- -"$CHILD" 2>/dev/null || kill -KILL "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
++    wait "$CHILD" 2>/dev/null  # MUTANT oh-F-P1-5: no KILL of stubborn child
+   fi
+   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
+ }

@@ -1,3 +1,4 @@
+# killer: t_exit_usr_signals_killed
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -685,1 +685,1 @@

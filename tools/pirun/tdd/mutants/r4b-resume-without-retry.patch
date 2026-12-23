@@ -1,3 +1,4 @@
+# killer: t_resume_not_without_retry_or_hold
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -791,6 +791,7 @@

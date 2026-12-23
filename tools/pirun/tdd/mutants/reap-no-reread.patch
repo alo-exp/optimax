@@ -1,3 +1,4 @@
+# killer: t_slot_timing_reap_rechecks_owner
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -331,14 +331,9 @@

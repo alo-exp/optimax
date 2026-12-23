@@ -1,3 +1,4 @@
+# killer: t_retry_nonmatching_not_retried
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -668,1 +668,1 @@

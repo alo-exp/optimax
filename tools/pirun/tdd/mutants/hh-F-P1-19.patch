@@ -1,3 +1,5 @@
+# killer: t_slot_timing_dead_owner_reclaimed
+# killer: t_slot_timing_pidless_old_slot_reclaimed
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -347,8 +347,8 @@

@@ -1,16 +1,20 @@
+# killer: t_signal_timing_old_watcher_stands_down
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -213,12 +213,7 @@
-         if not os.path.exists(p + ".exit"): put(p + ".exit", "%s\n" % rec.get("exit"))
+@@ -592,14 +592,8 @@
+         release_scan(p, pid, True)
+         _release_dir(p + ".lock", pid, True)
          sys.exit()
-     _rp = rec.get("pid")
+-    _rp = rec.get("pid")
 -    if _rp is not None and int(_rp) != pid: sys.exit()
--    if _rp is None:
+-    if _rp is None or _lock_pid(p) is None:
 -        try:
 -            with open(p + ".lock/pid") as _f: _lp = _f.read().strip()
 -            if _lp.isdigit() and int(_lp) != pid and alive(int(_lp), 1): sys.exit()
 -        except OSError: pass
-+    pass  # MUTANT old-watcher-no-standdown: stand-down checks removed
-     _child = rec.get("child")
+-    _child = rec.get("child")
++    pass  # MUTANT old-watcher-no-standdown: record-pid and lock-pid stand-downs removed
++    _child = None  # MUTANT old-watcher-no-standdown: never stop OUR child; takeover publishes over the rerun
      if not _child:
          try:
+             with open(p + ".child") as _f: _cp = _f.read().split()

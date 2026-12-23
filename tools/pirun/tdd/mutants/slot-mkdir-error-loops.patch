@@ -1,3 +1,4 @@
+# killer: t_slot_mkdir_error_fails_fast
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -491,7 +491,7 @@

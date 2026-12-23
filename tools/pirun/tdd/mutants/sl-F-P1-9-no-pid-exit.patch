@@ -1,3 +1,4 @@
+# killer: t_record_pid_exit_fields
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -180,2 +180,2 @@

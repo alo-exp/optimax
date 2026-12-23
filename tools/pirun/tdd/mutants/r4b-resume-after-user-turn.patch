@@ -1,3 +1,4 @@
+# killer: t_resume_not_after_user_turn_only
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -750,7 +750,7 @@

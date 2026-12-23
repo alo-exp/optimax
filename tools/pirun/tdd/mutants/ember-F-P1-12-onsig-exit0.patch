@@ -1,3 +1,4 @@
+# killer: t_signal_timing_int_hup_exit_gone_free
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
 @@ -578,1 +578,1 @@
