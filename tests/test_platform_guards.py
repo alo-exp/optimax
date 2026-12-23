@@ -281,7 +281,8 @@ class PrintedRootScanTests(unittest.TestCase):
                 text = ast.get_source_segment(source, node)
                 if not any(x in text for x in ('str(self.root)', 'str(root)')):
                     continue
-                if not any(x in text for x in ('argv', 'command', 'reason', '_hostcase.split', '_hostcase.quote')):
+                if not any(x in text for x in ('argv', 'command', 'reason', '_hostcase.split', '_hostcase.quote',
+                                                 '_hostcase.expected_root', '_hostcase.printed_commands')):
                     continue
                 if not any(name == path.name and fragment in text for name, fragment in allowlist):
                     violations.append('%s:%s' % (path.name, node.lineno))
