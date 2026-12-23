@@ -548,6 +548,40 @@ _CHILD_DIALECT_ALLOWED = {
         "the owner rerun hint prints --user raw on both hosts",
     ("test_performance_controller.py", "test_a_ledger_that_is_only_spelled_differently_still_gets_the_plain_remedy"):
         "the owner rerun hint prints --user raw on both hosts",
+    ("test_activation.py", "test_hook_end_to_end_under_isolated_mode"):
+        "activation prints --session/--user raw on both hosts (activation.py:1465, :1800); child activation.py hook text",
+    ("test_activation.py", "test_hook_answers_at_once_when_the_pipe_stays_open_after_a_full_object"):
+        "activation prints --session raw on both hosts (activation.py:1465); child activation.py hook text",
+    ("test_activation_user.py", "test_case_mismatched_env_id_names_the_holder_spelling_in_the_printed_status"):
+        "activation prints --session/--user raw (activation.py:1465, :1815); in-process hook text",
+    ("test_activation_user.py", "test_case_mismatched_env_default_id_names_the_holder_spelling_without_the_source_flag"):
+        "activation prints --session/--user raw (activation.py:1465, :1815); in-process hook text",
+    ("test_activation_user.py", "test_without_a_holder_the_printed_commands_name_the_default_user"):
+        "activation prints --session/--user raw (activation.py:1465, :1800, :1815); in-process hook text",
+    ("test_activation_user.py", "test_two_ledgers_holding_the_session_are_reported_instead_of_using_the_default_owner"):
+        "activation prints --user raw on both hosts (activation.py:1815); in-process hook text",
+    ("test_performance_user.py", "test_no_id_is_one_error_line_that_asks_once_and_gives_the_ready_command"):
+        "error prose, performance.py:4141",
+    ("test_performance_user.py", "test_a_lone_foreign_ledger_with_a_github_id_is_one_continuity_question"):
+        "error prose, performance.py:4141; on --user bob/alice --platform codex is raw (performance.py:4119)",
+    ("test_performance_user.py", "assert_continuity"):
+        "error prose, performance.py:4141",
+    ("test_performance_user.py", "test_with_team_sync_on_the_detected_id_is_used_and_teammate_ledgers_stay_untouched"):
+        "error prose, performance.py:4141",
+    ("test_performance_user.py", "test_auto_in_any_letter_case_asks_when_nothing_is_known"):
+        "error prose, performance.py:4141",
+    ("test_performance_user.py", "test_ready_command"):
+        "activation._WINDOWS and is_windows patched together over both values; --user me is raw on both hosts and the session word uses a _hostcase.quote hole",
+    ("test_performance_user.py", "check_printed_commands_parse_with_performance_py"):
+        "in-process _ready_command text parsed with _hostcase.quote/split, and the windows=False template parsed under an is_windows=False patch; --user bob is raw on both hosts",
+    ("test_performance_user.py", "test_receipt_expectations_under_windows_formatting"):
+        "printer pinned with windows=True and is_windows patched",
+    ("test_performance_user.py", "test_the_printed_receipt_forms_are_accepted_by_receipt_py_for_an_id_with_a_leading_dash"):
+        "argv word after a host-aware split of child output",
+    ("test_platform_guards.py", "test_scan_rejects_a_weak_path_match"):
+        "synthetic source fed to printed_path_findings",
+    ("test_platform_guards.py", "test_scan_ignores_a_weak_match_for_a_non_path_flag"):
+        "synthetic source fed to printed_path_findings",
 }
 
 
@@ -596,7 +630,9 @@ def child_dialect_findings(filename, source, allowed=None):
     (a literal list, a name, an attribute or a call), or `subprocess.check_call`/`call` naming SCRIPT/GUARD/PERFORMANCE.
     In-scope status then spreads from such a function to every same-file function that calls it, transitively, through
     `self`-calls (the enclosing class's methods and its same-file ancestors'), module-level helpers and nested helpers.
-    A call target the scan cannot resolve (a bare name that is no same-file function, import, builtin or module-level
+    A bare name bound only by a nested def (not reassigned, not a parameter) resolves to that def, and a string
+    constant passed only as a keyword of a `subTest(...)` call is a label, never an expectation. A call target
+    the scan cannot resolve (a bare name that is no same-file function, import, builtin or module-level
     alias, a name bound to a variable, a subscript or call used as the callable, or a reader-named method on a
     computed receiver) likewise puts its caller in scope: unreachable evidence fails closed. Other attribute calls
     resolve through the same graph (or not at all); they are never in scope by themselves, since the receiver's type
@@ -622,6 +658,114 @@ def child_dialect_findings(filename, source, allowed=None):
                 visit(child, stack)
 
     visit(tree, ())
+
+    # Nested-def bindings: `nested_of` maps each function to the defs bound directly in its own scope
+    # (a def inside a nested class binds in the class, not the function), and `enclosing_of` chains a
+    # nested def to the function scope that binds its name, so a recursive or sibling call resolves
+    # the same way Python's enclosing scope does. A name that is a parameter, stored or deleted in
+    # its own scope, a class bound there, or declared global/nonlocal is opaque instead.
+    nested_of = {id(f): {} for f in functions}
+    enclosing_of = {}
+    _scope_stack = []
+
+    def _collect_scopes(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing = None
+                for scope in reversed(_scope_stack):
+                    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        enclosing = scope
+                        break
+                enclosing_of[id(child)] = enclosing
+                if _scope_stack and isinstance(_scope_stack[-1], (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    nested_of[id(_scope_stack[-1])].setdefault(child.name, []).append(child)
+                _scope_stack.append(child)
+                _collect_scopes(child)
+                _scope_stack.pop()
+            elif isinstance(child, ast.ClassDef):
+                _scope_stack.append(child)
+                _collect_scopes(child)
+                _scope_stack.pop()
+            else:
+                _collect_scopes(child)
+
+    _collect_scopes(tree)
+
+    # `calls_of` attributes a nested helper's calls to every enclosing function (ast.walk), so the
+    # scope a bare call resolves in is the innermost function containing it, not the attributed one.
+    call_owner = {}
+
+    def _collect_calls(node, stack):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack = stack + (node,)
+        elif isinstance(node, ast.Call) and stack:
+            call_owner[id(node)] = stack[-1]
+        for child in ast.iter_child_nodes(node):
+            _collect_calls(child, stack)
+
+    _collect_calls(tree, ())
+
+    def _parameter_names(function):
+        names = set()
+        arguments = function.args
+        for argument in list(arguments.posonlyargs) + list(arguments.args) + list(arguments.kwonlyargs):
+            names.add(argument.arg)
+        if arguments.vararg:
+            names.add(arguments.vararg.arg)
+        if arguments.kwarg:
+            names.add(arguments.kwarg.arg)
+        return names
+
+    params_of = {id(f): _parameter_names(f) for f in functions}
+    stores_of = {}
+    class_names_of = {}
+    declared_of = {}
+    for function in functions:
+        stores = set()
+        classes = set()
+        declared = set()
+
+        def _walk_own(node, stores=stores, classes=classes, declared=declared):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for part in (list(node.decorator_list) + list(node.args.defaults)
+                             + [d for d in node.args.kw_defaults if d is not None]):
+                    _walk_own(part, stores, classes, declared)
+                return
+            if isinstance(node, ast.ClassDef):
+                classes.add(node.name)
+                for part in (list(node.decorator_list) + list(node.bases)
+                             + [k.value for k in node.keywords]):
+                    _walk_own(part, stores, classes, declared)
+                return
+            if isinstance(node, ast.Lambda):
+                for part in (list(node.args.defaults) + [d for d in node.args.kw_defaults if d is not None]):
+                    _walk_own(part, stores, classes, declared)
+                return
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                stores.add(node.id)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.update(node.names)
+            for child in ast.iter_child_nodes(node):
+                _walk_own(child, stores, classes, declared)
+
+        for stmt in function.body:
+            _walk_own(stmt)
+        stores_of[id(function)] = stores
+        class_names_of[id(function)] = classes
+        declared_of[id(function)] = declared
+
+    def nested_defs_for(function, name):
+        # The nested defs `name` resolves to in `function`'s scope chain, [] when no enclosing scope
+        # binds it by a def alone, or None when some scope binds it opaquely (fail closed).
+        scope = function
+        while scope is not None:
+            if (name in params_of[id(scope)] or name in stores_of[id(scope)]
+                    or name in class_names_of[id(scope)] or name in declared_of[id(scope)]):
+                return None
+            if name in nested_of[id(scope)]:
+                return list(nested_of[id(scope)][name])
+            scope = enclosing_of.get(id(scope))
+        return []
 
     def ancestors(class_node):
         seen = []
@@ -722,7 +866,10 @@ def child_dialect_findings(filename, source, allowed=None):
         target = call.func
         owner = func_class[id(function)]
         if isinstance(target, ast.Name):
-            if target.id in locals_:
+            nested = nested_defs_for(call_owner.get(id(call), function), target.id)
+            if nested:
+                return list(nested)
+            if nested is None or target.id in locals_:
                 return []
             found = list(module_functions.get(target.id, []))
             for candidate in all_by_name.get(target.id, []):
@@ -754,7 +901,10 @@ def child_dialect_findings(filename, source, allowed=None):
         # same-file ancestors above.
         target = call.func
         if isinstance(target, ast.Name):
-            if target.id in locals_:
+            nested = nested_defs_for(call_owner.get(id(call), function), target.id)
+            if nested:
+                return False
+            if nested is None or target.id in locals_:
                 return True
             return (target.id not in module_functions and target.id not in imported
                     and target.id not in assigned and target.id not in dir(builtins))
@@ -826,6 +976,10 @@ def child_dialect_findings(filename, source, allowed=None):
         doc = first.value if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) else None
         for node in nodes:
             if not (isinstance(node, ast.Constant) and isinstance(node.value, str)) or node is doc:
+                continue
+            parent = parents.get(id(node))
+            if (isinstance(parent, ast.keyword) and isinstance(parents.get(id(parent)), ast.Call)
+                    and _child_call_name(parents[id(parent)]) == "subTest"):
                 continue
             for match in _CHILD_FLAG.finditer(node.value):
                 value = match.group(1)
