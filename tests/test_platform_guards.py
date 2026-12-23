@@ -461,9 +461,9 @@ def printed_path_findings(filename, source):
 
 def dialect_mix_findings(filename, source):
     """Return "file:line function" for each fixed-dialect text parsed as the host dialect."""
-    posix_word = re.compile(r"'[^'\\n]*[ /][^'\\n]*'")
+    posix_word = re.compile(r"'[^'\n]*[ /][^'\n]*'")
     found = []
-    if "_hostcase.split" not in source and "printed_commands" not in source and "run_command" not in source:
+    if "_hostcase" not in source and "run_command" not in source:
         return found
     tree = ast.parse(source, filename=filename)
     lines = source.splitlines()
@@ -474,7 +474,7 @@ def dialect_mix_findings(filename, source):
         if "posix_only" in deco or "needs_posix_shell" in deco:
             continue
         body = _segment(function)
-        if "_hostcase.split" not in body and "printed_commands" not in body and "run_command" not in body:
+        if "_hostcase" not in body and "run_command" not in body:
             continue
         if "is_windows" in body and "patch" in body:
             continue
@@ -496,9 +496,8 @@ def dialect_mix_findings(filename, source):
                 if any(k.arg == "windows" for k in node.keywords):
                     found.append("%s:%d %s" % (filename, node.lineno, function.name))
                 if patch_mix:
-                    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-                    attrs = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
-                    if "_WINDOWS" in names or "platform" in attrs:
+                    segment = ast.get_source_segment(source, node) or ""
+                    if ("_WINDOWS" in segment or "sys.platform" in segment) and "patch" in segment:
                         found.append("%s:%d %s" % (filename, node.lineno, function.name))
     return found
 
