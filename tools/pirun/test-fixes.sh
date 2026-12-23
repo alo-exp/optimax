@@ -1958,6 +1958,7 @@ _backdate() { local old; old=$(python3 -I -B -c 'import datetime,sys; print((dat
 _wait_bg() { local bg=$1 n=${2:-100} i=0; while [ $i -lt $n ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done; ! kill -0 "$bg" 2>/dev/null; }
 _wait_exit() { local f=$1 n=${2:-100} i=0; while [ $i -lt $n ] && [ ! -f "$f" ]; do sleep 0.2; i=$((i+1)); done; [ -f "$f" ]; }
 _dead_pid() { local d; sleep 60 & d=$!; echo "$d" >> "$C/pids"; kill "$d" 2>/dev/null; wait "$d" 2>/dev/null; DEADPID=$d; }
+_dead_pid_fast() { local d; sleep 60 & d=$!; echo "$d" >> "$C/pids"; kill -9 "$d" 2>/dev/null; _wait_bg "$d" 50; wait "$d" 2>/dev/null; DEADPID=$d; }
 _no_slots() { local d; for d in "$1"/s*; do [ -e "$d" ] && return 1; done; return 0; }
 _stop_bg() { local pfx=$1 bg=$2 pp; pp=$(field "$pfx" pid 2>/dev/null); if [ -n "$pp" ]; then echo "$pp" >> "$C/pids"; kill -TERM "$pp" 2>/dev/null; else kill -TERM "$bg" 2>/dev/null; fi; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; }
 
@@ -2237,16 +2238,48 @@ t_doc_reap_guard() {
 
 
 t_slot_timing_stale_guard_cleared() {
-  local bg rc
-  _dead_pid
+  # r5r cycle B: decide inside a short outcome window and print the checks
+  # before any long cleanup wait, so under the mutant this FAILs well within
+  # the gate's 60 s alarm even on a loaded host (the old _wait_bg 100 +
+  # _stop_bg tail before the first check() could stretch past 60 s). Same
+  # assertions: exit 0, no .reap.* left, no s* left.
+  local bg rc cleared i
+  # Guard backdated 20 s (not 60): reap() only clears a guard older than
+  # PISLOTGRACE (5 s default), so 20 s is stale at the first read on every
+  # path. Backdating 60 s raced reap's first-read decide against the slot
+  # pid's own age under load (r5r B): when the slot read as young, reap
+  # returned before the guard, and the expired guard then fed unbounded
+  # lk()/slot_take polling that could pass the gate alarm with no FAIL line.
+  _dead_pid_fast
   mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
   _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
-  mkdir -p "$PISLOTS/.reap.s1"; _backdate "$PISLOTS/.reap.s1" 60
-  PIHARDCAP=1 runp --prompt finish >"$C/run.log" 2>&1 &
+  mkdir -p "$PISLOTS/.reap.s1"; _backdate "$PISLOTS/.reap.s1" 20
+  rm -f "$FAKELOG"
+  # </dev/null keeps the case subshell's capture pipe from being held by
+  # the background pirun/watcher if the gate alarm kills this shell first
+  # (r5r B: main() reads the subshell through a pipe; a surviving bg job
+  # inheriting it stalls the read for its full lifetime). Same redirect
+  # shape as every other runp & spawn in this file.
+  # 25 polls x 0.2 s ~ 5 s: HEAD clears the stale guard within a couple of
+  # PIWAIT=1 slot_take iterations; the mutant never clears it, so the FAILs
+  # below print well inside the gate alarm even if polls stretch under load.
+  PIHARDCAP=1 runp --prompt finish >"$C/run.log" 2>&1 </dev/null &
   bg=$!; echo "$bg" >> "$C/pids"
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
-  check "stale guard: exit 0 within 20s" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+  cleared=0; i=0
+  while [ $i -lt 25 ]; do
+    if [ ! -e "$PISLOTS/.reap.s1" ] && [ ! -d "$PISLOTS/s1" ]; then cleared=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  check "stale guard: stale guard and slot cleared promptly" '[ "$cleared" = 1 ]' "$C/out"
   check "stale guard: no .reap.* left in slots" '[ -z "$(ls -d $PISLOTS/.reap.* 2>/dev/null)" ]' "$C/out"
+  if [ "$cleared" = 1 ]; then
+    if ! _wait_bg "$bg" 50; then _stop_bg "$C/out" "$bg"; fi
+    wait "$bg" 2>/dev/null; rc=$?
+  else
+    _stop_bg "$C/out" "$bg"; rc=$?
+  fi
+  check "stale guard: exit 0 within 20s" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
   check "stale guard: no s* left" '_no_slots "$PISLOTS"' "$C/out"
 }
 
@@ -2265,7 +2298,7 @@ for _a in "\$@"; do
         "\$_real" "\$@"
         : > "$C/catgate.done"
         _n=0
-        while [ ! -e "$C/catgate.go" ] && [ \$_n -lt 100 ]; do sleep 0.2; _n=\$((_n+1)); done
+        while [ ! -e "$C/catgate.go" ] && [ \$_n -lt 25 ]; do sleep 0.2; _n=\$((_n+1)); done
         exit 0
       fi
       ;;
@@ -2274,22 +2307,25 @@ done
 exec "\$_real" "\$@"
 EOSC4
   chmod +x "$C/shim/cat"
-  _dead_pid
+  _dead_pid_fast
   mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
   _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
   rm -f "$FAKELOG" "$C/catgate.done" "$C/catgate.go"
-  PATH="$C/shim:$PATH" PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
+  PATH="$C/shim:$PATH" PIHARDCAP=1 runp --timeout 30 --prompt finish >"$C/run.log" 2>&1 </dev/null &
   bg=$!; echo "$bg" >> "$C/pids"
-  i=0; while [ $i -lt 100 ] && [ ! -e "$C/catgate.done" ]; do sleep 0.2; i=$((i+1)); done
+  i=0; while [ $i -lt 50 ] && [ ! -e "$C/catgate.done" ]; do sleep 0.2; i=$((i+1)); done
   check "recheck: cat gate hit (first pid read)" '[ -e "$C/catgate.done" ]' "$C/out"
   sleep 600 & sleeper=$!; echo "$sleeper" >> "$C/pids"
   rm -rf "$PISLOTS/s1"; mkdir "$PISLOTS/s1"; printf '%s\n' "$sleeper" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
   : > "$C/catgate.go"
+  # r5r cycle B: the kept/removal decision is due within a couple of
+  # slot_take iterations (PIWAIT=1); poll briefly, print the check, and only
+  # then do cleanup waits, so the mutant FAIL prints well within 60 s.
   kept=1; i=0
-  while [ $i -lt 15 ]; do if [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" != "$sleeper" ] || [ -e "$FAKELOG" ]; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
+  while [ $i -lt 25 ]; do if [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" != "$sleeper" ] || [ -e "$FAKELOG" ]; then kept=0; break; fi; sleep 0.2; i=$((i+1)); done
   check "recheck: re-made s1 kept (sleeper pid) and pi not started after 3s" '[ "$kept" = 1 ] && [ "$(cat $PISLOTS/s1/pid 2>/dev/null)" = "$sleeper" ] && [ ! -e "$FAKELOG" ]' "$C/out"
   kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
   check "recheck: completes exit 0 after sleeper killed" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
 }
 
