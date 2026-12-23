@@ -93,6 +93,12 @@
 # PIBIN is the default for --pi (else "pi" on PATH). Exits with the run's exit code; 2 on a usage error.
 # PIREPORTTO (default 300) is the most seconds the --report extract may run; past it the extract and its
 # process group are killed and .stop gets report_error.
+# Numeric env vars (PIWAIT, the pool and CPU vars, PIHARDCAP, PIREPORTTO, PISLOTGRACE, PIMAXRESUME) must
+# be a whole number of at most 9 digits after removing leading zeros ("08" is 8, "0" is 0); unset or empty
+# still means the default. Bad values: refuse-group vars (PIWAIT, PIPOOLSTART, PIPOOLMAX, PIPOOLSTEP,
+# PIPOOLIDLE, PICPUHI, PICPULO, PICPUWIN, PICPUSTEP, PISTARTS, PIHARDCAP) are a usage error with exit 2
+# before any slot is taken; default-group vars (PIREPORTTO, PISLOTGRACE, PIMAXRESUME) use the default and
+# write one note line to PREFIX.model. Below-1 handling is unchanged per var (see README Environment).
 
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
@@ -106,6 +112,42 @@ _REEXEC_PASS=2; [ "${PIRUN_REEXEC:-}" = 1 ] || _REEXEC_PASS=1
 _CARRIED_STARTED=${PIRUN_STARTED:-}
 _CARRIED_SIG=${PIRUN_REEXEC_SIG:-}
 unset PIRUN_REEXEC PIRUN_STARTED PIRUN_REEXEC_SIG
+_CARRIED_ENVNOTES=${PIRUN_ENVNOTES:-}
+unset PIRUN_ENVNOTES
+# env_num NAME DEFAULT POLICY: validate NAME as a whole number of at most 9
+# digits (leading zeros are base 10; after stripping them "0" is 0, and a
+# value with more than 9 significant digits is bad). The value is read by
+# indirection and the canonical number (no leading zeros) is stored back in
+# NAME. POLICY refuse: a bad value is a usage error, exit 2. POLICY default:
+# a bad value uses DEFAULT and NAME plus a note line is appended to
+# _ENV_NOTES (for pass 1, _CARRIED_ENVNOTES carries it across the re-exec;
+# it is written to PREFIX.model only after the watcher has cleared the old
+# record, and the carried var is unset again in pass 2, so pi never sees it).
+# An unset or empty NAME still means DEFAULT and never notes. What a value
+# of 0 does is the caller's business, applied right after this call as today.
+env_num_good() { # env_num_good VALUE: true when VALUE is 1-9 digits after removing leading zeros ("0"/"000" are 0)
+  local _v=$1 _s
+  case $_v in ''|*[!0-9]*) return 1;; esac
+  _s=${_v#"${_v%%[!0]*}"}; [ -n "$_s" ] || _s=0
+  [ "${#_s}" -le 9 ]
+}
+env_num() { # env_num NAME DEFAULT POLICY
+  local _name=$1 _def=$2 _pol=$3 _raw _s _q
+  _raw=${!_name:-}
+  if [ -z "$_raw" ]; then eval "$_name=\$_def"; return 0; fi
+  if ! env_num_good "$_raw"; then
+    if [ "$_pol" = refuse ]; then usage "$_name must be a whole number of at most 9 digits"; fi
+    eval "$_name=\$_def"
+    printf -v _q '%q' "$_raw"
+    _ENV_NOTES="${_ENV_NOTES:+$_ENV_NOTES
+}$_name=$_q is not a whole number of at most 9 digits: using $_def $(now)"
+    return 0
+  fi
+  _s=${_raw#"${_raw%%[!0]*}"}; [ -n "$_s" ] || _s=0
+  eval "$_name=\$_s"
+}
+_ENV_NOTES=
+[ -n "$_CARRIED_ENVNOTES" ] && _ENV_NOTES=$_CARRIED_ENVNOTES
 
 OUT= TO= SB= WD= AD= MODEL= TH= PROMPT= HAVEPROMPT= REPORT= RETRY= HOLDON= TRIES=4 WAIT=120 HOLD=300 HOLDPAD=15 MAXHOLD=7200 PIBIN=${PIBIN:-pi}
 ORIGARGS=("$@")
@@ -637,10 +679,8 @@ if [ -n "$OUT" ]; then
   fi
   REPORT=$(abs "$REPORT")
   if [ "$_REEXEC_PASS" = 1 ]; then
-  case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
-  [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
-  case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
-  export PISLOTGRACE
+  env_num PIREPORTTO 300 default; [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
+  env_num PISLOTGRACE 5 default; export PISLOTGRACE
   echo $$ > "$OUT.lock/pid"
   # SIGKILL watcher: started right after writing the lock pid, before anything
   # else. The watcher parent clears the previous run's records and only then
@@ -664,12 +704,13 @@ fi
 # watcher and re-execs here as before. Pass 2 skips this block.
 if [ "$_REEXEC_PASS" = 1 ]; then
   if [ -n "$SIGP" ]; then _CARRIED_SIG=$SIGP; fi
-  PIRUN_REEXEC=1 PIRUN_STARTED="$STARTED" PIRUN_REEXEC_SIG="$_CARRIED_SIG" exec python3 -I -B -c 'import os,signal,sys
+  PIRUN_REEXEC=1 PIRUN_STARTED="$STARTED" PIRUN_REEXEC_SIG="$_CARRIED_SIG" PIRUN_ENVNOTES="$_ENV_NOTES" exec python3 -I -B -c 'import os,signal,sys
 for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
     if s is not None: signal.signal(s, signal.SIG_DFL)
 os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "${ORIGARGS[@]}"
 fi
-unset _REEXEC_PASS _CARRIED_STARTED
+unset _REEXEC_PASS _CARRIED_STARTED _CARRIED_ENVNOTES
+if [ -n "$_ENV_NOTES" ]; then printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; fi
 [ -n "$_CARRIED_SIG" ] && SIGP=$_CARRIED_SIG; unset _CARRIED_SIG
 if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
@@ -695,17 +736,19 @@ fi
 PISLOTS=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}")
 PISTATE=$(abs "${PISTATE:-$HOME/.local/state/pirun}")
 mkdir -p "$PISTATE" 2>/dev/null || { echo "pirun: cannot create state dir $PISTATE" > "$OUT.stderr"; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; }
-PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLSTEP:-300}; PIPOOLIDLE=${PIPOOLIDLE:-3600}
-PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
-for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
-  case ${!v} in ''|*[!0-9]*) usage "$v must be a whole number";; esac; done
-for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do eval "$v=\$((10#\$$v))"; done
+for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS PIWAIT; do
+  case $v in
+    PIPOOLSTART) env_num "$v" 3 refuse;; PIPOOLMAX) env_num "$v" 12 refuse;;
+    PIPOOLSTEP) env_num "$v" 300 refuse;; PIPOOLIDLE) env_num "$v" 3600 refuse;;
+    PICPUHI) env_num "$v" 80 refuse;; PICPULO) env_num "$v" 70 refuse;;
+    PICPUWIN) env_num "$v" 180 refuse;; PICPUSTEP) env_num "$v" 15 refuse;;
+    PISTARTS) env_num "$v" 2 refuse;; PIWAIT) env_num "$v" 20 refuse;;
+  esac
+done
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
 [ "$PISTARTS" -ge 1 ] || PISTARTS=1
-PIWAIT=${PIWAIT:-20}; case $PIWAIT in ''|*[!0-9]*) usage "PIWAIT must be a whole number";; esac; eval "PIWAIT=\$((10#\$PIWAIT))"; [ "$PIWAIT" -ge 1 ] || PIWAIT=1
-case ${PIHARDCAP:-} in *[!0-9]*) PIHARDCAP=;; esac
-[ -n "${PIHARDCAP:-}" ] && eval "PIHARDCAP=\$((10#\$PIHARDCAP))"
-[ -z "${PIHARDCAP:-}" ] || [ "$PIHARDCAP" -ge 1 ] || PIHARDCAP=1
+[ "$PIWAIT" -ge 1 ] || PIWAIT=1
+if [ -n "${PIHARDCAP:-}" ]; then env_num PIHARDCAP 0 refuse; [ "$PIHARDCAP" -ge 1 ] || PIHARDCAP=1; fi
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
   local m=${1#omniroute/} pat pool
   if [ -n "${PIPOOLS:-}" ] && [ -r "$PIPOOLS" ]; then
@@ -1009,8 +1052,9 @@ LPATH=$PATH
 fp() { if git -C "$WD" rev-parse --git-dir > /dev/null 2>&1; then { git -C "$WD" rev-parse HEAD; git -C "$WD" status --porcelain; } 2>/dev/null | cksum; else echo none; fi; }
 SESS=${PISESSROOT:-$AD/pirun-sessions}/$(basename "$OUT")-$(printf '%s' "$OUT" | cksum | cut -d" " -f1)   # under the agent dir: lane sandboxes can write there
 mkdir -p "$(dirname "$SESS")" 2>/dev/null
-RESUMES=0 NEXT=fresh FPEND= PIMAXRESUME=${PIMAXRESUME:-2}
-case $PIMAXRESUME in ''|*[!0-9]*) PIMAXRESUME=2;; *) PIMAXRESUME=$(printf '%s' "$PIMAXRESUME" | sed 's/^0*//'); [ -n "$PIMAXRESUME" ] || PIMAXRESUME=0;; esac
+RESUMES=0 NEXT=fresh FPEND=
+env_num PIMAXRESUME 2 default
+[ -n "$_ENV_NOTES" ] && { printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; }
 CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
 while :; do
   rec running $k "" "" "$HOLDS" "$HELD"

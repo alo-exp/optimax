@@ -178,6 +178,33 @@ A usage failure with `--out` writes `.stop` with reason `launch-failed` and `.ex
 
 Relative `PISLOTS`, `PISTATE`, `PIHOLDS`, `PISESSROOT` and `PIHEAVYDIR` are taken from the caller's directory (the directory `pirun` was started in), not from `--cwd`. `PICPUCMD` runs in `--cwd`.
 
+
+## Environment
+
+Numeric environment variables must be a whole number of at most 9 digits after removing leading zeros, so `08` is 8 and `0` is 0; anything else (`abc`, `1x`, `-1`, `1.5`, ` 1`, a 20-digit number) is a bad value. An unset or empty variable still means its default. What 0 does is in the table.
+
+| Variable | Default | Policy | Value below 1 |
+|---|---|---|---|
+| `PIWAIT` | 20 | refuse with exit 2 | counts as 1 |
+| `PIPOOLSTART` | 3 | refuse with exit 2 | counts as 1 |
+| `PIPOOLMAX` | 12 | refuse with exit 2 | below `PIPOOLSTART` becomes `PIPOOLSTART` |
+| `PIPOOLSTEP` | 300 | refuse with exit 2 | used as given (0) |
+| `PIPOOLIDLE` | 3600 | refuse with exit 2 | used as given (0) |
+| `PICPUHI` | 80 | refuse with exit 2 | used as given (0) |
+| `PICPULO` | 70 | refuse with exit 2 | used as given (0) |
+| `PICPUWIN` | 180 | refuse with exit 2 | used as given (0) |
+| `PICPUSTEP` | 15 | refuse with exit 2 | used as given (0) |
+| `PISTARTS` | 2 | refuse with exit 2 | counts as 1 |
+| `PIHARDCAP` | (none) | refuse with exit 2 | counts as 1 |
+| `PIREPORTTO` | 300 | default with a note in `PREFIX.model` | 0 gives 300 |
+| `PISLOTGRACE` | 5 | default with a note in `PREFIX.model` | stays 0 |
+| `PIMAXRESUME` | 2 | default with a note in `PREFIX.model` | stays 0 |
+| `PIHOLDDEFAULT` | 1 | flag: 0 is off | 0 turns it off |
+| `PIRESUME` | 1 | flag: 0 is off | 0 turns it off |
+| `PILEAN` | 1 | flag: 0 is off | 0 turns it off |
+
+Refuse means a bad value is a usage error before any slot is taken: `<NAME> must be a whole number of at most 9 digits`, exit 2. Default with a note means a bad value uses the default and writes one line to `PREFIX.model`: `<NAME>=<value> is not a whole number of at most 9 digits: using <default> <time>`, with `<value>` printed by `printf %q`. Flag means 0 turns it off and any other value leaves it on; flags are not number-checked.
+
 ## Install and test
 
 ```bash
