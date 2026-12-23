@@ -58,9 +58,9 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 | `PREFIX.lock` | Lock directory. One `pirun` runs per `--out`. |
 | `PREFIX.child`, if present | A file `pirun` writes with pirun's pid and pi's pid, written when pi starts and emptied when it ends. The watcher uses it if the running `.stop` record has no child yet. |
 
-`.exit` and `.stop` are written on every ending. `TERM` `INT` `HUP` `QUIT` `USR1` `USR2` `ALRM` `PIPE` are trapped. `INT` and `QUIT` are handled even when pirun started with them ignored (bash ignores them for jobs started with `&`): pirun re-execs once with `INT` and `QUIT` reset to default, and `PIPE` and `XFSZ` are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example `HUP` under nohup, or `TERM`). `XFSZ` is reset but not trapped, so a pirun killed by it is recorded by the watcher as 137, killed, KILL. For any of these signals, pirun sends `TERM` to pi's process group, then pi is killed after 10 seconds if it has not stopped. When pi ends, pirun also sends `TERM` to anything pi left running in its process group, and `KILL` 2 seconds later. A detached watcher writes `.exit` and `.stop` if `pirun` itself is killed with `SIGKILL`. It also stops pi in that case: it sends `TERM` to pi and kills it after 10 seconds, the same grace as above.
+.exit and .stop are written on every ending. `HUP` `INT` `QUIT` `ABRT` `PIPE` `ALRM` `TERM` `XCPU` `XFSZ` `VTALRM` `PROF` `USR1` `USR2` are trapped. `INT` and `QUIT` are handled even when pirun started with them ignored (bash ignores them for jobs started with `&`): pirun re-execs once with `INT` and `QUIT` reset to default, and `PIPE` and `XFSZ` are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example `HUP` under nohup, or `TERM`). The fault signals `ILL` `TRAP` `EMT` `FPE` `BUS` `SEGV` `SYS` are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals `TSTP` `TTIN` `TTOU` and the discard signals `URG` `CONT` `CHLD` `IO` `WINCH` `INFO` also take the default action: the run stops or carries on and is not ended. For any of these signals, pirun sends `TERM` to pi's process group, then pi is killed after 10 seconds if it has not stopped. When pi ends, pirun also sends `TERM` to anything pi left running in its process group, and `KILL` 2 seconds later. A detached watcher writes `.exit` and `.stop` if `pirun` itself is killed with `SIGKILL`. It also stops pi in that case: it sends `TERM` to pi and kills it after 10 seconds, the same grace as above.
 
-`.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written.
+`.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written. The exception is a pirun killed by a fault signal or by `KILL`: it has no exit code of its own, and the watcher writes 137 instead.
 
 The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`.
 
@@ -75,7 +75,7 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | `error` | Pi failed with no model stop reason above. | pi's exit code |
 | `timeout` | The timeout fired: 124 or 137 once the bound is reached (elapsed at least the timeout). | 124, or 137 if killed at the bound |
 | `launch-failed` | Pi never started: 65, 71, 125, 126 or 127 with no events written. The same codes after pi wrote events are `error`. | 65, 71, 125, 126 or 127 |
-| `killed` | A signal ended the run: 128 plus a signal number (129 to 159). The signal name is in `signal`. Other codes give `error`. | 128 plus the signal number, or 137 for `SIGKILL` |
+| `killed` | A trapped signal ended the run: 128 plus a signal number (129 to 159). The signal name is in `signal`. A pirun killed by a fault signal or by `KILL` is recorded as 137, killed, KILL by the watcher. Other codes give `error`. | 128 plus the signal number, or 137 for a fault signal or `SIGKILL` |
 | `quota-exhausted` | A quota reset is beyond the hold budget. | 75 |
 | `capacity-exhausted` | The hold budget is used up. | 75 |
 
@@ -94,7 +94,7 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created, or a lock that cannot be taken at all because its dir cannot be made), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
 | 126 | Launch failed (the command exists but cannot run). |
 | 127 | Pi not found. This is also `launch-failed`. |
-| 137 | Killed with `SIGKILL`, or killed at the timeout bound. |
+| 137 | Killed by `SIGKILL` or by a fault signal (the watcher records it; pirun has no exit code of its own), or killed at the timeout bound. |
 
 Other codes pass through from pi. A signal gives 128 plus the signal number.
 

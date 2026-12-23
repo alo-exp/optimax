@@ -17,7 +17,7 @@
 #   PREFIX.exit          the exit code, written last, so its presence means everything else is in place
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
-# .exit and .stop are written on every ending: TERM INT HUP QUIT USR1 USR2 ALRM PIPE are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). XFSZ is reset but not trapped, so a pirun killed by XFSZ is recorded by the watcher as 137, killed, KILL. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL.
+# .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137.
 #
 # --retry-on ERE: when the events of a try match ERE (e.g. '"finalError":"503') and tries are left, the try's events
 # are kept as PREFIX.try<k>.events.jsonl and pirun retries after a backoff (default 4 tries, 120 s, doubling).
@@ -159,7 +159,11 @@ def report(p, extract, pid=None):
     try:
         try:
             with open(tmp, "w") as out:
-                proc = subprocess.Popen([sys.executable, "-I", "-B", extract, ev], stdout=out, start_new_session=True)
+                def _reset_sigs():
+                    for _n in os.environ.get("PIRUN_SIGTAB_ALL", "").split():
+                        try: signal.signal(getattr(signal, "SIG" + _n), signal.SIG_DFL)
+                        except (AttributeError, OSError, ValueError): pass
+                proc = subprocess.Popen([sys.executable, "-I", "-B", extract, ev], stdout=out, start_new_session=True, preexec_fn=_reset_sigs)
                 try:
                     rc = proc.wait(timeout=limit)
                 except subprocess.TimeoutExpired:
@@ -239,7 +243,9 @@ if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
         "child": int(child) if child else None, "slot": slot or None,
         "holds": int(holds or 0), "held_secs": int(held or 0)}) + "\n")
 elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
-    signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    for _n in os.environ.get("PIRUN_IGNORE_SIGS", "").split():
+        try: signal.signal(getattr(signal, "SIG" + _n), signal.SIG_IGN)
+        except (AttributeError, OSError, ValueError): pass
     pid, started, rc, reason, sig, tries, holds, held, extract = sys.argv[3:12]
     if extract and not _still_owner(p, pid): sys.exit()
     _rerr = report(p, extract, pid)
@@ -322,12 +328,17 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             try: os.remove(_etmp)
             except OSError: pass
 '
-STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
-rec() { python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
-usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
-trap '[ -n "$SIGP" ] || SIGP="TERM 15"' TERM; trap '[ -n "$SIGP" ] || SIGP="INT 2"' INT; trap '[ -n "$SIGP" ] || SIGP="HUP 1"' HUP
-trap '[ -n "$SIGP" ] || SIGP="QUIT 3"' QUIT; trap '[ -n "$SIGP" ] || SIGP="USR1 30"' USR1; trap '[ -n "$SIGP" ] || SIGP="USR2 31"' USR2
-trap '[ -n "$SIGP" ] || SIGP="ALRM 14"' ALRM; trap '[ -n "$SIGP" ] || SIGP="PIPE 13"' PIPE
+SIGTAB_TERM="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
+SIGTAB_FAULT="ILL TRAP EMT FPE BUS SEGV SYS"
+SIGTAB_STOP="TSTP TTIN TTOU"
+SIGTAB_DISCARD="URG CONT CHLD IO WINCH INFO"
+SIGTAB_ALL="$SIGTAB_TERM $SIGTAB_FAULT $SIGTAB_STOP $SIGTAB_DISCARD KILL STOP"
+export PIRUN_SIGTAB_ALL="$SIGTAB_ALL"
+sig_num() { kill -l "$1" 2>/dev/null; }
+STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+rec() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
+usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; DONEFLAG=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
+for _s in $SIGTAB_TERM; do trap "[ -n \"\$SIGP\" ] || SIGP=\"$_s \$(sig_num $_s)\"" "$_s"; done
 
 # Reused --out (D5): make OUT absolute, check its directory, take the lock, clear the earlier run's per-run
 # outputs, and only then validate. A validation failure with the lock held writes .stderr/.stop/.exit 2 and
@@ -336,11 +347,11 @@ QUEUED=
 if [ -n "$OUT" ]; then
   OUT=$(abs "$OUT")
   QUEUED=1
-  [ -d "$(dirname "$OUT")" ] || { echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; trap - EXIT; exit 125; }
+  [ -d "$(dirname "$OUT")" ] || { echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
   if ! mkdir "$OUT.lock" 2>/dev/null; then
     _p=$(cat "$OUT.lock/pid" 2>/dev/null)
-    if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; QUEUED=; trap - EXIT; exit 125; fi
-    rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; trap - EXIT; exit 125; }
+    if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; fi
+    rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
   fi
   echo $$ > "$OUT.lock/pid"
   rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT".report.md.*.tmp "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
@@ -377,7 +388,7 @@ fi
 
 PISLOTS=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}")
 PISTATE=$(abs "${PISTATE:-$HOME/.local/state/pirun}")
-mkdir -p "$PISTATE" 2>/dev/null || { echo "pirun: cannot create state dir $PISTATE" > "$OUT.stderr"; rec ended 125 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 125 > "$OUT.exit"; trap - EXIT; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; exit 125; }
+mkdir -p "$PISTATE" 2>/dev/null || { echo "pirun: cannot create state dir $PISTATE" > "$OUT.stderr"; DONEFLAG=1; rec ended 125 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 125 > "$OUT.exit"; trap - EXIT; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; exit 125; }
 PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLSTEP:-300}; PIPOOLIDLE=${PIPOOLIDLE:-3600}
 PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
@@ -669,7 +680,7 @@ finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .ex
 sig_replay() { SIGQ=; if [ -n "$SIGP" ]; then set -- $SIGP; SIGP=; onsig "$1" "$2"; fi; }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
   if [ -n "$SIGQ" ]; then [ -n "$SIGP" ] || SIGP="$1 $2"; return 0; fi
-  trap '' TERM INT HUP QUIT USR1 USR2 ALRM PIPE
+  [ -n "$ONRUN" ] && return 0; ONRUN=1
   [ -n "$HSTART" ] && held_add
   [ -n "$BG" ] && kill $BG 2>/dev/null
   if [ -z "$CHILD" ] && [ -n "$INGAP" ] && [ "$!" != "$SPAWNPREV" ]; then CHILD=$!; fi
@@ -684,10 +695,8 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
   [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/cpu.lock"
   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
-trap 'onsig TERM 15' TERM; trap 'onsig INT 2' INT; trap 'onsig HUP 1' HUP
-trap 'onsig QUIT 3' QUIT; trap 'onsig USR1 30' USR1; trap 'onsig USR2 31' USR2
-trap 'onsig ALRM 14' ALRM; trap 'onsig PIPE 13' PIPE
-trap 'rc=$?; [ -z "$DONE" ] && finish $rc error ""' EXIT
+for _s in $SIGTAB_TERM; do trap "onsig $_s $(sig_num $_s)" "$_s"; done
+trap 'rc=$?; [ -n "$DONE$DONEFLAG" ] && finish $rc error ""' EXIT
 sig_replay
 
 rec running 1 "" "" "$HOLDS" "$HELD"
