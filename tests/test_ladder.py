@@ -860,6 +860,25 @@ class LadderTests(unittest.TestCase):
             self.assertEqual(engine.path.read_bytes(), before,
                              "a refused accept writes nothing")
 
+        # QA03-A2-callers structural anchor (r8e0/F-C1b-1, ADV-R9 section
+        # 2 A2): the current-id rule lives only in `ladder.track_view`.
+        # Neither `performance.py` nor `dispatch_guard.py` may keep its
+        # own `else ids[-1]` / `else _ids[-1]` copy (advisor view, status
+        # Executor track_views, prepare, and the dead
+        # `_refuse_model_revert`), and the dead helper is gone.
+        _scripts = Path(__file__).resolve().parents[1] / "skills" / "optimax" / "scripts"
+        _offenders = []
+        for _name in ("performance.py", "dispatch_guard.py"):
+            _text = (_scripts / _name).read_text(encoding="utf-8")
+            for _lineno, _line in enumerate(_text.splitlines(), 1):
+                if "else ids[-1]" in _line or "else _ids[-1]" in _line:
+                    _offenders.append("%s:%d: %s" % (_name, _lineno, _line.strip()))
+        self.assertEqual([], _offenders,
+                         "a current-id copy remains outside ladder.track_view")
+        self.assertIn("track_view(", (_scripts / "performance.py").read_text(encoding="utf-8"))
+        self.assertFalse(hasattr(_perf.Engine, "_refuse_model_revert"),
+                         "the dead _refuse_model_revert copy is deleted")
+
 
 V4 = "optimal-ultra-ladder-v4"
 V5 = "optimal-ultra-ladder-v5"
