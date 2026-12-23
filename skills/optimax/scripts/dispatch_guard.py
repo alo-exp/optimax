@@ -148,11 +148,11 @@ import time
 sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir
 
 try:
-    from .ladder import POLICY_VERSION, accept, executor_template, family_history
+    from .ladder import POLICY_VERSION, accept, executor_template, track_view
     from .run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from ladder import POLICY_VERSION, accept, executor_template, family_history
+    from ladder import POLICY_VERSION, accept, executor_template, track_view
     from run_identity import RUN_ID as _RUN_ID, TASK_TOKEN as _TASK_TOKEN, abandoned_target, model_key, normalize_effort
 
 _VERSION = "0.7.6"
@@ -783,49 +783,31 @@ def _record_row(result, platform, tier, data):
     """Record one Executor launch/transition row's ids in the scan's revert view.
 
     Appends the row payload itself (text order = oldest first), so the view
-    feeds `ladder.family_history` -- the one history `prepare` reads (via
-    `performance._family_model_ids`) -- over exactly the parsed rows, instead
-    of a second hand-rolled copy of its models-map/`model_id` rule. The
-    derived `(current ids, history)` entries are built once at the end of
-    `_scan` (see `_history_view`), not per row, so the scan stays linear."""
+    feeds `ladder.track_view` -- the one current-id/history rule `prepare`
+    reads (via `performance._family_model_ids`) -- over exactly the parsed
+    rows, instead of a second hand-rolled copy of its models-map/`model_id`
+    rule. The derived `(current ids, history)` entries are built once at the
+    end of `_scan` (see `_history_view`), not per row, so the scan stays
+    linear."""
     result.payloads.setdefault((platform, tier), []).append(data)
 
 
 def _history_view(platform, tier, payloads):
     """`(current ids, history)` for one track over its scanned payloads, or None.
 
-    The history is `ladder.family_history` over exactly those payloads, for
-    every family any of them stored; the current id is the track family's
-    `model_id` of the last row carrying one (the stored spelling), else the
-    family's last stored id -- the same view `prepare` builds for its check."""
+    The one `ladder.track_view` rule over exactly those payloads, judged
+    at its last scanned row: a non-track family's current id is its last
+    stored id, never its last own-family row's, so the guard offers no
+    tier `prepare` would refuse as a revert."""
     if not payloads:
         return None
-    families = set()
-    for data in payloads:
-        if not isinstance(data, dict):
-            continue
-        stored = data.get("models")
-        if isinstance(stored, dict):
-            families.update(stored)
-        if isinstance(data.get("family"), str):
-            families.add(data["family"])
-    current_ids, history = {}, {}
-    key = (platform, "executor", tier)
-    for family in families:
-        ids = family_history(payloads, key, family)
-        if not ids:
-            continue
-        history[family] = ids
+    try:
+        current = payloads[-1] if isinstance(payloads[-1], dict) else None
+    except (TypeError, IndexError, KeyError):
         current = None
-        for data in reversed(payloads):
-            if not isinstance(data, dict):
-                continue
-            if (data.get("platform"), data.get("role"), data.get("tier")) != key:
-                continue
-            if data.get("family") == family and isinstance(data.get("model_id"), str):
-                current = data["model_id"]
-                break
-        current_ids[family] = current if current is not None else ids[-1]
+    current_ids, history = track_view(payloads, (platform, "executor", tier), current)
+    if not history:
+        return None
     return current_ids, history
 
 

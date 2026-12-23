@@ -549,6 +549,61 @@ def family_history(payloads, key, family):
     return ids
 
 
+def track_view(payloads, key, current=None):
+    """`(current_ids, history)` for one track over row payloads, fail-open.
+
+    The one current-id rule every caller shares: the history is
+    `family_history` over `payloads` for every family any of them
+    stored, and a family's current id is `current["model_id"]` when
+    `current` names that family (the state track's own / the last
+    scanned row's stored spelling), else the family's last stored id
+    (`ids[-1]`) -- a later row of another family can move a non-track
+    family in its `models` map, past its last own-family row.
+
+    Never raises: `payloads` may be None, a tuple-shaped scan, or hold
+    non-dict payloads, non-dict `models` and non-string ids; a `key`
+    that is not a 3-tuple or a `current` that is not a mapping with a
+    string `model_id` leaves the tier out (empty view) instead of
+    raising, so a tier it cannot judge is never offered.
+    """
+    if not (isinstance(key, tuple) and len(key) == 3):
+        return {}, {}
+    try:
+        rows = [data for data in payloads if isinstance(data, dict)]
+    except TypeError:
+        return {}, {}
+    families = set()
+    current_family, current_id = None, None
+    if isinstance(current, dict):
+        if isinstance(current.get("family"), str):
+            current_family = current["family"]
+        if isinstance(current.get("model_id"), str):
+            current_id = current["model_id"]
+    for data in rows:
+        if (data.get("platform"), data.get("role"), data.get("tier")) != key:
+            continue
+        stored = data.get("models")
+        if isinstance(stored, dict):
+            families.update(stored)
+        if isinstance(data.get("family"), str):
+            families.add(data["family"])
+    if current_family is None or current_id is None:
+        for data in reversed(rows):
+            if (data.get("platform"), data.get("role"), data.get("tier")) != key:
+                continue
+            if isinstance(data.get("family"), str) and isinstance(data.get("model_id"), str):
+                current_family, current_id = data["family"], data["model_id"]
+                break
+    history, current_ids = {}, {}
+    for family in families:
+        ids = family_history(rows, key, family)
+        if not ids:
+            continue
+        history[family] = ids
+        current_ids[family] = current_id if family == current_family else ids[-1]
+    return current_ids, history
+
+
 def _migrated_step(source, tier, floor, available, version, advice_level):
     """Compose retired-track mappings before applying the current capability filter."""
     platform, role = source["platform"], source["role"]

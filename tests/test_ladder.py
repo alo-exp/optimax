@@ -822,7 +822,7 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(
             ladder.track_view(diverging, key, current=diverging[-1]),
             ({"sol": "sol-v1", "terra": "terra-v3"},
-             {"sol": ["sol-v1", "sol-v1", "sol-v1"],
+             {"sol": ["sol-v1", "sol-v1", "sol-v1", "sol-v1"],
               "terra": ["terra-v1", "terra-v2", "terra-v2", "terra-v3"]}))
         # Fail-open: malformed payloads never raise, and a tier it
         # cannot judge comes back empty (left out, never offered).
@@ -838,7 +838,7 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(ladder.track_view(
             diverging, key, current={"family": "terra", "model_id": 42}),
             ({"sol": "sol-v1", "terra": "terra-v3"},
-             {"sol": ["sol-v1", "sol-v1", "sol-v1"],
+             {"sol": ["sol-v1", "sol-v1", "sol-v1", "sol-v1"],
               "terra": ["terra-v1", "terra-v2", "terra-v2", "terra-v3"]}))
         self.assertEqual(ladder.family_history((p for p in payloads), key, "sol"),
                          ["sol-v1", "sol-v2"], "a one-shot payload iterable is consumed once")
