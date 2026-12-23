@@ -284,17 +284,30 @@ def _lock_pid(p):
     except OSError: pass
     return None
 _MARK = [True]
-def _mark_ending(p, pid, started):
+def _mark_ending(p, pid, started, tries=None, holds=None, held=None):
     # The finalizer marks itself ending with its own pid (plus pirun pid as
     # pid) before it runs the report or writes anything else, so the watcher
-    # can wait for this exact process and never race its records.
+    # can wait for this exact process and never race its records. The mark
+    # carries the final counts under the running keys try/holds/held_secs
+    # so a watcher takeover keeps them; no hold_start:
+    # onsig has already folded any open hold into held.
     if not _MARK[0]: return
     _lp = _lock_pid(p)
     if _lp is not None:
         try:
             if int(_lp) != int(pid) and alive(int(_lp), 1): return
         except (TypeError, ValueError): pass
-    put(p + ".stop", json.dumps({"state": "ending", "pid": int(pid), "finpid": os.getpid(), "started": started}) + "\n")
+    _rec = {"state": "ending", "pid": int(pid), "finpid": os.getpid(), "started": started}
+    if tries is not None:
+        try: _rec["try"] = int(tries)
+        except (TypeError, ValueError): pass
+    if holds is not None:
+        try: _rec["holds"] = int(holds)
+        except (TypeError, ValueError): pass
+    if held is not None:
+        try: _rec["held_secs"] = int(held)
+        except (TypeError, ValueError): pass
+    put(p + ".stop", json.dumps(_rec) + "\n")
 def _must_stand_down(p, pid):
     # True when this writer must not publish: the lock names another live
     # pid, or the records are a bare ending mark for the pirun pid that is
@@ -323,7 +336,7 @@ def _fin_alive(finpid):
     except OSError: return False
     return True
 def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
-    _mark_ending(p, pid, started)
+    _mark_ending(p, pid, started, tries, holds, held)
     le, ls, fe = scan(p)
     if reason == "launch-failed" and not fe:
         try:
@@ -470,7 +483,7 @@ def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guard
         release_scan(p, pid, guarded)
         _release_dir(p + ".lock", pid, guarded)
         return
-    if mark: _mark_ending(p, pid, started)
+    if mark: _mark_ending(p, pid, started, tries, holds, held)
     release_scan(p, pid, guarded)
     _rerr = None
     if extract:
@@ -520,15 +533,6 @@ elif cmd == "finalize":   # finalize PREFIX PID STARTED RC REASON SIGNAL TRIES H
     _ign()
     pid, started, rc, reason, sig, tries, holds, held, extract, guarded = sys.argv[3:13]
     _commit(p, pid, rc, guarded == "1")
-elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
-    for _n in os.environ.get("PIRUN_IGNORE_SIGS", "").split():
-        try: signal.signal(getattr(signal, "SIG" + _n), signal.SIG_IGN)
-        except (AttributeError, OSError, ValueError): pass
-    pid, started, rc, reason, sig, tries, holds, held, extract = sys.argv[3:12]
-    if extract and not _still_owner(p, pid): sys.exit()
-    _rerr = report(p, extract, pid)
-    if not _still_owner(p, pid): sys.exit()
-    ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
 elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record, detach, wait for pirun to go, finish its records if it was killed
     pid, started, extract = int(sys.argv[3]), sys.argv[4], sys.argv[5]
     _clear_run(p)
@@ -621,7 +625,9 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record,
             except OSError: break
             time.sleep(0.2)
         _stop(signal.SIGKILL)
-    _held = rec.get("held_secs") or 0
+    _mis = [k for k in ("try", "holds", "held_secs") if k not in rec] if rec.get("state") == "ending" else []
+    _held = rec.get("held_secs")
+    if _held is None: _held = 0
     _hs = rec.get("hold_start")
     if _hs is not None:
         try:
@@ -630,7 +636,12 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record,
             if _cap is not None: _el = min(_el, int(_cap))
             _held = int(_held) + max(_el, 0)
         except (TypeError, ValueError): pass
-    finalize(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, _held, extract, True)
+    if _mis:
+        try:
+            with open(p + ".model", "a") as _mf:
+                _mf.write("watcher: ending mark missing %s; defaulted in .stop\n" % ",".join(_mis))
+        except OSError: pass
+    finalize(p, pid, started, 137, "killed", "KILL", rec.get("try") if "try" in rec else 1, rec.get("holds") if "holds" in rec else 0, _held, extract, True)
 '
 SIGTAB_TERM="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
 SIGTAB_FAULT="ILL TRAP EMT FPE BUS SEGV SYS"

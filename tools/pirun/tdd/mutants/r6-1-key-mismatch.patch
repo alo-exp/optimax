@@ -1,0 +1,15 @@
+# killer: t_ending_kill_keeps_counts
+# killer: t_doc_ending_counts_share_keys
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -300,9 +300,9 @@
+     _rec = {"state": "ending", "pid": int(pid), "finpid": os.getpid(), "started": started}
+     if tries is not None:
+-        try: _rec["try"] = int(tries)
++        try: _rec["tries"] = int(tries)  # MUTANT r6-1: mark writes tries, watcher reads try
+         except (TypeError, ValueError): pass
+     if holds is not None:
+         try: _rec["holds"] = int(holds)
+         except (TypeError, ValueError): pass
+     if held is not None:
+         try: _rec["held_secs"] = int(held)
