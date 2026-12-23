@@ -523,9 +523,10 @@ _CHILD_DIALECT_ALLOWED = {
     ("test_performance_controller.py", "test_no_id_gives_one_ready_command_and_says_what_the_id_is"):
         "'--user auto found no user id' is error prose, not a printed value",
     ("test_performance_controller.py", "test_claude_abandon_refuses_conflicting_or_invalid_identity"):
-        "argv words passed in; --agent-id appears only in error prose the controller prints back",
+        "argv words passed in; --agent-id appears only in error prose the controller prints back "
+        "(performance.py:3256, performance.py:3286, and receipt.py:98 via performance.py:3272)",
     ("test_performance_controller.py", "test_codex_abandon_accepts_a_labeled_task_name_with_the_reservation_token"):
-        "argv words passed in; --agent-id appears only in error prose the controller prints back",
+        "argv words passed in; --agent-id appears only in error prose printed at performance.py:3261",
     ("test_performance_controller.py", "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"):
         "the parse dialect is chosen from the printed text itself (the Windows-only `--json --%` token)",
     ("test_performance_controller.py", "test_off_refusal_for_a_case_variant_ledger_prints_the_owner_repair_command"):

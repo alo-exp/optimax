@@ -2196,10 +2196,11 @@ class TemplateTests(ControllerCase):
 
     def _assert_prepare_template_command(self, command):
         self.assertTrue(command.startswith("python3 -I -B "))
+        for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
+                       "--session " + _hostcase.quote("s1"), " prepare -"):
+            self.assertIn(needle, command)
         if not _hostcase.child_is_windows():
-            for needle in (_hostcase.quote(str(SCRIPT)), "--root " + _hostcase.quote(_hostcase.expected_root(self.root)),
-                           "--user u1", "--session " + _hostcase.quote("s1"), " prepare -"):
-                self.assertIn(needle, command)
+            self.assertIn("--user u1", command)  # a Windows child prints --user "u1"; the adjacent check covers it
         words = _hostcase.child_split(command)
         expected = ["--user", "u1", "--session", "s1", "prepare", "-"]
         self.assertTrue(any(words[index:index + len(expected)] == expected for index in range(len(words))),
