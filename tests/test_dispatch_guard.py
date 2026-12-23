@@ -52,7 +52,69 @@ def _steps(platform, tier="low", *, role="executor"):
 
 
 def request_from_reason(reason):
-    return json.loads(_hostcase.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))[-1])
+    return json.loads(printed_argv(next(line for line in reason.splitlines() if JSON_PREPARE in line))[-1])
+
+
+POWERSHELL_LINE = "PowerShell only; in other shells use a request file instead."
+STOP_PREFIX = "Stop the guard for this session: "
+
+
+def printed_argv(command):
+    """The argv of one command the guard printed."""
+    return _hostcase.split(command)
+
+
+def printed_commands(reason):
+    """Every command a guard text prints: whole `python3 -I -B ...` lines (after any prose prefix) and back-quoted ones."""
+    commands = []
+    for line in reason.splitlines():
+        if "`python3 -I -B " in line:
+            commands += [command for command in re.findall(r"`([^`]+)`", line) if command.startswith("python3 -I -B ")]
+        elif "python3 -I -B " in line:
+            commands.append(line[line.index("python3 -I -B "):])
+    return commands
+
+
+def shown_lines(test, reason):
+    """The lines of a guard text, laid out as the POSIX text is."""
+    return reason.splitlines()
+
+
+def prepare_argv(test, reason):
+    """(argv up to `--json`, request) of the one prepare command in a guard text."""
+    lines = [line for line in reason.splitlines() if JSON_PREPARE in line]
+    test.assertEqual(len(lines), 1, reason)
+    argv = printed_argv(lines[0])
+    test.assertEqual(argv[-2], "--json", lines[0])
+    return argv[:-1], json.loads(argv[-1])
+
+
+def assert_printed_argv(test, reason, expected):
+    """One printed command of the text is exactly `expected`, word for word."""
+    test.assertIn(expected, [printed_argv(command) for command in printed_commands(reason)], reason)
+
+
+def assert_adjacent(test, reason, words):
+    """Some printed command of the text holds `words` as adjacent argv words."""
+    holders = [argv for argv in (printed_argv(command) for command in printed_commands(reason))
+               if any(argv[index:index + len(words)] == words for index in range(len(argv)))]
+    test.assertTrue(holders, "no printed command holds %r as adjacent words: %s" % (words, reason))
+
+
+def assert_no_separate_value(test, reason, flags, value):
+    """No printed command of the text has one of `flags` followed by `value` as a separate word."""
+    commands = printed_commands(reason)
+    test.assertTrue(commands, reason)
+    separate = [command for command in commands for flag, word in zip(printed_argv(command), printed_argv(command)[1:])
+                if flag in flags and word == value]
+    test.assertEqual([], separate, reason)
+
+
+def assert_no_stop_command(test, reason):
+    """No printed command of the text stops the guard (its last word is `off`)."""
+    commands = printed_commands(reason)
+    test.assertTrue(commands, reason)
+    test.assertEqual([], [command for command in commands if printed_argv(command)[-1:] == ["off"]], reason)
 
 
 class GuardCase(unittest.TestCase):
@@ -358,9 +420,9 @@ class DenyTests(GuardCase):
     def test_headless_prepare_corrections_are_single_json_commands(self):
         reason = self.denial(self.payload())
         self.assertIn("prepare", reason)
-        argv = _hostcase.split(next(line for line in reason.splitlines() if JSON_PREPARE in line))
-        self.assertEqual(argv[:-1], ["python3", "-I", "-B", str(PERFORMANCE), "--root", _hostcase.expected_root(self.root), "--user", "alice",
-                                    "--session", SESSION, "prepare", "--json"])
+        head, _request = prepare_argv(self, reason)
+        self.assertEqual(head, ["python3", "-I", "-B", str(PERFORMANCE), "--root", _hostcase.expected_root(self.root), "--user", "alice",
+                                "--session", SESSION, "prepare", "--json"])
         self.assertNotIn("/tmp/optimax-request.json", reason)
         self.assertNotIn("cat >", reason)
         self.assertIn("optimax-run: <run_id>", reason)
@@ -376,9 +438,9 @@ class DenyTests(GuardCase):
                 reason = self.denial(payload)
                 commands = [line for line in reason.splitlines() if " prepare --json " in line]
                 self.assertEqual(len(commands), 1, reason)
-                argv = _hostcase.split(commands[0])
-                self.assertEqual(argv[-2], "--json")
-                self.assertEqual(json.loads(argv[-1])["platform"], "claude")
+                head, request = prepare_argv(self, reason)
+                self.assertEqual(head[-1], "--json")
+                self.assertEqual(request["platform"], "claude")
                 self.assertNotIn("<<", reason)
                 self.assertNotIn("request.json", reason)
 
@@ -461,11 +523,13 @@ class DenyTests(GuardCase):
         self.enable("sess-carol", user="carol")  # a different ledger that lacks this session
         reason = self.denial(self.payload(), env=env)
         self.assertIn("--user alice", reason)
+        assert_adjacent(self, reason, ["--user", "alice", "--session", SESSION])
 
     def test_env_user_without_session_falls_back_to_scan(self):
         self.enable("sess-bob", user="bob")
         reason = self.denial(self.payload(), env=dict(self.env, OPTIMAX_USER="bob"))
         self.assertIn("--user alice", reason)
+        assert_adjacent(self, reason, ["--user", "alice", "--session", SESSION])
 
     def test_session_cwd_in_subdirectory(self):
         sub = self.root / "pkg" / "deep"
@@ -788,7 +852,7 @@ class ClaudeUnscoredTests(GuardCase):
 
     def test_deny_text_is_claude_specific(self):
         reason = self.denial(self.claude_payload())
-        lines = reason.splitlines()
+        lines = shown_lines(self, reason)
         self.assertTrue(lines[1].startswith("python3 -I -B ") and JSON_PREPARE in lines[1], lines[1])
         self.assertEqual(request_from_reason(reason)["platform"], "claude")
         self.assertEqual(lines[2], "Then put the run_id from its output on its own line in the brief, exactly:")
@@ -799,6 +863,9 @@ class ClaudeUnscoredTests(GuardCase):
                                    "optimax-run: unscored (review|research)")
         self.assertTrue(lines[6].startswith("Stop the guard for this session: python3 -I -B "), lines[6])
         self.assertTrue(lines[6].endswith(" --session %s off" % SESSION), lines[6])
+        self.assertEqual(printed_argv(lines[6][len(STOP_PREFIX):]),
+                         ["python3", "-I", "-B", str(PERFORMANCE), "--root", _hostcase.expected_root(self.root), "--user",
+                          "alice", "--session", SESSION, "off"])
         self.assertEqual(len(lines), 7, reason)
         self.assertNotIn("ox_", reason)
         self.assertNotIn("`", reason)
@@ -1316,7 +1383,7 @@ class ClaudeUnscoredTests(GuardCase):
         self.assertEqual(example["available_steps"], _steps("claude"))
 
     def test_problem_line_immediately_follows_the_banner(self):
-        lines = self.denial(self.claude_payload("optimax-run: " + "0" * 32)).splitlines()
+        lines = shown_lines(self, self.denial(self.claude_payload("optimax-run: " + "0" * 32)))
         self.assertEqual(len(lines), 8)
         self.assertEqual(lines[1], "Marker run %s is unknown in model-perf/alice-model-perf.csv; copy the run_id from the "
                                    "prepare output exactly." % ("0" * 32))
@@ -1359,6 +1426,43 @@ class ClaudeUnscoredTests(GuardCase):
         for hostile in ('C:\\a"b', "C:\\100%\\x"):
             self.assertEqual(dispatch_guard._quote(hostile, "<p>", windows=True), "<p>")
         self.assertEqual(dispatch_guard._quote("/a b/'c", "<p>", windows=False), shlex.quote("/a b/'c"))
+
+    def test_windows_guard_text_parses_through_the_dialect_helpers(self):
+        # Class 2b (R-c): the guard's Windows text from the pure builders, read with the child's dialect set to
+        # Windows through the same helpers the child-output tests above use, gives the same argv and line shapes.
+        import dispatch_guard
+        scan = dispatch_guard._Scan()
+        scan.current = {"enabled": True, "generation": "g" * 32}
+        holder = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, SESSION)
+        root, scripts, run_id = "C:\\Users\\a b\\proj", "C:\\plug in\\scripts", "0" * 32
+        # The scripts path is joined by the host's os.path.join, as the guard joins it (`/` on a POSIX test host).
+        base = ["python3", "-I", "-B", os.path.join(scripts, "performance.py"), "--root", root, "--user", "alice",
+                "--session", SESSION]
+        pending = [(run_id, {"role": "executor", "tier": "low", "platform": "claude", "model_id": "m", "effort": "high"})]
+        with patch.object(_hostcase, "child_is_windows", return_value=True):
+            deny = dispatch_guard._deny_reason(root, SESSION, scripts, "claude", [holder], [(None, [], [])], windows=True)
+            head, request = prepare_argv(self, deny)
+            self.assertEqual(head, base + ["prepare", "--json"])
+            self.assertEqual(request["platform"], "claude")
+            lines = shown_lines(self, deny)
+            self.assertEqual(len(lines), 7, deny)
+            self.assertEqual(lines[2], "Then put the run_id from its output on its own line in the brief, exactly:")
+            self.assertTrue(lines[6].startswith(STOP_PREFIX + "python3 -I -B "), lines[6])
+            self.assertEqual(printed_argv(lines[6][len(STOP_PREFIX):]), base + ["off"])
+            follow = dispatch_guard._followup_reason(root, SESSION, scripts, "claude", holder, [], ("agent-1", run_id),
+                                                     windows=True)
+            self.assertEqual(len(shown_lines(self, follow)), 4, follow)
+            self.assertEqual(prepare_argv(self, follow)[0], base + ["prepare", "--json"])
+            assert_no_stop_command(self, follow)
+            stop = dispatch_guard._stop_reason(root, SESSION, scripts, holder, pending, "claude", windows=True, env={})
+            assert_printed_argv(self, stop, base + ["--no-helper-id", "abandon", run_id])
+            assert_printed_argv(self, stop, ["python3", "-I", "-B", os.path.join(scripts, "receipt.py"), "claude",
+                                             "--session-id", SESSION, "--run-id", run_id])
+            dash = dispatch_guard._Holder("/p/model-perf/alice-model-perf.csv", scan, "-dash")
+            dashed = dispatch_guard._stop_reason(root, "-dash", scripts, dash, pending, "claude", windows=True, env={})
+            assert_adjacent(self, dashed, ["--session=-dash", "--no-helper-id", "abandon"])
+            assert_adjacent(self, dashed, ["claude", "--session-id=-dash", "--run-id"])
+            assert_no_separate_value(self, dashed, ("--session", "--session-id", "--parent-thread"), "-dash")
 
     def test_windows_text_uses_double_quotes_and_no_heredoc(self):
         import dispatch_guard
@@ -1483,6 +1587,8 @@ class ControllerErrorEscapeTests(GuardCase):
         commands = re.findall(r"`([^`]+)`", lines[1])
         self.assertEqual(len(commands), 2, lines)
         self.assertTrue(commands[0].endswith(" --session %s off" % SESSION), commands)
+        self.assertEqual(printed_argv(commands[0])[4:], ["--root", _hostcase.expected_root(self.root), "--user", "alice",
+                                                         "--session", SESSION, "off"])
         self.assertEqual(commands[1], commands[0][:-len(" off")] + " doctor")
 
     def test_controller_error_hint_for_a_nested_helper_never_offers_off(self):
@@ -1495,6 +1601,8 @@ class ControllerErrorEscapeTests(GuardCase):
                                         "report it to your lead, who can run `python3 -I -B "), hint)
         self.assertTrue(hint.endswith(" --session %s doctor`" % SESSION), hint)
         self.assertNotIn(" off", hint)
+        self.assertEqual([printed_argv(command)[4:] for command in printed_commands(hint)],
+                         [["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", SESSION, "doctor"]])
 
 
 class CodexAllowDenyTests(GuardCase):
@@ -1722,11 +1830,12 @@ class CodexAllowDenyTests(GuardCase):
     # ------------------------------------------------------------ deny text
     def test_deny_text_is_codex_specific(self):
         reason = self.denial(self.codex_payload())
-        lines = reason.splitlines()
+        lines = shown_lines(self, reason)
         self.assertEqual(len(lines), 6, reason)
-        argv = _hostcase.split(lines[1])
-        self.assertEqual(argv[4:-1], ["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", SESSION, "prepare", "--json"])
-        self.assertEqual(json.loads(argv[-1])["platform"], "codex")
+        self.assertIn(JSON_PREPARE, lines[1])
+        head, request = prepare_argv(self, reason)
+        self.assertEqual(head[4:], ["--root", _hostcase.expected_root(self.root), "--user", "alice", "--session", SESSION, "prepare", "--json"])
+        self.assertEqual(request["platform"], "codex")
         self.assertEqual(lines[2], "Then name the task `ox_<first 12 of run_id>[_<label>]` (task_name_marker in the prepare "
                                    "output); Codex hides the brief from hooks.")
         self.assertEqual(lines[3], 'For an advisor run use "role":"advisor" and omit "tier".')
@@ -1767,7 +1876,7 @@ class CodexAllowDenyTests(GuardCase):
         run = self.prepare_codex(self.engine_)
         self.assess(run, self.engine_)
         reason = self.denial(self.codex_payload(task_name=self.name_for(run)))
-        lines = reason.splitlines()
+        lines = shown_lines(self, reason)
         self.assertEqual(len(lines), 7, reason)
         self.assertIn("Marker run %s is already assessed; prepare a new run." % run["run_id"][:12], lines)
         self.assertNotIn("optimax-run:", reason)
@@ -2069,6 +2178,7 @@ class LedgerSelectionTests(GuardCase):
         self.enable("sess-other")  # alice's ledger exists but lacks SESSION
         reason = self.denial(self.payload())
         self.assertIn("--user bob", reason)
+        assert_adjacent(self, reason, ["--user", "bob", "--session", SESSION])
 
     def test_all_holders_off_allows(self):
         engine = self.enable()
@@ -2084,7 +2194,11 @@ class LedgerSelectionTests(GuardCase):
         self.enable()
         self.write_ledger("bob", [self.session_entry(enabled=True)])
         reason = self.denial(self.payload(), env=self.env_without_user())
-        used = "alice" if "--user alice" in reason else "bob"
+        head, _request = prepare_argv(self, reason)
+        self.assertIn("--user", head)
+        used = head[head.index("--user") + 1]
+        self.assertIn(used, ("alice", "bob"), reason)
+        self.assertEqual(used == "alice", "--user alice" in reason, reason)
         other = "bob" if used == "alice" else "alice"
         self.assertIn("%s-model-perf.csv" % other, reason)
         self.assertIn("%s-model-perf.csv" % used, reason)
@@ -2147,6 +2261,7 @@ class LedgerSelectionTests(GuardCase):
         self.write_ledger("aux", [self.session_entry(enabled=True)])
         reason = self.denial(self.payload(), env=self.env_without_user())
         self.assertIn("--user aux", reason, reason)
+        assert_adjacent(self, reason, ["--user", "aux", "--session", SESSION])
 
     def test_a_bare_device_word_ledger_with_a_pending_run_blocks_a_stop(self):
         engine = self.engine("aux")
@@ -2162,6 +2277,8 @@ class LedgerSelectionTests(GuardCase):
         self.assertEqual(output["decision"], "block")
         self.assertIn(run["run_id"], output["reason"])
         self.assertIn("--user aux", output["reason"], output["reason"])
+        assert_adjacent(self, output["reason"], ["--user", "aux", "--session", SESSION, "--no-helper-id", "abandon",
+                                                 run["run_id"]])
 
     def test_device_name_ledgers_are_not_candidates_but_safe_lookalikes_are(self):
         import dispatch_guard
@@ -2276,6 +2393,7 @@ class UserIdHintTests(GuardCase):
         self.two_holders()
         reason = self.denial(self.payload())
         self.assertIn("--user alpha", reason)
+        assert_adjacent(self, reason, ["--user", "alpha", "--session", SESSION])
         self.assertIn("Session also recorded in zeta-model-perf.csv; this stop is from alpha-model-perf.csv.", reason)
 
     def test_a_detected_gh_id_is_scanned_first_but_does_not_hide_the_other_holder(self):
@@ -2283,6 +2401,7 @@ class UserIdHintTests(GuardCase):
         self.gh_user("zeta")
         reason = self.denial(self.payload())
         self.assertIn("--user zeta", reason)
+        assert_adjacent(self, reason, ["--user", "zeta", "--session", SESSION])
         self.assertIn("Session also recorded in alpha-model-perf.csv; this stop is from zeta-model-perf.csv.", reason)
 
     def test_the_pinned_ledger_is_selected_among_several_holders(self):
@@ -2292,6 +2411,7 @@ class UserIdHintTests(GuardCase):
         activation.write_pin(self.root, "zeta")
         reason = self.denial(self.payload())
         self.assertIn("--user zeta", reason)
+        assert_adjacent(self, reason, ["--user", "zeta", "--session", SESSION])
         self.assertNotIn("Session also recorded", reason)
 
     def test_the_environment_user_still_outranks_the_pin(self):
@@ -2300,6 +2420,7 @@ class UserIdHintTests(GuardCase):
         activation.write_pin(self.root, "zeta")
         reason = self.denial(self.payload(), env=dict(self.env, OPTIMAX_USER="alpha"))
         self.assertIn("--user alpha", reason)
+        assert_adjacent(self, reason, ["--user", "alpha", "--session", SESSION])
         self.assertNotIn("Session also recorded", reason)
 
     def test_reserved_ids_never_select_a_ledger_or_use_the_scan_budget(self):
@@ -2322,6 +2443,7 @@ class UserIdHintTests(GuardCase):
                         except dispatch_guard._Allow:
                             self.fail("The reserved id hid the enabled holder")
                     self.assertIn("--user alice", reason)
+                    assert_adjacent(self, reason, ["--user", "alice", "--session", SESSION])
                     self.assertNotIn("Session also recorded", reason)
                 finally:
                     self.ledger(user).unlink()
@@ -2336,7 +2458,9 @@ class UserIdHintTests(GuardCase):
         record = json.loads(pin.read_text(encoding="utf-8"))
         record["user_id"] = "AUTO"
         pin.write_text(json.dumps(record), encoding="utf-8")
-        self.assertIn("--user alpha", self.denial(self.payload()))
+        reason = self.denial(self.payload())
+        self.assertIn("--user alpha", reason)
+        assert_adjacent(self, reason, ["--user", "alpha", "--session", SESSION])
         self.assertNotIn("AUTO-model-perf.csv", self.denial(self.payload()))
         with patch.object(activation, "resolve", return_value=dict(default="on", user_id="AUTO", source="auto:project")):
             import dispatch_guard
@@ -2867,7 +2991,7 @@ class FollowUpTests(GuardCase):
     def test_real_sendmessage_to_an_assessed_agent_is_denied(self):
         run = self.assessed_claude_run()
         reason = self.denial(self.claude_followup())
-        lines = reason.splitlines()
+        lines = shown_lines(self, reason)
         self.assertEqual(lines[1], "Helper %s finished run %s and it is assessed. New or fix work is a new prepared "
                                    "dispatch:" % (AGENT_ID, run["run_id"]))
         self.assertTrue(lines[2].startswith("python3 -I -B ") and JSON_PREPARE in lines[2], lines[2])
@@ -2875,6 +2999,7 @@ class FollowUpTests(GuardCase):
         self.assertEqual(lines[3], "Give the new helper the files and the previous report. If the user asked for the same "
                                    "helper, tell them Optimax scores each piece of work separately.")
         self.assertNotIn(" --session %s off" % SESSION, reason)
+        assert_no_stop_command(self, reason)
         self.assertEqual(len(lines), 4, reason)
         self.assertNotIn("optimax-run:", reason)  # no marker escape: a follow-up is never unscored
         self.assertNotIn("unscored", reason)
@@ -2890,6 +3015,7 @@ class FollowUpTests(GuardCase):
         self.assertIn("abandoned", reason.splitlines()[1])
         self.assertIn("Give the new helper the files and the previous report.", reason)
         self.assertNotIn(" --session %s off" % SESSION, reason)
+        assert_no_stop_command(self, reason)
         recipient_only = self.claude_followup()
         del recipient_only["tool_input"]["to"]
         self.assertIn("abandoned", self.denial(recipient_only).splitlines()[1])
@@ -3071,7 +3197,7 @@ class NestedHelperTests(GuardCase):
 
     def test_claude_nested_spawn_without_marker_is_denied_with_helper_text(self):
         reason = self.denial(self.nested())
-        lines = reason.splitlines()
+        lines = shown_lines(self, reason)
         self.assertEqual(lines[1], "You are a helper inside an Optimax session. Use the `optimax-run:` line (Codex: task "
                                    "name) your lead gave you for this sub-helper, or prepare one:")
         self.assertTrue(lines[2].startswith("python3 -I -B ") and JSON_PREPARE in lines[2], lines[2])
@@ -3197,6 +3323,11 @@ class StopHookTests(GuardCase):
         self.assertIn(base + " --no-helper-id abandon " + run["run_id"], lines)
         self.assertIn("python3 -I -B {} claude --session-id {} --run-id {}".format(
             _hostcase.quote(str(SCRIPTS / "receipt.py")), SESSION, run["run_id"]), lines)
+        assert_printed_argv(self, reason, ["python3", "-I", "-B", str(PERFORMANCE), "--root", _hostcase.expected_root(self.root),
+                                           "--user", "alice", "--session", SESSION, "--no-helper-id", "abandon",
+                                           run["run_id"]])
+        assert_printed_argv(self, reason, ["python3", "-I", "-B", str(SCRIPTS / "receipt.py"), "claude", "--session-id",
+                                           SESSION, "--run-id", run["run_id"]])
         self.assertIn("assess --json", reason)
         self.assertNotIn("<<", reason)
         self.assertNotRegex(reason.replace("<project-root>", ""), r"<[^>]+>")
@@ -3437,6 +3568,8 @@ class StopHookTests(GuardCase):
         receipt = "python3 -I -B {} codex --parent-thread {} --task-name /root/{} --since {}".format(
             _hostcase.quote(str(SCRIPTS / "receipt.py")), SESSION, run["task_name_marker"], since)
         self.assertIn(receipt, reason.splitlines())
+        assert_printed_argv(self, reason, ["python3", "-I", "-B", str(SCRIPTS / "receipt.py"), "codex", "--parent-thread",
+                                           SESSION, "--task-name", "/root/" + run["task_name_marker"], "--since", since])
         self.assertIn("For a nested helper, use the direct parent's thread ID", reason)
 
     def set_launch_time(self, run_id, stamp):
@@ -4552,6 +4685,9 @@ class BatchTwoGuardTests(GuardCase):
         self.assertIn(" --session=%s " % session, reason)
         self.assertNotIn(" --session %s" % session, reason)
         self.assertIn(" --session=%s off" % session, reason)
+        assert_adjacent(self, reason, ["--session=" + session, "prepare", "--json"])
+        assert_adjacent(self, reason, ["--session=" + session, "off"])
+        assert_no_separate_value(self, reason, ("--session", "--session-id", "--parent-thread"), session)
 
     def test_leading_dash_stop_text_uses_equals_forms_for_both_hosts(self):
         session = "-thread-dash"
@@ -4562,12 +4698,17 @@ class BatchTwoGuardTests(GuardCase):
         self.assertIn(" --session=%s --no-helper-id abandon " % session, reason)
         self.assertNotIn("--session-id %s" % session, reason)
         self.assertNotIn("--session %s" % session, reason)
+        assert_adjacent(self, reason, ["claude", "--session-id=" + session, "--run-id"])
+        assert_adjacent(self, reason, ["--session=" + session, "--no-helper-id", "abandon"])
+        assert_no_separate_value(self, reason, ("--session", "--session-id", "--parent-thread"), session)
         engine.set_enabled(session, False)
         engine.set_enabled(session, True, platform="codex")
         self.prepare_codex(engine, session)
         reason = self.stop_reason("codex", session)
         self.assertIn(" codex --parent-thread=%s --task-name " % session, reason)
         self.assertNotIn("--parent-thread %s" % session, reason)
+        assert_adjacent(self, reason, ["codex", "--parent-thread=" + session, "--task-name"])
+        assert_no_separate_value(self, reason, ("--session", "--session-id", "--parent-thread"), session)
 
     def test_leading_dash_followup_and_unset_texts_use_the_equals_form(self):
         import dispatch_guard
@@ -4664,6 +4805,8 @@ class BatchTwoGuardTests(GuardCase):
         for run in runs:
             self.assertTrue(any(" codex --parent-thread %s --task-name /root/%s" % (SESSION, run["task_name_marker"])
                                 in line for line in lines), (run["task_name_marker"], lines))
+            assert_adjacent(self, "\n".join(lines), ["codex", "--parent-thread", SESSION, "--task-name",
+                                                     "/root/" + run["task_name_marker"]])
 
     def test_codex_stop_with_a_run_that_names_no_platform_still_blocks_with_a_receipt_command(self):
         gen = "g" * 32
@@ -4673,6 +4816,7 @@ class BatchTwoGuardTests(GuardCase):
                                                     model_id="m", effort="high"), run_id)])
         reason = self.stop_reason("codex")
         self.assertIn(" codex --parent-thread %s --task-name /root/ox_%s" % (SESSION, run_id[:12]), reason)
+        assert_adjacent(self, reason, ["codex", "--parent-thread", SESSION, "--task-name", "/root/ox_%s" % run_id[:12]])
 
     # ------------------------------------------------------------ follow-up to a pending helper (documented, not denied)
     def test_followup_to_a_pending_run_is_allowed_because_the_guard_cannot_tell_finished_from_running(self):

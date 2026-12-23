@@ -502,6 +502,146 @@ def dialect_mix_findings(filename, source):
     return found
 
 
+
+# Class 2b (printer dialect): a test that reads a product child's output must parse it in the child's dialect.
+_CHILD_FLAG = re.compile(r"--(?:root|user|session|session-id|parent-thread|run-id)(?:[ \t]+|=)(?=(\S*))")
+_CHILD_HOLE = re.compile(r"%[sdr]|\{[^{}]*\}")
+# `_decide` is the guard in-process at its default (host) dialect, as the child would print.
+_CHILD_READERS = ("cli", "ok", "run_guard", "denial", "stop_reason", "block", "_decide")
+_CHILD_SCRIPTS = ("SCRIPT", "GUARD", "PERFORMANCE")
+_CHILD_BRANCHES = ("child_split", "child_is_windows")
+_CHILD_HOST_WORDS = ("quote", "expected_root", "child_split")
+_CHILD_SKIPS = ("posix_only", "needs_posix_shell")
+# Fail closed: each entry names one function (file, name) and why its literal is the same on both hosts.
+# An entry whose function is gone or no longer offends fails the scan test (stale).
+_CHILD_DIALECT_ALLOWED = {
+    ("test_performance_controller.py", "test_cli_refuses_then_allows_with_the_override_flag"):
+        "the second-user rerun hint prints --user raw on both hosts (performance.py, never quoted)",
+    ("test_performance_controller.py", "test_printed_repair_command_runs_under_a_case_variant_user"):
+        "_script_command prints --user raw on both hosts (performance.py:1363)",
+    ("test_performance_controller.py", "test_no_id_gives_one_ready_command_and_says_what_the_id_is"):
+        "'--user auto found no user id' is error prose, not a printed value",
+    ("test_performance_controller.py", "test_the_prepare_template_is_one_stdin_command_with_the_executor_fields"):
+        "--user u1 is printed raw on both hosts; the root and session words come from _hostcase.quote",
+    ("test_performance_controller.py", "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"):
+        "the parse dialect is chosen from the printed text itself (the Windows-only `--json --%` token)",
+    ("test_performance_controller.py", "test_off_refusal_for_a_case_variant_ledger_prints_the_owner_repair_command"):
+        "_script_command prints --user raw on both hosts (performance.py:1363)",
+    ("test_performance_controller.py", "test_off_names_bob_for_alices_legacy_id_on_healthy_and_damaged_ledgers"):
+        "the second-user rerun hint prints --user raw on both hosts",
+    ("test_performance_controller.py", "test_the_cli_names_it_too_and_that_command_works"):
+        "the abandon hint prints --user raw on both hosts",
+    ("test_performance_controller.py", "test_sync_and_reconcile_from_a_subdirectory_quote_the_primary_root"):
+        "'--root set to' is detail prose; the path word is checked by _assert_quoted_path_word",
+    ("test_performance_controller.py", "test_root_not_primary_and_worktree_notes_keep_the_hostile_root"):
+        "'--root set to' is detail prose; the hostile path after it is checked through _posix_words (child_split)",
+    ("test_performance_controller.py", "test_the_refusal_names_both_users_and_prints_both_ways_forward"):
+        "activation prints --user raw on both hosts; the root and session words come from _hostcase.quote",
+    ("test_performance_controller.py", "test_status_on_and_prepare_name_the_owner_and_the_rerun"):
+        "the owner rerun hint prints --user raw on both hosts",
+    ("test_performance_controller.py", "test_doctor_names_the_owner_instead_of_moving_the_file_aside"):
+        "the owner rerun hint prints --user raw on both hosts",
+    ("test_performance_controller.py", "test_status_names_the_damage_and_the_owner_not_nothing_is_wrong"):
+        "the owner rerun hint prints --user raw on both hosts",
+    ("test_performance_controller.py", "test_doctor_reports_the_damage_row_and_still_names_the_owner"):
+        "the owner rerun hint prints --user raw on both hosts",
+    ("test_performance_controller.py", "test_a_ledger_that_is_only_spelled_differently_still_gets_the_plain_remedy"):
+        "the owner rerun hint prints --user raw on both hosts",
+}
+
+
+def _child_call_name(call):
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return None
+
+
+def _hostcase_call(node, names):
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in names
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "_hostcase")
+
+
+def _child_hole_is_host_aware(constant, parents, offset):
+    """Whether the format hole at `offset` of `constant` is filled by a host-aware word (`_hostcase.quote` and kin)."""
+    index = len(_CHILD_HOLE.findall(constant.value[:offset]))
+    parent = parents.get(id(constant))
+    if isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Mod) and parent.left is constant:
+        args = parent.right.elts if isinstance(parent.right, ast.Tuple) else [parent.right]
+    elif isinstance(parent, ast.Attribute) and parent.attr == "format" and isinstance(parents.get(id(parent)), ast.Call):
+        args = parents[id(parent)].args
+        token = _CHILD_HOLE.match(constant.value[offset:]).group(0)
+        if token[1:-1].isdigit():
+            index = int(token[1:-1])
+    else:
+        return False
+    return index < len(args) and any(_hostcase_call(node, _CHILD_HOST_WORDS) for node in ast.walk(args[index]))
+
+
+def child_dialect_findings(filename, source, allowed=None):
+    """Return "file:line function" for each child-output expectation pinned to one dialect.
+
+    Two offences, read only through the AST (never a substring of the body):
+    - a parse pinned to POSIX (the `_posix_words` shape): `is_windows` patched to False around `_hostcase.split`,
+      unless the function pins the product side too (a `windows=` keyword or a win32/nt/_WINDOWS patch);
+    - in a function that reads a product child's output (`cli`, `ok`, `run_guard`, `denial`, `stop_reason`,
+      `block`, the in-process `_decide`, or `subprocess` naming SCRIPT/GUARD/PERFORMANCE), a string constant with a
+      --root/--user/--session/--session-id/--parent-thread/--run-id flag followed by an unquoted literal value
+      (a `%s`/`{}` hole filled by `_hostcase.quote`/`expected_root`/`child_split` is not literal), unless the
+      function itself branches on the child's dialect (it calls `child_split`/`child_is_windows`; a helper that does
+      is not enough, since the literal is still in this function). A Windows-skip decorator (`posix_only`, `needs_posix_shell`) takes a function out of scope.
+    `allowed` maps (file, function) to a reason (default `_CHILD_DIALECT_ALLOWED`)."""
+    allowed = _CHILD_DIALECT_ALLOWED if allowed is None else allowed
+    tree = ast.parse(source, filename=filename)
+    functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    skipped = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            marks = {part.attr if isinstance(part, ast.Attribute) else part.id
+                     for decorator in node.decorator_list for part in ast.walk(decorator)
+                     if isinstance(part, (ast.Attribute, ast.Name))}
+            if marks & set(_CHILD_SKIPS):
+                skipped.update(id(item) for item in ast.walk(node))
+    calls_of = {id(f): [n for n in ast.walk(f) if isinstance(n, ast.Call)] for f in functions}
+    branching = {id(f) for f in functions if any(_child_call_name(c) in _CHILD_BRANCHES for c in calls_of[id(f)])}
+    found = []
+    for function in functions:
+        if id(function) in skipped or (filename, function.name) in allowed:
+            continue
+        calls = calls_of[id(function)]
+        product_pinned = any(any(k.arg == "windows" for k in c.keywords) for c in calls) or any(
+            "patch" in ast.dump(c.func) and {n.value for n in ast.walk(c) if isinstance(n, ast.Constant)
+                                             and isinstance(n.value, str)} & {"win32", "nt", "_WINDOWS"} for c in calls)
+        pins = [c for c in calls if "patch" in ast.dump(c.func)
+                and any(isinstance(n, ast.Constant) and n.value == "is_windows" for n in c.args)
+                and any(k.arg == "return_value" and isinstance(k.value, ast.Constant) and k.value.value is False
+                        for k in c.keywords)]
+        if pins and not product_pinned and any(_hostcase_call(c, ("split",)) for c in calls):
+            found.extend("%s:%d %s" % (filename, c.lineno, function.name) for c in pins)
+        reads = any(_child_call_name(c) in _CHILD_READERS for c in calls) or any(
+            isinstance(c.func, ast.Attribute) and c.func.attr in ("run", "Popen", "check_output", "check_call", "call")
+            and isinstance(c.func.value, ast.Name) and c.func.value.id == "subprocess"
+            and any(isinstance(n, ast.Name) and n.id in _CHILD_SCRIPTS for n in ast.walk(c)) for c in calls)
+        if not reads or id(function) in branching:
+            continue
+        nodes = list(ast.walk(function))
+        parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
+        first = function.body[0] if function.body else None
+        doc = first.value if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) else None
+        for node in nodes:
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)) or node is doc:
+                continue
+            for match in _CHILD_FLAG.finditer(node.value):
+                value = match.group(1)
+                if value[:1] in ("", '"', "'", "<"):
+                    continue
+                if _CHILD_HOLE.match(value) and _child_hole_is_host_aware(node, parents, match.start(1)):
+                    continue
+                found.append("%s:%d %s" % (filename, node.lineno, function.name))
+                break
+    return found
+
 class PrintedPathScanTests(unittest.TestCase):
     r"""No printed-command pattern may find a path word by its characters.
 
@@ -2179,6 +2319,60 @@ class StaticPlatformChecks(unittest.TestCase):
                 continue
             found.extend(dialect_mix_findings(path.name, path.read_text(encoding="utf-8")))
         self.assertEqual([], found, "Fixed-dialect text parsed as host dialect (pin is_windows or mark posix_only): %s" % (found,))
+
+    def test_no_child_output_expectation_is_pinned_to_one_dialect(self):
+        # Class 2b: positive controls first, then the repo itself.
+        synth = (
+            "import _hostcase\n"
+            "from unittest.mock import patch\n"
+            "class T:\n"
+            "    def _posix_words(self, text):\n"
+            "        with patch.object(_hostcase, \"is_windows\", return_value=False):\n"
+            "            return _hostcase.split(text)\n"
+            "    def test_bare_user(self):\n"
+            "        reason = self.denial(payload)\n"
+            "        self.assertIn(\"--user alice\", reason)\n"
+            "    def test_branched(self):\n"
+            "        reason = self.denial(payload)\n"
+            "        if not _hostcase.child_is_windows():\n"
+            "            self.assertIn(\"--user alice\", reason)\n"
+            "    def test_mentions_the_helper_in_text_only(self):\n"
+            "        reason = self.denial(payload)\n"
+            "        note = \"child_split child_is_windows\"\n"
+            "        self.assertIn(\"--session %s off\" % SESSION, reason)\n"
+            "    @_hostcase.posix_only('posix spelling')\n"
+            "    def test_skipped(self):\n"
+            "        self.assertIn(\"--user alice\", self.denial(payload))\n"
+            "    def test_quoted_hole(self):\n"
+            "        self.assertIn(\"--root %s x\" % _hostcase.quote(root), self.cli(root))\n"
+            "def via_helper(reason):\n"
+            "    return _hostcase.child_split(reason)\n"
+            "class U:\n"
+            "    def test_through_a_helper(self):\n"
+            "        via_helper(self.denial(payload))\n"
+            "        self.assertIn(\"--run-id abc\", self.block(payload))\n"
+        )
+        self.assertEqual(child_dialect_findings("test_synth.py", synth, allowed={}),
+                         ["test_synth.py:5 _posix_words", "test_synth.py:9 test_bare_user",
+                          "test_synth.py:17 test_mentions_the_helper_in_text_only",
+                          "test_synth.py:28 test_through_a_helper"])
+        self.assertEqual(child_dialect_findings("test_synth.py", synth,
+                                                allowed={("test_synth.py", "test_bare_user"): "reason"}),
+                         ["test_synth.py:5 _posix_words", "test_synth.py:17 test_mentions_the_helper_in_text_only",
+                          "test_synth.py:28 test_through_a_helper"])
+        sources = {path.name: path.read_text(encoding="utf-8") for path in sorted(HERE.glob("*.py"))
+                   if path.name != "_hostcase.py"}
+        unreasoned = sorted("%s:%s" % key for key, reason in _CHILD_DIALECT_ALLOWED.items() if not reason.strip())
+        stale = sorted("%s:%s" % (filename, name) for filename, name in _CHILD_DIALECT_ALLOWED
+                       if filename not in sources or not any(
+                           item.endswith(" " + name) for item in child_dialect_findings(filename, sources[filename], {})))
+        self.assertEqual([], unreasoned, "Allow-list entries need a reason: %s" % (unreasoned,))
+        self.assertEqual([], stale, "Stale child-dialect allow-list entries (remove them): %s" % (stale,))
+        found = []
+        for name, source in sources.items():
+            found.extend(child_dialect_findings(name, source))
+        self.assertEqual([], found, "Child-output text checked in one dialect (parse with _hostcase.child_split or "
+                                    "branch on _hostcase.child_is_windows): %s" % (found,))
 
     def test_dialect_mix_scan_flags_string_patch_targets_and_paths_with_n(self):
         synth = (
