@@ -314,21 +314,7 @@ park() {
       printf '_cmd=%s\n' "$cmd"
       printf '_parent=$PPID\n'
       cat <<'PARKNOW'
-_gparent=$(python3 -I -B -c 'import sys
-try:
-    print(open("/proc/%s/stat" % sys.argv[1]).read().split(") ")[1].split()[1])
-    sys.exit(0)
-except Exception: pass
-try:
-    import ctypes, struct
-    class K(ctypes.Structure): _fields_=[("x", ctypes.c_ulonglong*200)]
-    libc=ctypes.CDLL("libc.dylib", use_errno=True)
-    mib=(ctypes.c_int*4)(1,14,1,int(sys.argv[1])); sz=ctypes.c_size_t(ctypes.sizeof(K)); buf=K()
-    if libc.sysctl(mib,4,ctypes.byref(buf),ctypes.byref(sz),None,0)==0:
-        print(struct.unpack_from("<i", bytes(buf), 560)[0]); sys.exit(0)
-except Exception: pass
-print("")
-' "$_parent" 2>/dev/null)
+_gparent=$(ps -o ppid= -p "$_parent" 2>/dev/null | tr -d ' ')
 case $_gparent in ''|*[!0-9]*) _gparent=;; esac
 [ -n "$_gparent" ] && [ "$_gparent" != 1 ] || _gparent=
 _real=$(cat "$_pb/$_cmd.parkconf" 2>/dev/null)
