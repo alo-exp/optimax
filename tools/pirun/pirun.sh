@@ -18,6 +18,12 @@
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
 # .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137.
+# One Python releaser (finalize) releases everything a run owns: every slot and lock dir whose pid file names the run,
+# every *.tmp.<pid> file, and PREFIX.child, then the report and .stop, then .exit and PREFIX.lock last. .exit is the commit point: a signal after it does not
+# change the exit code, and a second pass only releases. The watcher runs the
+# same release, under a .reap.<name> guard per dir, when pirun is killed. Three windows remain. A lock dir made before
+# its pid file is written is pidless and is taken over by the next run after it ages out. .reap.* guard dirs are not
+# released by the releaser and expire by age: a .reap.* guard dir that is left behind expires once it is older than PISLOTGRACE. A SIGKILL before the lock is taken leaves no records.
 #
 # --retry-on ERE: when the events of a try match ERE (e.g. '"finalError":"503') and tries are left, the try's events
 # are kept as PREFIX.try<k>.events.jsonl and pirun retries after a backoff (default 4 tries, 120 s, doubling).
@@ -226,6 +232,129 @@ def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error
         last_event=le, last_stop_reason=ls, final_error=fe)
     if report_error is not None: recd["report_error"] = str(report_error)[:300]
     put(p + ".stop", json.dumps(recd) + "\n")
+def _read_pid(path):
+    try:
+        with open(path) as f: return f.read().strip()
+    except OSError: return ""
+def _guard_dir(d):
+    return os.path.join(os.path.dirname(d), ".reap." + os.path.basename(d))
+def _take_guard(d):
+    # Watcher side only (live-pirun calls pass guarded=0). A held guard is
+    # honoured while it is fresh; one older than PISLOTGRACE is a leftover of a
+    # killed reaper and is removed (mkdir arbitrates between expirers). Gives
+    # up after PISLOTGRACE+1 s.
+    g = _guard_dir(d)
+    try: grace = int(os.environ.get("PISLOTGRACE", "5"))
+    except ValueError: grace = 5
+    deadline = time.time() + grace + 1
+    while True:
+        try:
+            os.mkdir(g); return g
+        except FileExistsError: pass
+        except OSError: return None
+        if time.time() >= deadline: return None
+        time.sleep(0.2)
+        try:
+            if time.time() - os.stat(g).st_mtime > grace: os.rmdir(g)
+        except OSError: pass
+def _release_dir(d, pid, guarded):
+    g = None
+    if guarded:
+        g = _take_guard(d)
+        if g is None: return
+    try:
+        if _read_pid(os.path.join(d, "pid")) == str(pid): shutil.rmtree(d, ignore_errors=True)
+    finally:
+        if g is not None:
+            try: os.rmdir(g)
+            except OSError: pass
+def release_scan(p, pid, guarded):
+    # Remove every slot/lock dir owned by pid, every *.tmp.<pid> beside the run
+    # and in the state dirs, and empty PREFIX.child. Paths come from PREFIX.paths.
+    paths = {}
+    try:
+        with open(p + ".paths") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("=", 1)
+                if len(parts) == 2: paths[parts[0]] = parts[1]
+    except OSError: pass
+    slots = paths.get("PISLOTS", "")
+    state = paths.get("PISTATE", "")
+    holds = paths.get("PIHOLDS", "")
+    try:
+        if slots and os.path.isdir(slots):
+            for name in os.listdir(slots):
+                if name.startswith("s") and name[1:].isdigit(): _release_dir(os.path.join(slots, name), pid, guarded)
+    except OSError: pass
+    for base in (state, os.path.join(state, "pools") if state else ""):
+        if not base or not os.path.isdir(base): continue
+        try: names = os.listdir(base)
+        except OSError: continue
+        for name in names:
+            d = os.path.join(base, name)
+            if name.endswith(".lock") and os.path.isdir(d): _release_dir(d, pid, guarded)
+    for base in (state, os.path.join(state, "pools") if state else "", holds, os.path.dirname(p) or "."):
+        if not base or not os.path.isdir(base): continue
+        suf = ".tmp." + str(pid)
+        try: names = os.listdir(base)
+        except OSError: continue
+        for name in names:
+            if name.endswith(suf):
+                try: os.remove(os.path.join(base, name))
+                except OSError: pass
+    try:
+        with open(p + ".child", "w") as f: pass
+    except OSError: pass
+def _write_exit(p, pid, rc):
+    # Write PREFIX.exit (tmp + replace), undoing only our own inode on rerun.
+    etmp = p + ".exit." + str(os.getpid()) + ".tmp"
+    eino = None
+    try:
+        with open(etmp, "w") as ef: ef.write("%s\n" % rc)
+        try: eino = os.stat(etmp).st_ino
+        except OSError: eino = None
+        os.replace(etmp, p + ".exit"); etmp = None
+        if not _still_owner(p, pid):
+            try:
+                if eino is not None and os.stat(p + ".exit").st_ino == eino: os.unlink(p + ".exit")
+            except OSError: pass
+    finally:
+        if etmp is not None:
+            try: os.remove(etmp)
+            except OSError: pass
+def _ign():
+    for _n in os.environ.get("PIRUN_IGNORE_SIGS", "").split():
+        try: signal.signal(getattr(signal, "SIG" + _n), signal.SIG_IGN)
+        except (AttributeError, OSError, ValueError): pass
+def _committed(p, pid):
+    # PREFIX.exit exists and belongs to this run (launch removes it under the lock):
+    # the commit mark is set, so a later pass only releases, never writes.
+    return os.path.exists(p + ".exit") and _still_owner(p, pid)
+def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded):
+    # Ending: release admission resources, then the report (when the path has
+    # one) and the ended .stop. PREFIX.exit is not touched: it is the commit.
+    release_scan(p, pid, guarded)
+    if _committed(p, pid):
+        _release_dir(p + ".lock", pid, guarded)
+        return
+    _rerr = None
+    if extract:
+        if _still_owner(p, pid):
+            _rerr = report(p, extract, pid)
+    if _still_owner(p, pid):
+        ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
+def _commit(p, pid, rc, guarded):
+    # Commit: write PREFIX.exit (the commit mark), then remove PREFIX.lock last.
+    if _committed(p, pid):
+        release_scan(p, pid, guarded)
+    elif _still_owner(p, pid):
+        _write_exit(p, pid, rc)
+    if _still_owner(p, pid) or _read_pid(p + ".lock/pid") == str(pid):
+        _release_dir(p + ".lock", pid, guarded)
+def finalize(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded):
+    # The whole release in one process (the watcher): ending, then commit.
+    _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded)
+    _commit(p, pid, rc, guarded)
 def alive(pid, n):
     try: os.kill(pid, 0)
     except ProcessLookupError: return False
@@ -242,6 +371,14 @@ if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
     put(p + ".stop", json.dumps({"state": "running", "pid": int(pid), "started": started, "try": int(k),
         "child": int(child) if child else None, "slot": slot or None,
         "holds": int(holds or 0), "held_secs": int(held or 0)}) + "\n")
+elif cmd == "ending":   # ending PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT GUARDED: release, report, .stop
+    _ign()
+    pid, started, rc, reason, sig, tries, holds, held, extract, guarded = sys.argv[3:13]
+    _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded == "1")
+elif cmd == "finalize":   # finalize PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT GUARDED: the commit (.exit, then PREFIX.lock)
+    _ign()
+    pid, started, rc, reason, sig, tries, holds, held, extract, guarded = sys.argv[3:13]
+    _commit(p, pid, rc, guarded == "1")
 elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT
     for _n in os.environ.get("PIRUN_IGNORE_SIGS", "").split():
         try: signal.signal(getattr(signal, "SIG" + _n), signal.SIG_IGN)
@@ -261,7 +398,11 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
         with open(p + ".stop") as f: rec = json.load(f)
     except (OSError, ValueError): rec = {}
     if rec.get("state") == "ended":
+        # pirun finished its records but may have been killed before removing
+        # PREFIX.lock etc.: run the idempotent release without rewriting them.
         if not os.path.exists(p + ".exit"): put(p + ".exit", "%s\n" % rec.get("exit"))
+        release_scan(p, pid, True)
+        _release_dir(p + ".lock", pid, True)
         sys.exit()
     _rp = rec.get("pid")
     if _rp is not None and int(_rp) != pid: sys.exit()
@@ -286,47 +427,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             time.sleep(0.2)
         try: os.killpg(_child, signal.SIGKILL)
         except OSError: pass
-    if rec.get("slot"):
-        _slot = rec["slot"]; _g = os.path.join(os.path.dirname(_slot), ".reap." + os.path.basename(_slot)); _held = False
-        try:
-            try: os.mkdir(_g); _held = True
-            except FileExistsError:
-                try:
-                    _grace = int(os.environ.get("PISLOTGRACE", "5"))
-                except ValueError: _grace = 5
-                try:
-                    if time.time() - os.path.getmtime(_g) > _grace: os.rmdir(_g)
-                except OSError: pass
-            except OSError: pass
-            if _held:
-                try:
-                    with open(os.path.join(_slot, "pid")) as f: owner = f.read().strip()
-                    if owner == str(pid): shutil.rmtree(_slot, ignore_errors=True)
-                except OSError: pass
-        finally:
-            if _held:
-                try: os.rmdir(_g)
-                except OSError: pass
-    if extract and not _still_owner(p, pid): sys.exit()
-    _rerr = report(p, extract, pid)
-    if not _still_owner(p, pid): sys.exit()
-    ended(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, _rerr)
-    if not _still_owner(p, pid): sys.exit()
-    _etmp = p + ".exit." + str(os.getpid()) + ".tmp"
-    _eino = None
-    try:
-        with open(_etmp, "w") as _ef: _ef.write("137\n")
-        try: _eino = os.stat(_etmp).st_ino
-        except OSError: _eino = None
-        os.replace(_etmp, p + ".exit"); _etmp = None
-        if not _still_owner(p, pid):
-            try:
-                if _eino is not None and os.stat(p + ".exit").st_ino == _eino: os.unlink(p + ".exit")
-            except OSError: pass
-    finally:
-        if _etmp is not None:
-            try: os.remove(_etmp)
-            except OSError: pass
+    finalize(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, extract, True)
 '
 SIGTAB_TERM="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
 SIGTAB_FAULT="ILL TRAP EMT FPE BUS SEGV SYS"
@@ -337,7 +438,16 @@ export PIRUN_SIGTAB_ALL="$SIGTAB_ALL"
 sig_num() { kill -l "$1" 2>/dev/null; }
 STARTED=$(now); CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
 rec() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
-usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; DONEFLAG=1; rec ended 2 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 2 > "$OUT.exit"; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; trap - EXIT; exit 2; }
+fin_ending() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" ending "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }
+fin_commit() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" finalize "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }
+fin() {  # fin RC REASON SIGNAL REPORT: FINSTAGE=ending or FINSTAGE=commit runs one stage; unset runs both
+  case ${FINSTAGE:-} in
+    ending) fin_ending "$@";;
+    commit) fin_commit "$@";;
+    *) fin_ending "$@"; fin_commit "$@";;
+  esac
+}
+usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; DONEFLAG=1; fin 2 launch-failed "" "$REPORT"; trap - EXIT; exit 2; }
 for _s in $SIGTAB_TERM; do trap "[ -n \"\$SIGP\" ] || SIGP=\"$_s \$(sig_num $_s)\"" "$_s"; done
 
 # Reused --out (D5): make OUT absolute, check its directory, take the lock, clear the earlier run's per-run
@@ -354,6 +464,9 @@ if [ -n "$OUT" ]; then
     rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
   fi
   echo $$ > "$OUT.lock/pid"
+  _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
+  { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
+  unset _paths_slots _paths_state _paths_holds
   rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT".report.md.*.tmp "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
   REPORT=$(abs "$REPORT")
   case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
@@ -388,7 +501,7 @@ fi
 
 PISLOTS=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}")
 PISTATE=$(abs "${PISTATE:-$HOME/.local/state/pirun}")
-mkdir -p "$PISTATE" 2>/dev/null || { echo "pirun: cannot create state dir $PISTATE" > "$OUT.stderr"; DONEFLAG=1; rec ended 125 launch-failed "" "$k" "$HOLDS" "$HELD" "$REPORT"; echo 125 > "$OUT.exit"; trap - EXIT; [ "$(cat "$OUT.lock/pid" 2>/dev/null)" = $$ ] && rm -rf "$OUT.lock"; exit 125; }
+mkdir -p "$PISTATE" 2>/dev/null || { echo "pirun: cannot create state dir $PISTATE" > "$OUT.stderr"; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; }
 PIPOOLSTART=${PIPOOLSTART:-3}; PIPOOLMAX=${PIPOOLMAX:-12}; PIPOOLSTEP=${PIPOOLSTEP:-300}; PIPOOLIDLE=${PIPOOLIDLE:-3600}
 PICPUHI=${PICPUHI:-80}; PICPULO=${PICPULO:-70}; PICPUWIN=${PICPUWIN:-180}; PICPUSTEP=${PICPUSTEP:-15}; PISTARTS=${PISTARTS:-2}
 for v in PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS; do
@@ -663,19 +776,11 @@ is_timed_out() {  # is_timed_out RC T1 T0: TIMEDOUT=1 iff RC is 124/137 and T1-T
     if [ $(($2-$3)) -ge "$TO" ]; then TIMEDOUT=1; fi
   fi
 }
-lock_release_mine() {  # lock_release_mine DIR: remove DIR only when its pid file holds this run pid ($$)
-  [ "$(cat "$1/pid" 2>/dev/null)" = $$ ] && rm -rf "$1"
-}
-finish() {  # finish RC REASON SIGNAL: free the slot, then report, .stop and .exit, in that order
+finish() {  # finish RC REASON SIGNAL: ending (release, report, .stop), then DONE, then the commit (.exit, PREFIX.lock)
   [ -n "$DONE" ] && return
   local _rep=$REPORT; [ -n "$REPORTRIED" ] && _rep=; REPORTRIED=1
-  : > "$OUT.child"
-  [ -n "${PSF:-}" ] && lock_release_mine "$PSF.lock"
-  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/hardcap.lock"
-  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/starts.lock"
-  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/cpu.lock"
-  slot_free; rec ended "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "$_rep"; echo "$1" > "$OUT.exit"; FINRC=$1; DONE=1
-  lock_release_mine "$OUT.lock"
+  FINSTAGE=ending fin "$1" "$2" "$3" "$_rep"; FINRC=$1; DONE=1; SLOT=
+  FINSTAGE=commit fin "$1" "$2" "$3" "$_rep"
 }
 sig_replay() { SIGQ=; if [ -n "$SIGP" ]; then set -- $SIGP; SIGP=; onsig "$1" "$2"; fi; }
 onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10 s, then kill it
@@ -689,14 +794,9 @@ onsig() {  # onsig NAME NUMBER: stop pi (its whole process group), wait up to 10
     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
     kill -KILL -- -"$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
   fi
-  [ -n "${PSF:-}" ] && lock_release_mine "$PSF.lock"
-  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/hardcap.lock"
-  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/starts.lock"
-  [ -n "${PISTATE:-}" ] && lock_release_mine "$PISTATE/cpu.lock"
   finish $((128+$2)) killed "$1"; exit ${FINRC:-$((128+$2))}
 }
 for _s in $SIGTAB_TERM; do trap "onsig $_s $(sig_num $_s)" "$_s"; done
-trap 'rc=$?; [ -n "$DONE$DONEFLAG" ] && finish $rc error ""' EXIT
 sig_replay
 
 rec running 1 "" "" "$HOLDS" "$HELD"

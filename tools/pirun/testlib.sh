@@ -201,7 +201,8 @@ runp() {
   if _sandbox_ok; then
     "$PIRUN" "${args[@]}" "$@"
   else
-    PATH="$_libdir/testbin:$PATH" "$PIRUN" "${args[@]}" "$@"
+    case $PATH in "$C/parkbin:"*) PATH="$_libdir/testbin:${PATH}" "$PIRUN" "${args[@]}" "$@";;
+      *) PATH="$_libdir/testbin:$PATH" "$PIRUN" "${args[@]}" "$@";; esac
   fi
 }
 
@@ -270,6 +271,83 @@ _clean_holds_bad() { # _clean_holds_bad: true when any $PIHOLDS/<pool> is not ex
   done
   return 1
 }
+_generic_pidword_bad() { # _generic_pidword_bad PFX PID: true when any regular file under $C (except $C/pids, test logs, the run record and PREFIX.paths) names PID as a whole word
+  local _pfx=$1 _pid=$2 _f _hit=0 _v
+  case $_pid in ''|*[!0-9]*) return 1;; esac
+  [ -n "$C" ] && [ -d "$C" ] || return 1
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    case $_f in "$C/pids"|"$C/park/"*|"$C"/*.paths|"$_pfx.stop"|"${_pfx}.paths"|"$C"/*.log|"$C/cap.txt"|"$C/gcap.txt"|"$C"/d*/out.stop|"$C"/*.stop) continue;; esac
+    case $_f in */pid|*.lock/pid) continue;; esac
+    _v=$(python3 -I -B -c 'import re,sys
+try:
+    t=open(sys.argv[1],errors="ignore").read()
+except OSError: sys.exit(0)
+sys.exit(0 if re.search(r"(?<![0-9])" + sys.argv[2] + r"(?![0-9])", t) else 1)' "${_f:?}" "$_pid" 2>/dev/null)
+    if [ $? = 0 ]; then _hit=1; break; fi
+  done <<EOF_GENERIC
+$(find "$C" -type f 2>/dev/null)
+EOF_GENERIC
+  [ $_hit = 1 ]
+}
+_generic_locks_bad() { # true when any *.lock dir or *.tmp.<deadpid> / *.<deadpid>.tmp file remains under $C (except $C/park; live-pid tmps belong to other runs)
+  local _f _suf
+  [ -n "$C" ] && [ -d "$C" ] || return 1
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    case $_f in "$C/park/"*) continue;; esac
+    _suf=
+    case $_f in
+      *.tmp.*) _suf=${_f##*.tmp.};;
+      *.tmp) _suf=${_f%.tmp}; _suf=${_suf##*.};;
+    esac
+    case $_suf in ''|*[!0-9]*) : ;;
+      *) kill -0 "$_suf" 2>/dev/null && continue ;;
+    esac
+    return 0
+  done <<EOF_GENERIC_LOCKS
+$(find "$C" \( -path "$C/park" -prune \) -o \( -name '*.lock' -o -name '*.tmp.*' -o -name '*.[0-9]*.tmp' \) -print 2>/dev/null)
+EOF_GENERIC_LOCKS
+  return 1
+}
+_generic_procs_bad() { # true when a process command line naming $C is visible: /proc on Linux, else a test-owned sleeper recorded in $C/pids naming $C in its marker file
+  local _own="" _p _line _pid _cmd
+  [ -n "$C" ] && [ -d "$C" ] || return 1
+  if [ -d /proc ] && [ -n "$(ls /proc 2>/dev/null | head -1)" ]; then
+    while IFS= read -r _line; do
+      [ -n "$_line" ] || continue
+      _pid=$(printf '%s' "$_line" | cut -d' ' -f1)
+      _cmd=$(printf '%s' "$_line" | cut -d' ' -f2-)
+      case $_pid in ''|*[!0-9]*) continue;; esac
+      [ "$_pid" = "$$" ] && continue
+      case $_cmd in *"_generic_procs_bad"*) continue;; esac
+      case $_cmd in *"$C"*) return 0;; esac
+    done <<EOF_GENERIC_PROCS
+$(python3 -I -B -c 'import glob,os
+for f in glob.glob("/proc/[0-9]*/cmdline"):
+    try: c=open(f,"rb").read().replace(b"\x00",b" ").decode(errors="ignore").strip()
+    except OSError: continue
+    if c: print(f.split("/")[2] + " " + c)' 2>/dev/null)
+EOF_GENERIC_PROCS
+    return 1
+  fi
+  # macOS in this sandbox: ps is denied for other pids, so fall back to the
+  # test-owned processes recorded in $C/pids whose marker names $C and live.
+  if [ -f "$C/pids" ]; then
+    while read -r _p; do
+      case $_p in ''|*[!0-9]*) continue;; esac
+      kill -0 "$_p" 2>/dev/null || continue
+      [ -e "$C/procalive.$_p" ] && return 0
+    done < "$C/pids"
+  fi
+  return 1
+}
+assert_clean_generic() { # assert_clean_generic PFX PID: generic clean checks against dead pirun PID
+  local pfx=$1 deadpid=${2:-}
+  check "clean: generic pid word" '! _generic_pidword_bad "$pfx" "$deadpid"' "$pfx"
+  check "clean: generic locks and tmps" '! _generic_locks_bad' "$pfx"
+  check "clean: generic case processes" '! _generic_procs_bad' "$pfx"
+}
 assert_clean() { # assert_clean PFX [EXIT]
   local pfx=$1 want=${2:-} slots="" plocks="" f d v tmps="" owners=""
   check "clean: out lock absent" '[ ! -e "$pfx.lock" ]' "$pfx"
@@ -286,6 +364,9 @@ assert_clean() { # assert_clean PFX [EXIT]
   owners="${slots} ${PISTATE:-/nonexistent}/cpu.lock/pid ${PISTATE:-/nonexistent}/starts.lock/pid ${PISTATE:-/nonexistent}/hardcap.lock/pid ${plocks}"
   check "clean: slot and lock owners" '! _clean_owns_bad $owners' "$pfx"
   check "clean: holds" '! _clean_holds_bad' "$pfx"
+  local _deadpid=""
+  [ -f "$pfx.stop" ] && _deadpid=$(field "$pfx" pid)
+  case $_deadpid in ''|*[!0-9]*) :;; *) assert_clean_generic "$pfx" "$_deadpid";; esac
 }
 
 # park helper (H1): park a command at an exact point so a later batch can
@@ -301,24 +382,25 @@ assert_clean() { # assert_clean PFX [EXIT]
 # only prepends testbin when sandbox-exec is unusable, so parkbin stays first
 # for pirun itself, and inside pirun's children parkbin precedes the rest.
 park() {
-  local name=$1 cmd=$2 glob=$3 pb=$C/parkbin pd=$C/park real= _pb
+  local name=$1 cmd=$2 glob=$3 pb=$C/parkbin pd=$C/park real= _pb _base
+  case $cmd in /*) _base=$(basename "$cmd");; *) _base=$cmd;; esac
   [ -n "$C" ] || { echo "park: no case dir" >&2; return 1; }
   _pb=$C/parkbin
   real=$(PATH=${PATH/"$_pb:"/} command -v "$cmd" 2>/dev/null) || real=$(command -v "$cmd")
   [ -n "$real" ] || { echo "park: cannot find real $cmd" >&2; return 1; }
   mkdir -p "$pb" "$pd" || return 1
-  if [ ! -e "$pb/$cmd.parkconf" ]; then
-    printf '%s\n' "$real" > "$pb/$cmd.parkconf"
+  if [ ! -e "$pb/$_base.parkconf" ]; then
+    printf '%s\n' "$real" > "$pb/$_base.parkconf"
     {
       printf '#!/bin/bash\n'
       printf '_case=%s\n' "$C"
       printf '_pb=%s\n' "$_pb"
-      printf '_cmd=%s\n' "$cmd"
+      printf '_cmd=%s\n' "$_base"
       printf '_parent=$PPID\n'
       cat <<'PARKNOW'
-_gparent=$(ps -o ppid= -p "$_parent" 2>/dev/null | tr -d ' ')
+_gparent=$(ps -o ppid= -p "$_parent" 2>/dev/null | tr -d ' '); _psrc=$?
 case $_gparent in ''|*[!0-9]*) _gparent=;; esac
-[ -n "$_gparent" ] && [ "$_gparent" != 1 ] || _gparent=
+[ "$_psrc" = 0 ] && [ -n "$_gparent" ] && [ "$_gparent" != 1 ] || _gparent=
 _real=$(cat "$_pb/$_cmd.parkconf" 2>/dev/null)
 [ -n "$_real" ] || _real=$(command -v "$_cmd" 2>/dev/null)
 _args="$*"
@@ -343,11 +425,11 @@ if [ -n "$_parked" ]; then
 fi
 exec "$_real" "$@"
 PARKNOW
-    } > "$pb/$cmd"
-    chmod +x "$pb/$cmd"
-    : > "$pb/$cmd.parks"
+    } > "$pb/$_base"
+    chmod +x "$pb/$_base"
+    : > "$pb/$_base.parks"
   fi
-  printf '%s %s\n' "$name" "$glob" >> "$pb/$cmd.parks"
+  printf '%s %s\n' "$name" "$glob" >> "$pb/$_base.parks"
 }
 park_path() { printf '%s' "$C/parkbin:$PATH"; }
 park_wait() { # park_wait NAME [SECS=10]: 0 when NAME.hit exists, 1 on timeout

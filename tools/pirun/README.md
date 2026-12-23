@@ -62,6 +62,7 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 
 `.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written. The exception is a pirun killed by a fault signal or by `KILL`: it has no exit code of its own, and the watcher writes 137 instead.
 
+
 The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`.
 
 ## Stop reasons
@@ -111,6 +112,8 @@ Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOO
 Slots are lock directories `PISLOTS/s<n>` with `n` from 1 up, so `s1`, `s2`, and so on. Each holds the owner's pid and pool. They are polled every `PIWAIT` (default 20) seconds. A slot whose owner is gone is reclaimed. The default `PISLOTS` is `~/.local/state/pirun/slots`.
 
 `PISLOTGRACE` (default 5) is the grace in seconds before a stale slot is reclaimed: a slot with no pid is reclaimed only once older than `PISLOTGRACE` seconds, and a slot whose pid is gone is reclaimed at once.
+
+One Python releaser (`finalize`) releases everything a run owns: every slot and lock dir whose `pid` file names the run, every `*.tmp.<pid>` file, and `PREFIX.child`, then the report and `.stop`, then `.exit` and `PREFIX.lock` last. `.exit` is the commit point: a signal after it does not change the exit code, and a second pass only releases. The watcher runs the same release, under a `.reap.<name>` guard per dir, when `pirun` is killed. Three windows remain. A lock dir made before its `pid` file is written is pidless and is taken over by the next run after it ages out. `.reap.*` guard dirs are not released by the releaser and expire by age (`PISLOTGRACE`). A `SIGKILL` before the lock is taken leaves no records.
 
 A reclaim takes a `.reap.<name>` guard dir next to the dir it removes (`$(dirname DIR)/.reap.$(basename DIR)`), re-checks the owner under the guard (it re-reads `DIR/pid` under the guard), and removes the guard when done. If the guard is held, the pass gives up and counts the dir as live.
 
