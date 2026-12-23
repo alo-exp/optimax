@@ -208,7 +208,10 @@ runp() {
 # $PFX.exit/.stop/.child, $PISTATE/cpu.lock|starts.lock|hardcap.lock and
 # $PISTATE/pools/<pool>.lock and $PISLOTS/s<n> (mkdir dirs with pid files),
 # tmp files $PFX*.tmp.*, $PISTATE/*.tmp.* , $PIHOLDS/*.tmp.*, and hold files
-# $PIHOLDS/<pool> whose single line is the hold-END epoch (no pid field).
+# $PIHOLDS/<pool> (pool_write writes the hold-END epoch there, meant to outlive
+# a run; no pid field). Item 7 "clean: holds" is well-formed iff every regular
+# hold file (not *.tmp.*, which is item 2) holds exactly one non-negative
+# integer line; a missing $PIHOLDS dir or no hold files passes.
 _clean_tmp_bad() { # _clean_tmp_bad FILE...: true when any *.tmp.* has a dead pid suffix
   local f suf
   for f in "$@"; do
@@ -252,15 +255,16 @@ _clean_child_ok() { # _clean_child_ok PFX: .child absent/empty, or its last fiel
   case $last in ''|*[!0-9]*) return 1;; esac
   ! kill -0 "$last" 2>/dev/null
 }
-_clean_holds_bad() { # _clean_holds_bad: true when any $PIHOLDS/<pool> line names a dead pid
-  local f v
+_clean_holds_bad() { # _clean_holds_bad: true when any $PIHOLDS/<pool> is not exactly one non-negative integer line
+  local f v n
   [ -n "${PIHOLDS:-}" ] && [ -d "$PIHOLDS" ] || return 1
   for f in "$PIHOLDS"/*; do
     [ -f "$f" ] || continue
     case $f in *.tmp.*) continue;; esac
-    v=$(tr -d ' \t\r\n' < "$f" 2>/dev/null)
-    case $v in ''|*[!0-9-]*) continue;; esac
-    kill -0 "$v" 2>/dev/null || return 0
+    n=$(awk 'END { print NR+0 }' "$f" 2>/dev/null)
+    [ "$n" = 1 ] || return 0
+    v=$(cat "$f" 2>/dev/null)
+    case $v in ''|*[!0-9]*) return 0;; esac
   done
   return 1
 }
