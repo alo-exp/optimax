@@ -4452,13 +4452,12 @@ t_reuse_clears_old_try_archives() {
 }
 
 t_signal_timing_term_during_cpu_sample_frees_cpu_lock() {
-  # PICPUCMD sleeps then prints a low number, so cpu_avg holds cpu.lock
-  # through a slow sample. Start pirun in its own group (set -m), wait until
-  # $PISTATE/cpu.lock exists and names pirun's pid ($$ is written by lk),
-  # then TERM the whole group. TERM to pirun alone would pass even today
-  # (bash waits for the $(cpu_avg) subshell, which ulks itself, and $$ in
-  # that subshell is the parent pid); the group TERM also kills the sample
-  # subshell mid-flight, so only finish/onsig releasing cpu.lock can free it.
+  # PICPUCMD sleeps then prints a low number, so cpu_avg (in-process since
+  # r5w2: it sets CPUAVG, no subshell) holds cpu.lock through a slow sample.
+  # Start pirun in its own group (set -m), wait until $PISTATE/cpu.lock
+  # exists and names pirun's pid ($$ is written by lk), then TERM the whole
+  # group. The group TERM also kills the remaining $(cpu_sample) subshell
+  # mid-flight, so only finish/onsig releasing cpu.lock can free it.
   # Uses only this case's PISTATE ($PISTATE from newcase), never the real one.
   local bg rc i ppid seen owner sawexit
   rm -f "$PISTATE/cpu.samples"
@@ -4622,6 +4621,101 @@ t_testlib_park_parent_dies() {
   check "park parent dies: cpu.lock NOT created by shim" '[ ! -e "$PISTATE/cpu.lock" ]' "$C/o2"
 }
 
+_cpu_chain_info() {  # _cpu_chain_info PIRUNPID SHIMPID: prints "<depth> <root> <psok>": depth = edges PIRUNPID->SHIMPID found via /usr/bin/pgrep -P (0 when not found); root = the child of PIRUNPID on that path (SHIMPID itself at depth 1); psok = 1 only when /bin/ps -o ppid= -p ROOT exits 0 and really prints PIRUNPID (this sandbox refuses /bin/ps with EPERM, then psok=0 and callers skip the ps-only leg). Depth is bounded (4 edges), so a missing pgrep chain prints "0  0", never a vacuous pass at the caller's setup check.
+  local _pp=$1 _leaf=$2 _c _d1 _d2 _d3 _depth=0 _root="" _out="" _rc=0 _psok=0
+  case $_pp in ''|*[!0-9]*) printf '0  0\n'; return 0;; esac
+  case $_leaf in ''|*[!0-9]*) printf '0  0\n'; return 0;; esac
+  for _c in $(/usr/bin/pgrep -P "$_pp" 2>/dev/null); do
+    if [ "$_c" = "$_leaf" ]; then _depth=1; _root=$_c; break; fi
+    for _d1 in $(/usr/bin/pgrep -P "$_c" 2>/dev/null); do
+      if [ "$_d1" = "$_leaf" ]; then _depth=2; _root=$_c; break 2; fi
+      for _d2 in $(/usr/bin/pgrep -P "$_d1" 2>/dev/null); do
+        if [ "$_d2" = "$_leaf" ]; then _depth=3; _root=$_c; break 3; fi
+        for _d3 in $(/usr/bin/pgrep -P "$_d2" 2>/dev/null); do
+          if [ "$_d3" = "$_leaf" ]; then _depth=4; _root=$_c; break 4; fi
+        done
+      done
+    done
+  done
+  if [ -n "$_root" ]; then
+    _out=$(/bin/ps -o ppid= -p "$_root" 2>/dev/null); _rc=$?
+    _out=$(printf '%s' "$_out" | /usr/bin/tr -d ' \t')
+    if [ "$_rc" = 0 ] && [ "$_out" = "$_pp" ]; then _psok=1; fi
+  fi
+  printf '%s %s %s\n' "$_depth" "$_root" "$_psok"
+}
+
+t_cpu_avg_no_orphan_after_kill() {  # no cpu_avg work outlives pirun: SIGKILL pirun while its cpu sample (parked cat) runs under cpu.lock; the parked shim must not stay under a live $(cpu_avg) subshell
+  local bg="" ppid="" spid="" depth=0 root="" psok=0 gone=0 sawexit=0 i=0 info=""
+  park cs cat "*/cpu"
+  PATH=$(park_path) runp --out "$C/o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  check "cpu no orphan: park_wait sees the parked cpu sample" 'park_wait cs 15' "$C/o"
+  ppid=$(cat "$C/o.lock/pid" 2>/dev/null); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  spid=$(park_pid cs); [ -n "$spid" ] && echo "$spid" >> "$C/pids"
+  info=$(_cpu_chain_info "$ppid" "$spid"); set -- $info; depth=${1:-0}; root=${2:-}; psok=${3:-0}
+  case $depth in ''|*[!0-9]*) depth=0;; esac
+  case $psok in 1) :;; *) psok=0;; esac
+  [ -n "$root" ] && [ "$root" != "$spid" ] && echo "$root" >> "$C/pids"
+  echo "     cpu no orphan: ppid=$ppid spid=$spid depth=$depth root=$root psok=$psok"
+  check "cpu no orphan: pirun pid, shim pid and chain seen" '[ -n "$ppid" ] && [ -n "$spid" ] && [ "$depth" -ge 1 ]' "$C/o"
+  # depth from pirun: pirun -> $(cpu_sample) subshell -> parked cat is 2 (allowed: it touches no shared state, per r5w2 brief); a $(cpu_avg) subshell layer between pirun and the sample makes it 3, and that layer is the orphan that outlives a SIGKILL
+  check "cpu no orphan: cat hangs at most under the cpu_sample subshell" '[ "$depth" -le 2 ]' "$C/o"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  sawexit=0; i=0
+  while [ $i -lt 100 ]; do [ "$(cat "$C/o.exit" 2>/dev/null)" = 137 ] && { sawexit=1; break; }; sleep 0.2; i=$((i+1)); done
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
+  check "cpu no orphan: .exit 137 within 20s" '[ "$sawexit" = 1 ] && [ "$(cat "$C/o.exit" 2>/dev/null)" = 137 ]' "$C/o"
+  if [ "$psok" = 1 ]; then
+    gone=0; i=0
+    while [ $i -lt 10 ]; do { [ -z "$spid" ] || ! kill -0 "$spid" 2>/dev/null; } && { gone=1; break; }; sleep 0.2; i=$((i+1)); done
+    check "cpu no orphan: shim gone after pirun died" '[ "$gone" = 1 ]' "$C/o"
+  else
+    echo "skip cpu no orphan: shim gone after pirun died (/bin/ps -o ppid= cannot run here, so the shim cannot see its grandparent pirun die; the pgrep -P depth leg above decides)"
+  fi
+  # cleanup: kill only pids recorded above (found as children of the pirun this case started), then release the shim
+  [ -n "$root" ] && kill -KILL "$root" 2>/dev/null
+  park_go cs
+  [ -n "$spid" ] && kill -KILL "$spid" 2>/dev/null
+  return 0
+}
+
+t_cpu_avg_retry_sleep_no_orphan_after_kill() {  # no cpu_avg retry outlives pirun: cpu.lock held by a live foreign holder, pirun SIGKILLed while its cpu_avg lk mkdir is parked; releasing the mkdir must not let an orphan reach lk's retry sleep 0.1 (parked as slp) after pirun is dead
+  local bg="" ppid="" spid="" depth=0 root="" psok=0 sawexit=0 i=0 info="" holder="" lockpath="$PISTATE/cpu.lock" slpid=""
+  mkdir -p "${PISTATE:?}"
+  sleep 60 & holder=$!; echo "$holder" >> "$C/pids"
+  mkdir "${lockpath:?}" && echo "$holder" > "${lockpath:?}/pid"
+  park m1 mkdir "*/cpu.lock"
+  park slp sleep '0.1'
+  PATH=$(park_path) runp --out "$C/o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; echo "$bg" >> "$C/pids"
+  check "cpu retry no orphan: park_wait sees the parked lk mkdir" 'park_wait m1 15' "$C/o"
+  ppid=$(cat "$C/o.lock/pid" 2>/dev/null); [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  spid=$(park_pid m1); [ -n "$spid" ] && echo "$spid" >> "$C/pids"
+  info=$(_cpu_chain_info "$ppid" "$spid"); set -- $info; depth=${1:-0}; root=${2:-}; psok=${3:-0}
+  case $depth in ''|*[!0-9]*) depth=0;; esac
+  [ -n "$root" ] && [ "$root" != "$spid" ] && echo "$root" >> "$C/pids"
+  echo "     cpu retry no orphan: ppid=$ppid spid=$spid depth=$depth root=$root psok=$psok holder=$holder"
+  check "cpu retry no orphan: pirun pid, shim pid and chain seen" '[ -n "$ppid" ] && [ -n "$spid" ] && [ "$depth" -ge 1 ]' "$C/o"
+  # depth from pirun: the lk mkdir shim is a direct child of pirun (1) once cpu_avg runs in-process; under a $(cpu_avg) subshell it is 2, and that subshell keeps retrying after pirun is dead
+  check "cpu retry no orphan: lk mkdir hangs directly under pirun" '[ "$depth" -le 1 ]' "$C/o"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  sawexit=0; i=0
+  while [ $i -lt 100 ]; do [ "$(cat "$C/o.exit" 2>/dev/null)" = 137 ] && { sawexit=1; break; }; sleep 0.2; i=$((i+1)); done
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; fi
+  check "cpu retry no orphan: .exit 137 within 20s" '[ "$sawexit" = 1 ] && [ "$(cat "$C/o.exit" 2>/dev/null)" = 137 ]' "$C/o"
+  # Release the parked mkdir only now that pirun is dead: on HEAD the orphan $(cpu_avg) subshell wakes, its mkdir fails on the foreign lock and it parks at the retry sleep; after the fix the shim's parent pirun is dead, so the shim exits without running mkdir and nothing ever reaches the sleep
+  park_go m1
+  check "cpu retry no orphan: no retry sleep runs after pirun died" '! park_wait slp 2' "$C/o"
+  # cleanup: kill only pids recorded above (foreign holder this case started, chain root found under the pirun this case started, any slp shim that parked), then release the shims
+  slpid=$(park_pid slp); [ -n "$slpid" ] && echo "$slpid" >> "$C/pids"
+  [ -n "$root" ] && kill -KILL "$root" 2>/dev/null
+  park_go slp
+  [ -n "$slpid" ] && kill -KILL "$slpid" 2>/dev/null
+  [ -n "$spid" ] && kill -KILL "$spid" 2>/dev/null
+  [ -n "$holder" ] && kill -KILL "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  return 0
+}
 t_testlib_park_capped_stops() {
   # retrospective coverage (r5y): park_capped is harness written before this case.
   # A fork bomb under a 1 s alarm and a cap of base+50 must return 124 quickly and
