@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 40 | 233 | 7 | 280 |
+| S4 Low | 40 | 236 | 7 | 283 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -2098,6 +2098,27 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_platform_guards.py:781-786`
 - **Problem:** The scan seeds a function only when a call is spelled through the bare name `subprocess`. A call written as `from subprocess import run` or `import subprocess as sp` would not seed, so a child read could hide from the scan. There are none in `tests/` today, so this is a latent reach gap.
 - **Fix:** Resolve `from subprocess import ...` and `import subprocess as ...` spellings to the same seed. Add scanner cases for both spellings with a child read.
+
+### L238. Child dialect scan misses flags built by concatenation or f-strings (S4)
+
+- **Source:** `adv10C/LOW-literal`
+- **Where:** `tests/test_platform_guards.py:978`; `tests/test_platform_guards.py:984`
+- **Problem:** The child dialect scan looks for fixed-dialect flags only in string constants, so a flag built by concatenation such as `"--user " + name` or by an f-string is never seen. A synthetic test confirms the miss. No live site in `tests/` uses either shape today, so this is a latent gap.
+- **Fix:** Match flags in the joined literal text of concatenation and f-string expressions as well as in plain string constants. Add scanner cases for `"--user " + name` and for an f-string flag, each asserting the flag is found.
+
+### L239. Child dialect scan nested lookup spreads scope too widely (S4)
+
+- **Source:** `adv10C/LOW-prec`
+- **Where:** `tests/test_platform_guards.py:863-872`
+- **Problem:** `resolve()` returns every nested def of the called name before it looks at module functions. The nested lookup can spread in-scope status to more functions than the call really reaches. It only widens the scan and never narrows it. With the nested lookup forced to empty the real tree gives the same 54 unallowed findings, so this has no effect today.
+- **Fix:** Return only the nested def the call actually reaches in its scope chain, then fall back to module functions. Add a scanner case with the same name nested and at module level asserting scope does not spread to the unreachable nested def.
+
+### L240. Two child dialect allow-list reasons cite the wrong printing lines (S4)
+
+- **Source:** `adv10C/LOW-cite`
+- **Where:** `tests/test_platform_guards.py:540`; `tests/test_platform_guards.py:558`; `tests/test_activation_user.py:1059`; `skills/optimax/scripts/activation.py:1800`; `skills/optimax/scripts/performance.py:2774-2775`
+- **Problem:** The reason at line 558 cites activation.py lines 1465 and 1815, but its `on --user alice` check at line 1059 is printed at activation.py:1800. The reason at line 540 says activation prints the user, but the printer is performance.py:2774-2775. Both reasons are still true because the user is printed raw, so only the citations are wrong.
+- **Fix:** Add activation.py:1800 to the first reason and name performance.py:2774-2775 as the printer in the second. Add a check that each allow-list reason cites the line that prints the flag it excuses.
 
 ## Could do later (hardening and test coverage)
 
