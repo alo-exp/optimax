@@ -1789,7 +1789,8 @@ sleep 1
 exec "$C/fakepi.sh" "\$@"
 EOSLOW
   chmod +x "$C/slowpi.sh"
-  runp --pi "$C/slowpi.sh" --prompt slow >"$C/run.log" 2>&1 &
+  rm -f "${FAKECOUNT:?}.sig" "${FAKECOUNT:?}.pid"
+  runp --pi "$C/slowpi.sh" --prompt slowpid >"$C/run.log" 2>&1 &
   bg=$!
   echo "$bg" >> "$C/pids"
   childpid=
@@ -1799,6 +1800,15 @@ EOSLOW
   [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
   [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
   check "watcher grace: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/out"
+  # `child` appears as soon as pirun spawns timeout/sandbox-exec, long
+  # before the (slow) pi installs its TERM trap; slowpid writes
+  # $FAKECOUNT.pid only after the trap. Wait for it before the SIGKILL,
+  # so the watcher (polls every 1 s) TERMs a pi whose trap is in place.
+  i=0
+  while [ $i -lt 75 ]; do
+    [ -s "${FAKECOUNT:?}.pid" ] && break
+    sleep 0.2; i=$((i+1))
+  done
   [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
   wait "$bg" 2>/dev/null; rc=$?
   i=0
@@ -2884,8 +2894,8 @@ EOSLOW
   chmod +x "$C/slowpi.sh"
   for sig in INT USR1; do
     num=$(kill -l $sig); want=$((128+num))
-    rm -f "${FAKECOUNT:?}.sig"
-    runp --out "$C/o_$sig" --pi "$C/slowpi.sh" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    rm -f "${FAKECOUNT:?}.sig" "${FAKECOUNT:?}.pid"
+    runp --out "$C/o_$sig" --pi "$C/slowpi.sh" --prompt slowpid >"$C/run_$sig.log" 2>&1 &
     bg=$!; echo "$bg" >> "$C/pids"
     childpid=; i=0
     while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
@@ -2893,6 +2903,14 @@ EOSLOW
     [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
     [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
     check "fwdterm $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
+    # `child` appears as soon as pirun spawns timeout/sandbox-exec, long
+    # before the (slow) pi installs its TERM trap; slowpid writes
+    # $FAKECOUNT.pid only after the trap, so signal once it exists.
+    i=0
+    while [ $i -lt 75 ]; do
+      [ -s "${FAKECOUNT:?}.pid" ] && break
+      sleep 0.2; i=$((i+1))
+    done
     [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
     i=0; while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
     if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
