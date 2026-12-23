@@ -4,6 +4,7 @@ Every check reads `is_windows()` when it is called, so tests/test_platform_guard
 """
 import functools
 import os
+import re
 import shlex
 import tempfile
 from pathlib import Path
@@ -59,6 +60,22 @@ def split(line):
                     i += 1
         words.append("".join(word))
     return words
+
+
+def printed_commands(text):
+    """One argv list per printed command in `text`, parsed with `split` (never matched by characters).
+
+    A printed command is a backtick span beginning `python3 ` (the form activation prints); spans that do not
+    parse on this host are skipped, as are spans that are not commands at all."""
+    commands = []
+    for span in re.findall(r"`([^`]+)`", text or ""):
+        if not span.startswith("python3 "):
+            continue
+        try:
+            commands.append(split(span))
+        except ValueError:
+            continue
+    return commands
 
 
 def require_posix_shell(testcase, what="the fake git is a POSIX shell script"):

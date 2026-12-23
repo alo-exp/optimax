@@ -31,13 +31,18 @@ def hostcase():
     return sys.modules.get("_hostcase") or importlib.import_module("_hostcase") if (HERE / "_hostcase.py").exists() else None
 
 
-def run_isolated(module, cls, method, windows=False, git_fails=False, no_git=False, long_path=False):
+def run_isolated(module, cls, method, windows=False, git_fails=False, no_git=False, long_path=False,
+                 spaced_checkout=False):
     """Run one test alone. windows: Windows-like host. git_fails: starting `git` raises OSError.
 
     no_git: `shutil.which` finds no git. long_path: creating a path over 260 characters raises
     winerror 206 (a Windows host without long-path support), and the target module's `os.name`
     reads "nt" so its own winerror branch is the one taken; the rest of the harness keeps the
     real host flavour (pathlib chose it at import), as on the real Windows path.
+    spaced_checkout: `activation.__file__` reads as a path whose folder holds a space, read at
+    call time by the production code, so printed script paths are single quoted words with a
+    space inside; the folders above it keep the real names, so `Path(__file__).parents[2]` still
+    finds the real sibling trees (the writer runtime) exactly as in a really spaced checkout.
     """
     mod = importlib.import_module(module)
     case = getattr(mod, cls)(method)
@@ -77,6 +82,12 @@ def run_isolated(module, cls, method, windows=False, git_fails=False, no_git=Fal
         patches.append(mock.patch.object(subprocess, "Popen", refuse_git))
     if no_git:
         patches.append(mock.patch.object(shutil, "which", refuse_git_lookup))
+    if spaced_checkout:
+        # No file operations: the patch only changes the string printed paths are built from.
+        activation_module = importlib.import_module("test_activation").activation
+        spaced_file = (Path(activation_module.__file__).resolve().parents[2]
+                       / "spaced checkout" / "scripts" / "activation.py")
+        patches.append(mock.patch.object(activation_module, "__file__", str(spaced_file)))
     if long_path:
         patches.append(mock.patch.object(Path, "mkdir", refuse_long_mkdir))
         if hasattr(mod, "os"):
@@ -172,16 +183,20 @@ SYMLINKS = (
     ("test_release_safety", "ReleaseSafetyTests", "test_output_directory_leaf_symlink_is_rejected"),
 )
 # --- tests whose expected text is the command the production code prints for this host (double quotes on Windows)
+# QB0 adds the seven remaining class-B' targets here (the eighth is already listed): each finds a path word in
+# printed command text by its characters, so the Windows simulation below fails seven of them today.
 HOST_QUOTING = (
     ("test_activation", "HookOutputTests", "test_startup_and_clear_default_on"),
     ("test_activation", "HookOutputTests", "test_codex_hook_uses_payload_cwd_not_inherited_claude_project_dir"),
     ("test_activation", "HookOutputTests", "test_claude_hook_keeps_claude_project_dir_first"),
     ("test_activation", "HookOutputTests", "test_unknown_host_keeps_project_dir_first_and_falls_back_to_cwd"),
     ("test_activation", "HookOutputTests", "test_root_from_linked_worktree_is_primary"),
+    ("test_activation", "HookOutputTests", "test_unknown_user_gets_one_ready_on_command_and_is_told_what_the_id_is"),
     ("test_activation", "ReleaseFixTests", "test_cwd_project_is_used_when_the_env_project_has_no_default_or_ledger"),
     ("test_activation", "ReleaseFixTests", "test_cwd_ledger_is_used_when_the_env_project_has_no_default_or_ledger"),
     ("test_activation", "ReleaseFixTests", "test_env_project_with_a_default_wins_over_the_cwd_project"),
     ("test_activation", "ReleaseFixTests", "test_env_and_cwd_naming_one_project_report_it_once"),
+    ("test_activation", "SecondRoundTests", "test_stale_project_pref_emits_fixed_line_on_startup"),
     ("test_activation_user", "ContextBoundTests", "test_long_paths_never_push_the_text_past_the_bound"),
     ("test_activation_user", "HostDetectionTests", "test_a_transcript_under_a_custom_codex_home_is_codex"),
     ("test_activation_user", "HostDetectionTests", "test_a_transcript_under_a_custom_claude_config_dir_is_claude"),
@@ -192,6 +207,12 @@ HOST_QUOTING = (
     ("test_activation_user", "HostDetectionTests", "test_a_payload_without_a_transcript_key_keeps_the_claude_project_dir_first"),
     ("test_activation_user", "UnusableCodexCwdTests", "test_px02_unusable_codex_cwd_uses_the_inherited_project_dir_as_the_only_base"),
     ("test_activation_user", "UnusableCodexCwdTests", "test_px02_a_usable_codex_cwd_still_wins_over_the_inherited_dir"),
+    ("test_activation_user", "HookUserTests", "test_a_detected_id_is_stated_and_used_in_the_commands"),
+    ("test_activation_user", "HookUserTests", "test_no_id_asks_once_with_one_ready_command"),
+    ("test_activation_user", "StandingDefaultUserTests", "test_the_status_command_names_the_default_user_when_the_pin_differs"),
+    ("test_activation_user", "StandingDefaultUserTests",
+     "test_the_status_command_has_no_user_when_the_pin_is_the_default_user_so_the_session_ledger_applies"),
+    ("test_activation_user", "NoDefaultNoOnCommandTests", "test_a_known_id_status_command_has_no_user"),
     ("test_performance_user", "DashSessionCommandTests", "test_ready_command"),
     ("test_performance_controller", "TemplateTests",
      "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"),
@@ -244,6 +265,252 @@ def fixture_hazards(source):
     return hazards
 
 
+# --- printed-path scan (next to PrintedRootScanTests) -----------------------
+# A pattern argument is weak for a path when it matches a word by its characters
+# (`\S`, `[^ ]` or `[^\s]`) right after a path-bearing flag, or right before an
+# escaped file name. A quoted spaced path is one shell word, so such a pattern
+# stops at the space inside it. Flags for values that never hold a space
+# (--since, --user, --session, --platform, --scope, --task-name, ...) are not
+# path flags and are never flagged; that keeps the --user/--since assertions in
+# test_activation_user.py and test_dispatch_guard.py clean.
+PATH_FLAGS = ("--root", "--home", "--project", "--projects-dir", "--sessions-dir",
+              "--session-file", "--gateway-log")
+WEAK_PATH_TOKENS = (r"\S", "[^ ]", r"[^\s]")
+_REGEX_CALLS = ("assertRegex", "assertNotRegex", "assertRegexpMatches", "assertNotRegexpMatches")
+
+
+def _weak_at(pattern, index):
+    return any(pattern.startswith(token, index) for token in WEAK_PATH_TOKENS)
+
+
+def _skip_separator(pattern, index):
+    end = len(pattern)
+    while index < end:
+        char = pattern[index]
+        if char in " \t\"'=(":
+            if pattern.startswith("(?:", index):
+                index += 3
+                continue
+            if pattern.startswith("(?P<", index):
+                close = pattern.find(">", index)
+                if close == -1:
+                    break
+                index = close + 1
+                continue
+            if pattern.startswith("(?", index):
+                close = index + 2
+                while close < end and pattern[close] not in ":)":
+                    close += 1
+                if close >= end:
+                    break
+                index = close + 1
+                continue
+            index += 1
+            continue
+        if pattern.startswith((r"\s", r"\t", r"\n", r"\r"), index):
+            index += 2
+            if index < end and pattern[index] in "*+?":
+                index += 1
+            if index < end and pattern[index] == "?":
+                index += 1
+            continue
+        if char == "{":
+            close = pattern.find("}", index)
+            if close == -1:
+                break
+            index = close + 1
+            continue
+        break
+    return index
+
+
+def _skip_quantifier(pattern, index):
+    end = len(pattern)
+    if index < end and pattern[index] in "*+?":
+        index += 1
+        if index < end and pattern[index] == "?":
+            index += 1
+    elif index < end and pattern[index] == "{":
+        close = pattern.find("}", index)
+        if close != -1:
+            index = close + 1
+    return index
+
+
+def _weak_after_path_flag(pattern):
+    for flag in PATH_FLAGS:
+        start = 0
+        while True:
+            index = pattern.find(flag, start)
+            if index == -1:
+                break
+            start = index + 1
+            after = index + len(flag)
+            if after < len(pattern) and (pattern[after].isalnum() or pattern[after] in "_-"):
+                continue
+            if _weak_at(pattern, _skip_separator(pattern, after)):
+                return flag
+    return None
+
+
+def _weak_before_escaped_py(pattern):
+    for token in WEAK_PATH_TOKENS:
+        start = 0
+        while True:
+            index = pattern.find(token, start)
+            if index == -1:
+                break
+            start = index + 1
+            rest = _skip_quantifier(pattern, index + len(token))
+            if rest < len(pattern) and pattern[rest] in "\"'":
+                rest += 1
+            if pattern.startswith(r"\.py", rest):
+                return token
+            if pattern.startswith(r"\w", rest):
+                if pattern.startswith(r"\.py", _skip_quantifier(pattern, rest + 2)):
+                    return token
+                continue
+            if rest < len(pattern) and pattern[rest] == "[":
+                close = pattern.find("]", rest)
+                if close == -1:
+                    continue
+                closing = _skip_quantifier(pattern, close + 1)
+                while closing < len(pattern) and (pattern[closing].isalnum() or pattern[closing] in "_-."):
+                    closing += 1
+                if pattern.startswith(r"\.py", closing):
+                    return token
+                continue
+            closing = rest
+            while closing < len(pattern) and (pattern[closing].isalnum() or pattern[closing] in "_-."):
+                closing += 1
+            if closing > rest and pattern.startswith(r"\.py", closing):
+                return token
+    return None
+
+
+def _pattern_argument(node):
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr in _REGEX_CALLS:
+        return node.args[1] if len(node.args) >= 2 else None
+    return node.args[0] if node.args else None
+
+
+def _is_regex_pattern_call(node):
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    func = node.func
+    if func.attr in _REGEX_CALLS:
+        return True
+    return (isinstance(func.value, ast.Name) and func.value.id == "re"
+            and func.attr not in ("escape",))
+
+
+def _all_literal(node):
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _all_literal(node.left) and _all_literal(node.right)
+    if isinstance(node, ast.JoinedStr):
+        return all(_all_literal(part) for part in node.values)
+    if isinstance(node, ast.FormattedValue):
+        return _all_literal(node.value)
+    return False
+
+
+def _uses_quoted_word(node):
+    for child in ast.walk(node):
+        if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)):
+            continue
+        owner = child.func.value
+        if (child.func.attr in ("quote", "expected_root")
+                and isinstance(owner, ast.Name) and owner.id == "_hostcase"):
+            return True
+    return False
+
+
+def printed_path_findings(filename, source):
+    """(file:line) for each regex argument that matches a path word by its characters."""
+    findings = []
+    for node in ast.walk(ast.parse(source)):
+        if not _is_regex_pattern_call(node):
+            continue
+        argument = _pattern_argument(node)
+        if argument is None:
+            continue
+        constants = [child for child in ast.walk(argument)
+                     if isinstance(child, ast.Constant) and isinstance(child.value, str)]
+        constants.sort(key=lambda child: (getattr(child, "lineno", 0), getattr(child, "col_offset", 0)))
+        values = [child.value for child in constants]
+        # Each literal on its own, plus the joined literals of a constant
+        # concatenation (adjacent literals / `+` of literals) only when every
+        # term is a literal: a term built by a call (aside from `_hostcase.quote`
+        # / `expected_root`, which supply the exact quoted word) is not read, so
+        # `re.escape("--root ") + r"\S+"` is not reconstructed as one pattern.
+        candidates = list(values)
+        if len(values) > 1 and _all_literal(argument) and not _uses_quoted_word(argument):
+            candidates.append("".join(values))
+        for candidate in candidates:
+            flag = _weak_after_path_flag(candidate)
+            token = _weak_before_escaped_py(candidate)
+            if flag is not None or token is not None:
+                findings.append("%s:%s" % (filename, node.lineno))
+                break
+    return findings
+
+
+class PrintedPathScanTests(unittest.TestCase):
+    r"""No printed-command pattern may find a path word by its characters.
+
+    A quoted path with a space is one shell word, so `\S`, `[^ ]` or `[^\s]` right after a
+    path-bearing flag, or right before an escaped file name, stops at the space inside it.
+    Parse the words instead (`_hostcase.split` / `_hostcase.printed_commands`) or match the
+    exact quoted word (`_hostcase.quote` / `_hostcase.expected_root`).
+    """
+
+    def violations(self, filename, source):
+        helper = globals().get("printed_path_findings")
+        self.assertIsNotNone(helper, "printed_path_findings must exist next to PrintedRootScanTests")
+        return helper(filename, source)
+
+    def test_scan_rejects_a_weak_path_match(self):
+        bad = (
+            'self.assertRegex(text, r"performance\\.py --root \\S+ --session sess-123 status")',
+            'self.assertRegex(text, r"--root (\\S+)")',
+            'self.assertRegex(text, r"--root [^\\s]+ --home [^ ]+")',
+            'self.assertRegex(text, r"--projects-dir=\\S+")',
+            'self.assertRegex(text, r"--gateway-log (\\S+)")',
+            'self.assertRegex(text, r"python3 -I -B \\S*activation\\.py clear-default")',
+            'self.assertRegex(text, r"\\S*[\\w.-]+\\.py")',
+            're.findall(r"--session-file \\S+", text)',
+            're.search(r"--home \\S+", text)',
+            'pattern = re.compile(r"--project \\S+")',
+        )
+        for snippet in bad:
+            with self.subTest(snippet=snippet):
+                self.assertTrue(self.violations("example.py", "def t(self):\n    %s\n" % snippet), snippet)
+
+    def test_scan_ignores_a_weak_match_for_a_non_path_flag(self):
+        good = (
+            'self.assertNotRegex(text, r"--user \\S+ --session sess-123 status")',
+            're.sub(r" --since \\S+$", "", line)',
+            'self.assertRegex(text, r"--session \\S+ --platform \\S+")',
+            'self.assertRegex(text, r"--scope \\S+ --task-name \\S+")',
+            're.compile(r"python3((?:\\s+-[A-Za-z]+)*)\\s+(-m\\s+unittest|(?:\\S*/)?build_release\\.py)")',
+            're.compile(r\'python3((?:\\s+-\\w+)*)\\s+"?[^\\s"]*/scripts/[\\w.-]+\\.py\\b\')',
+            'self.assertRegex(text, r"--project-root <project-root>")',
+            'self.assertNotRegex(text, re.escape("--root ") + r"\\S+")',
+        )
+        for snippet in good:
+            with self.subTest(snippet=snippet):
+                self.assertEqual(self.violations("example.py", "def t(self):\n    %s\n" % snippet), [], snippet)
+
+    def test_regex_constants_do_not_match_a_path_by_its_characters(self):
+        violations = []
+        for path in sorted(HERE.glob("test_*.py")):
+            violations.extend(self.violations(path.name, path.read_text(encoding="utf-8")))
+        self.assertEqual(violations, [])
+
+
 class PrintedRootScanTests(unittest.TestCase):
     def test_printed_command_assertions_use_expected_root(self):
         # Reviewed exceptions are keyed by file and line, with a reason.
@@ -260,7 +527,8 @@ class PrintedRootScanTests(unittest.TestCase):
                 text = ast.get_source_segment(source, node)
                 if not any(x in text for x in ('str(self.root)', 'str(root)')):
                     continue
-                if not any(x in text for x in ('argv', 'command', 'reason', '_hostcase.split', '_hostcase.quote')):
+                if not any(x in text for x in ('argv', 'command', 'reason', '_hostcase.split', '_hostcase.quote',
+                                                 '_hostcase.expected_root', '_hostcase.printed_commands')):
                     continue
                 if not any(name == path.name and fragment in text for name, fragment in allowlist):
                     violations.append('%s:%s' % (path.name, node.lineno))
@@ -757,6 +1025,22 @@ class SpacedTemporaryPathTests(unittest.TestCase):
         ("test_identity", "GitGithubUserTests", "test_no_home_means_no_command"),
     )
 
+    # The eight class-B' targets (QB0): each asserts over printed command text with a pattern that
+    # finds a path word by its characters. A spaced checkout breaks the script word in seven of
+    # them; ReleaseFixTests matches only the --root word (a temporary path), so it passes here
+    # and fails only under a spaced temporary parent.
+    SPACED_CHECKOUT_TARGETS = (
+        ("test_activation", "HookOutputTests", "test_unknown_user_gets_one_ready_on_command_and_is_told_what_the_id_is"),
+        ("test_activation", "SecondRoundTests", "test_stale_project_pref_emits_fixed_line_on_startup"),
+        ("test_activation", "ReleaseFixTests", "test_env_and_cwd_naming_one_project_report_it_once"),
+        ("test_activation_user", "HookUserTests", "test_a_detected_id_is_stated_and_used_in_the_commands"),
+        ("test_activation_user", "HookUserTests", "test_no_id_asks_once_with_one_ready_command"),
+        ("test_activation_user", "StandingDefaultUserTests", "test_the_status_command_names_the_default_user_when_the_pin_differs"),
+        ("test_activation_user", "StandingDefaultUserTests",
+         "test_the_status_command_has_no_user_when_the_pin_is_the_default_user_so_the_session_ledger_applies"),
+        ("test_activation_user", "NoDefaultNoOnCommandTests", "test_a_known_id_status_command_has_no_user"),
+    )
+
     def check_fake_scripts_work_under_spaced_temporary_parent(self):
         # Positive control for FakeGitCannotRunTests, not a ("passed",) guard list:
         # where a target cannot run on this host (Windows: the fake git is a POSIX
@@ -771,6 +1055,27 @@ class SpacedTemporaryPathTests(unittest.TestCase):
                         if found.skipped:
                             self.skipTest("host cannot run %s: %s" % (label(target), found.skipped[0][1]))
                         self.assertEqual(outcome(found), "passed")
+
+    def test_must_pass_targets_pass_under_a_spaced_temporary_parent(self):
+        # QB0 trigger 2: every must-pass target also passes when the temporary parent holds a
+        # space, so a quoted spaced root is one shell word to each of them.
+        with tempfile.TemporaryDirectory(prefix="spaced parent ") as parent:
+            with mock.patch.object(tempfile, "tempdir", parent):
+                for target in must_pass_targets():
+                    with self.subTest(test=label(target)):
+                        found = outcome(run_isolated(*target))
+                        self.assertEqual(found, "passed", "%s under a spaced temporary parent: %s"
+                                         % (label(target), found))
+
+    def test_spaced_checkout_targets_pass_with_a_spaced_script_path(self):
+        # QB0 trigger 3: the eight class-B' targets also pass when the checkout path holds a
+        # space, so a quoted spaced script path is one shell word to each of them.
+        for target in self.SPACED_CHECKOUT_TARGETS:
+            with self.subTest(test=label(target)):
+                found = outcome(run_isolated(*target, spaced_checkout=True))
+                self.assertEqual(found, "passed", "%s with a spaced checkout path: %s"
+                                 % (label(target), found))
+
 
 # Every target the guards below require to pass: a skip there would make the check pass
 # vacuously on that host, so none of them may reach a skip on any supported host.
@@ -1707,6 +2012,30 @@ class StaticPlatformChecks(unittest.TestCase):
         with mock.patch.object(_hostcase, "is_windows", return_value=True):
             self.assertEqual(words, _hostcase.split(command))
             self.assertEqual(["--session-id=-dash-1"], _hostcase.split('--session-id="-dash-1"'))
+
+    def test_printed_commands_returns_one_argv_per_printed_command(self):
+        import _hostcase
+        self.assertTrue(hasattr(_hostcase, "printed_commands"), "_hostcase.printed_commands must exist")
+        spaced = ("Run `python3 -I -B '/tmp/spaced checkout/scripts/performance.py' --root "
+                  "'/tmp/spaced parent/project' --session sess-123 status` now.")
+        self.assertEqual(_hostcase.printed_commands(spaced),
+                         [["python3", "-I", "-B", "/tmp/spaced checkout/scripts/performance.py",
+                           "--root", "/tmp/spaced parent/project", "--session", "sess-123", "status"]])
+        plain = "Run `python3 -I -B /opt/scripts/performance.py --root /tmp/project --session sess-123 status` now."
+        self.assertEqual(_hostcase.printed_commands(plain),
+                         [["python3", "-I", "-B", "/opt/scripts/performance.py", "--root", "/tmp/project",
+                           "--session", "sess-123", "status"]])
+        windows_text = ('Run `python3 -I -B "C:\\Program Files\\scripts\\performance.py" --root '
+                        '"C:\\work\\my project" --session sess-123 status` now.')
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            self.assertEqual(_hostcase.printed_commands(windows_text),
+                             [["python3", "-I", "-B", r"C:\Program Files\scripts\performance.py",
+                               "--root", r"C:\work\my project", "--session", "sess-123", "status"]])
+        two = ("Run `python3 -I -B /opt/a.py --root /tmp/p --session s status` then "
+               "`python3 -I -B /opt/a.py --root /tmp/p --session s on --user alice`.")
+        self.assertEqual(len(_hostcase.printed_commands(two)), 2)
+        self.assertEqual(_hostcase.printed_commands(two)[1][-1], "alice")
+        self.assertEqual(_hostcase.printed_commands("no commands here"), [])
 
     def test_printed_commands_use_host_aware_shell_helpers(self):
         # These calls exercise POSIX shell fixtures, a POSIX-specific quote implementation,

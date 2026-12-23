@@ -642,7 +642,13 @@ class HookUserTests(UserSandbox):
         self.assertIn("Optimax user id: alice (from the GitHub CLI login). Use it as --user; do not ask the user "
                       "for an id.", text)
         self.assertIn("on --user alice --source auto:env", text)
-        self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 status")  # no --user: P3-05
+        status = [w for w in _hostcase.printed_commands(text)
+                  if len(w) >= 4 and w[0] == "python3" and w[3].endswith("performance.py") and "status" in w]
+        self.assertEqual(len(status), 1, text)
+        words = status[0]  # no --user: P3-05
+        self.assertEqual(words[words.index("--root") + 1], _hostcase.expected_root(self.root))
+        self.assertEqual(words[words.index("--session") + 1], "sess-123")
+        self.assertNotIn("--user", words)
         self.assertNotIn("<user>", text)
         self.assertNotIn("<your-id>", text)
         self.assertNotIn("could not find", text)
@@ -695,8 +701,15 @@ class HookUserTests(UserSandbox):
         self.assertIn("Optimax could not find a GitHub or GitLab user id on this machine. Ask the user once", text)
         self.assertIn("model-perf/<id>-model-perf.csv", text)
         self.assertIn("export OPTIMAX_USER", text)
-        self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 on --user <your-id> "
-                               r"--source auto:env --platform <claude\|codex>")
+        on = [w for w in _hostcase.printed_commands(text)
+              if len(w) >= 4 and w[0] == "python3" and w[3].endswith("performance.py") and "on" in w]
+        self.assertEqual(len(on), 1, text)
+        words = on[0]
+        self.assertEqual(words[words.index("--root") + 1], _hostcase.expected_root(self.root))
+        self.assertEqual(words[words.index("--session") + 1], "sess-123")
+        self.assertEqual(words[words.index("--user") + 1], "<your-id>")
+        self.assertEqual(words[words.index("--source") + 1], "auto:env")
+        self.assertEqual(words[words.index("--platform") + 1], "<claude|codex>")
         self.assertNotIn("Optimax user id:", text)
 
     def test_a_lone_foreign_ledger_is_a_continuity_question_not_an_adoption(self):
@@ -877,6 +890,10 @@ class HookSandbox(UserSandbox):
     def commands(text):
         return [span for span in re.findall(r"`([^`]+)`", text) if span.startswith("python3 ")]
 
+    def status_commands(self, text):
+        return [w for w in _hostcase.printed_commands(text)
+                if len(w) >= 4 and w[0] == "python3" and w[3].endswith("performance.py") and "status" in w]
+
     def run_command(self, command, env=None):
         """Run one printed command with this interpreter; the environment is the fixture one."""
         words = _hostcase.split(command)
@@ -921,7 +938,13 @@ class StandingDefaultUserTests(HookSandbox):
         for source in ("startup", "resume", "compact"):
             with self.subTest(source=source):
                 text = self.text(source)
-                self.assertRegex(text, r"performance\.py --root \S+ --user alice --session sess-123 status")
+                status = self.status_commands(text)
+                self.assertEqual(len(status), 1, text)
+                words = status[0]
+                self.assertTrue(words[3].endswith("performance.py"))
+                self.assertEqual(words[words.index("--root") + 1], _hostcase.expected_root(self.root))
+                self.assertEqual(words[words.index("--user") + 1], "alice")
+                self.assertEqual(words[words.index("--session") + 1], "sess-123")
                 self.assertNotRegex(text, r"--user bob")
 
     def test_the_status_command_has_no_user_when_the_pin_is_the_default_user_so_the_session_ledger_applies(self):
@@ -931,7 +954,12 @@ class StandingDefaultUserTests(HookSandbox):
         for source in ("startup", "resume", "compact"):
             with self.subTest(source=source):
                 text = self.text(source)
-                self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 status")
+                status = self.status_commands(text)
+                self.assertEqual(len(status), 1, text)
+                words = status[0]
+                self.assertEqual(words[words.index("--root") + 1], _hostcase.expected_root(self.root))
+                self.assertEqual(words[words.index("--session") + 1], "sess-123")
+                self.assertNotIn("--user", words)
                 self.assertNotRegex(text, r"--user \S+ --session sess-123 status")
 
     def test_a_user_scope_default_names_its_own_user_too(self):
@@ -1333,7 +1361,12 @@ class NoDefaultNoOnCommandTests(HookSandbox):
         text = self.text("resume")
         self.assert_no_on_command(text)
         self.assertIn("Optimax user id: alice (from the GitHub CLI login)", text)
-        self.assertRegex(text, r"performance\.py --root \S+ --session sess-123 status")
+        status = self.status_commands(text)
+        self.assertEqual(len(status), 1, text)
+        words = status[0]
+        self.assertEqual(words[words.index("--root") + 1], _hostcase.expected_root(self.root))
+        self.assertEqual(words[words.index("--session") + 1], "sess-123")
+        self.assertNotIn("--user", words)
         self.assertNotRegex(text, r"--user \S+ --session sess-123 status")
 
     def test_a_standing_default_that_is_on_still_prints_its_on_command(self):

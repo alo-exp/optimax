@@ -704,8 +704,20 @@ class HookOutputTests(Sandbox):
                 self.assertIn("it names their ledger file, model-perf/<id>-model-perf.csv", text)
                 # A Codex shell may not see OPTIMAX_DEFAULT, so there the `on` command is explicit (no --source).
                 source = "" if host == "codex" else "--source auto:env "
-                self.assertRegex(text, r"python3 -I -B \S*performance\.py --root \S+ --session sess-123 on "
-                                       r"--user <your-id> %s--platform %s" % (source, re.escape(host)))
+                def _on_command(words):
+                    return (len(words) >= 4 and words[0] == "python3" and words[3].endswith("performance.py")
+                            and words[words.index("--root") + 1] == _hostcase.expected_root(self.root)
+                            and words[-1] == host and "on" in words)
+                on_commands = [w for w in _hostcase.printed_commands(text) if _on_command(w)
+                               and "--user" in w and w[w.index("--user") + 1] == "<your-id>"
+                               and w[w.index("--session") + 1] == "sess-123"]
+                self.assertEqual(len(on_commands), 1, text)
+                if source:
+                    words = on_commands[0]
+                    self.assertIn("--source", words)
+                    self.assertEqual(words[words.index("--source") + 1], "auto:env")
+                else:
+                    self.assertNotIn("--source", on_commands[0])
                 self.assertIn("Do not take it from the ledger files in model-perf/", text)
 
     def test_unknown_user_with_a_ledger_only_asks_for_the_status_id_and_prints_no_on_command(self):
@@ -1755,7 +1767,13 @@ class SecondRoundTests(Sandbox):
                     self.assertIn("does not apply to this checkout", text)
                     self.assertIn("--scope project", text)
                     self.assertIn("clear-default", text)
-                    self.assertRegex(text, r"python3 -I -B \S*activation\.py clear-default --root \S+ --scope project")
+                    clear = [w for w in _hostcase.printed_commands(text)
+                             if len(w) >= 4 and w[0] == "python3" and w[3].endswith("activation.py")
+                             and "clear-default" in w]
+                    self.assertEqual(len(clear), 1, text)
+                    words = clear[0]
+                    self.assertEqual(words[words.index("--root") + 1], "<project-root>")
+                    self.assertEqual(words[words.index("--scope") + 1], "project")
                     self.assertNotIn("standing default is ON", text)
                     self.assertNotIn("elsewhere", text)
                 self.assertIsNone(self.hook_text("resume", {"OPTIMAX_DEFAULT": "on"}))
@@ -2167,7 +2185,8 @@ class ReleaseFixTests(Sandbox):
         activation.write_default(primary, "project", "alice", True, env={}, home=self.home, now=NOW)
         text = self.text(self.payload(cwd=str(worktree)), env={"CLAUDE_PROJECT_DIR": str(worktree)})
         # The status and the on command each name the root; both name the primary checkout, once each.
-        self.assertEqual(re.findall(r"--root (\S+)", text), [_hostcase.quote(primary)] * 2)
+        roots = [w[w.index("--root") + 1] for w in _hostcase.printed_commands(text) if "--root" in w]
+        self.assertEqual(roots, [_hostcase.expected_root(primary)] * 2)
 
     # --- the SessionStart wording follows the payload source
 
