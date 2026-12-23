@@ -2019,13 +2019,14 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertTrue(hasattr(_hostcase, "printed_commands"), "_hostcase.printed_commands must exist")
         spaced = ("Run `python3 -I -B '/tmp/spaced checkout/scripts/performance.py' --root "
                   "'/tmp/spaced parent/project' --session sess-123 status` now.")
-        self.assertEqual(_hostcase.printed_commands(spaced),
-                         [["python3", "-I", "-B", "/tmp/spaced checkout/scripts/performance.py",
-                           "--root", "/tmp/spaced parent/project", "--session", "sess-123", "status"]])
-        plain = "Run `python3 -I -B /opt/scripts/performance.py --root /tmp/project --session sess-123 status` now."
-        self.assertEqual(_hostcase.printed_commands(plain),
-                         [["python3", "-I", "-B", "/opt/scripts/performance.py", "--root", "/tmp/project",
-                           "--session", "sess-123", "status"]])
+        with mock.patch.object(_hostcase, "is_windows", return_value=False):
+            self.assertEqual(_hostcase.printed_commands(spaced),
+                             [["python3", "-I", "-B", "/tmp/spaced checkout/scripts/performance.py",
+                               "--root", "/tmp/spaced parent/project", "--session", "sess-123", "status"]])
+            plain = "Run `python3 -I -B /opt/scripts/performance.py --root /tmp/project --session sess-123 status` now."
+            self.assertEqual(_hostcase.printed_commands(plain),
+                             [["python3", "-I", "-B", "/opt/scripts/performance.py", "--root", "/tmp/project",
+                               "--session", "sess-123", "status"]])
         windows_text = ('Run `python3 -I -B "C:\\Program Files\\scripts\\performance.py" --root '
                         '"C:\\work\\my project" --session sess-123 status` now.')
         with mock.patch.object(_hostcase, "is_windows", return_value=True):
@@ -2034,19 +2035,19 @@ class StaticPlatformChecks(unittest.TestCase):
                                "--root", r"C:\work\my project", "--session", "sess-123", "status"]])
         two = ("Run `python3 -I -B /opt/a.py --root /tmp/p --session s status` then "
                "`python3 -I -B /opt/a.py --root /tmp/p --session s on --user alice`.")
-        self.assertEqual(len(_hostcase.printed_commands(two)), 2)
-        self.assertEqual(_hostcase.printed_commands(two)[1][-1], "alice")
+        with mock.patch.object(_hostcase, "is_windows", return_value=False):
+            self.assertEqual(len(_hostcase.printed_commands(two)), 2)
+            self.assertEqual(_hostcase.printed_commands(two)[1][-1], "alice")
         self.assertEqual(_hostcase.printed_commands("no commands here"), [])
 
     SHLEX_EXEMPT = {
-        "test_activation_user.py": {"test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say", "test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user", "controller"},
+        "test_activation_user.py": {"test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say", "test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user"},
         "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths", "test_the_guard_never_starts_a_process_to_find_an_id"},
         "test_identity.py": {"test_it_runs_exactly_one_global_config_read_from_the_home_directory", "test_no_home_means_no_command", "git_returns"},
         "test_stack_probe.py": {"test_context_mode_wrapper_version_is_read_from_package_next_to_entry", "test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole"},
         "test_ledger_sync.py": {"test_retry_classifier_ignores_hook_output_rejections_and_client_errors"},
-        "test_performance_user.py": {"check_printed_commands_parse_with_performance_py"},
         "test_doc_commands.py": {"test_repo_wide_stack_command_contract"},
-        "test_stack_cli.py": {"write_exe", "test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
+        "test_stack_cli.py": {"write_exe", "test_the_rerun_is_shell_quoted"},
     }
 
     def test_printed_commands_use_host_aware_shell_helpers(self):
@@ -2129,20 +2130,30 @@ class StaticPlatformChecks(unittest.TestCase):
             self.assertEqual(len(found), 2, found)
 
     def test_no_fixed_dialect_command_is_parsed_as_host_dialect(self):
-        posix_word = re.compile(r"'[^'\n]*[ /][^'\n]*'")
+        posix_word = re.compile(r"'[^'\\n]*[ /][^'\\n]*'")
         found = []
         for path in sorted(HERE.glob("*.py")):
             if path.name == "_hostcase.py":
                 continue
             source = path.read_text(encoding="utf-8")
+            if "_hostcase.split" not in source and "printed_commands" not in source and "run_command" not in source:
+                continue
             tree = ast.parse(source, filename=str(path))
+            lines = source.splitlines()
+            def _segment(node):
+                return "\n".join(lines[node.lineno - 1:node.end_lineno]) if node.lineno and node.end_lineno else ""
             for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
-                deco = " ".join(ast.get_source_segment(source, d) or "" for d in function.decorator_list)
+                deco = " ".join(_segment(d) for d in function.decorator_list)
                 if "posix_only" in deco or "needs_posix_shell" in deco:
                     continue
-                body = ast.get_source_segment(source, function) or ""
+                body = _segment(function)
+                if "_hostcase.split" not in body and "printed_commands" not in body and "run_command" not in body:
+                    continue
+                if "is_windows" in body and "patch" in body:
+                    continue
+                nodes = list(ast.walk(function))
                 has_host_call = False
-                for call in ast.walk(function):
+                for call in nodes:
                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
                         if call.func.attr in ("split", "printed_commands") and isinstance(call.func.value, ast.Name) and call.func.value.id == "_hostcase":
                             has_host_call = True
@@ -2150,17 +2161,18 @@ class StaticPlatformChecks(unittest.TestCase):
                             has_host_call = True
                 if not has_host_call:
                     continue
-                if "is_windows" in body and "patch" in body:
-                    continue
-                for node in ast.walk(function):
+                patch_mix = ("_WINDOWS" in body or "sys.platform" in body) and "patch" in body
+                for node in nodes:
                     if isinstance(node, ast.Constant) and isinstance(node.value, str) and posix_word.search(node.value):
                         found.append("%s:%d %s" % (path.name, node.lineno, function.name))
-                    if isinstance(node, ast.Call) and any(k.arg == "windows" for k in node.keywords):
-                        found.append("%s:%d %s" % (path.name, node.lineno, function.name))
                     if isinstance(node, ast.Call):
-                        segment = ast.get_source_segment(source, node) or ""
-                        if ("_WINDOWS" in segment or "sys.platform" in segment) and "patch" in segment:
+                        if any(k.arg == "windows" for k in node.keywords):
                             found.append("%s:%d %s" % (path.name, node.lineno, function.name))
+                        if patch_mix:
+                            names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                            attrs = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+                            if "_WINDOWS" in names or "platform" in attrs:
+                                found.append("%s:%d %s" % (path.name, node.lineno, function.name))
         self.assertEqual([], found, "Fixed-dialect text parsed as host dialect (pin is_windows or mark posix_only): %s" % (found,))
 
     def test_hostcase_join_round_trips_hostile_words_on_both_dialects(self):

@@ -15,9 +15,24 @@ def is_windows():
 
 
 def quote(text):
-    """One path as the printed command text spells it on this host: double quotes on Windows, shlex.quote elsewhere."""
+    """One path as the printed command text spells it on this host: double quotes on Windows, shlex.quote elsewhere.
+
+    This mirrors the product's printed form; it is not in general a round-tripping builder on Windows (a word holding a
+    quote or a trailing backslash is not represented). Use `join` to build a line that `split` undoes."""
     text = str(text)
     return '"' + text + '"' if is_windows() else shlex.quote(text)
+
+
+def join(words):
+    """Join words into one command line that `split` undoes: `split(join(words)) == words` for every word.
+
+    Windows uses `subprocess.list2cmdline` (the stdlib inverse of the C-runtime rules `split` implements); POSIX
+    uses `shlex.quote` per word."""
+    import subprocess
+    words = [str(word) for word in words]
+    if is_windows():
+        return subprocess.list2cmdline(words)
+    return " ".join(shlex.quote(word) for word in words)
 
 
 def expected_root(root):
@@ -27,7 +42,7 @@ def expected_root(root):
 
 
 def split(line):
-    """The words of a printed command line, undoing `quote` (Windows keeps backslashes, drops the double quotes)."""
+    """The words of a printed command line (Windows keeps backslashes, drops the double quotes; `join` is its inverse)."""
     if not is_windows():
         return shlex.split(line)
     # Windows C runtime rules: backslashes only escape quotes when immediately

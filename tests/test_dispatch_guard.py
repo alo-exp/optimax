@@ -3369,14 +3369,16 @@ class StopHookTests(GuardCase):
         # complete command for one of the pending runs, and the note gives the dropped count.
         shown_abandon = [line for line in lines if " abandon " in line]
         self.assertTrue(shown_abandon, text)
-        for line in shown_abandon:
-            self.assertIn(_hostcase.split(line)[-1], [run_id for run_id, _ in pending])
+        with patch.object(_hostcase, "is_windows", return_value=False):
+            for line in shown_abandon:
+                self.assertIn(_hostcase.split(line)[-1], [run_id for run_id, _ in pending])
         count = int(omitted[0].split()[0].strip("("))
         self.assertGreaterEqual(count, 1, text)
-        for line in lines:
-            if line.startswith("python3 "):
-                _hostcase.split(line)  # a cut command would still parse, so check it ends whole
-                self.assertTrue(line.rstrip().endswith(tuple(run_id for run_id, _ in pending)) or " status" in line, line)
+        with patch.object(_hostcase, "is_windows", return_value=False):
+            for line in lines:
+                if line.startswith("python3 "):
+                    _hostcase.split(line)  # a cut command would still parse, so check it ends whole
+                    self.assertTrue(line.rstrip().endswith(tuple(run_id for run_id, _ in pending)) or " status" in line, line)
 
     def test_ordinary_paths_four_runs_keep_count_and_assess_guidance(self):
         # Four pending runs at ordinary install paths must not lose the count line or the

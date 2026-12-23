@@ -1017,7 +1017,7 @@ class SessionHolderUserTests(HookSandbox):
     def controller(self, *arguments):
         """Run performance.py for this project as a printed command does (the real controller writes the ledger)."""
         words = ["python3", "-I", "-B", str(base.SCRIPTS / "performance.py"), "--root", str(self.root)]
-        return self.run_command(" ".join(shlex.quote(word) for word in words + list(arguments)))
+        return self.run_command(_hostcase.join(words + list(arguments)))
 
     def hold(self, user, *flags):
         return self.controller("--session", "sess-123", "--user", user, *flags, "on", "--platform", "claude")
