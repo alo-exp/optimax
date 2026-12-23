@@ -1781,7 +1781,15 @@ EOS6
 
 t_signal_timing_watcher_terms_before_kill() {
   local bg ppid childpid rc i gone
-  runp --prompt slow >"$C/run.log" 2>&1 &
+  # slowpi sleeps before becoming the fake pi, so pirun records `child` long
+  # before the fake pi installs its TERM trap (the race this case guards).
+  cat > "$C/slowpi.sh" <<EOSLOW
+#!/bin/bash
+sleep 1
+exec "$C/fakepi.sh" "\$@"
+EOSLOW
+  chmod +x "$C/slowpi.sh"
+  runp --pi "$C/slowpi.sh" --prompt slow >"$C/run.log" 2>&1 &
   bg=$!
   echo "$bg" >> "$C/pids"
   childpid=
@@ -2866,10 +2874,18 @@ t_signal_timing_int_hup_exit_gone_free() {
 t_signal_timing_forward_term() {
   local sig num want bg ppid childpid rc i
   set -m
+  # slowpi sleeps before becoming the fake pi, so pirun records `child` long
+  # before the fake pi installs its TERM trap (the race this case guards).
+  cat > "$C/slowpi.sh" <<EOSLOW
+#!/bin/bash
+sleep 1
+exec "$C/fakepi.sh" "\$@"
+EOSLOW
+  chmod +x "$C/slowpi.sh"
   for sig in INT USR1; do
     num=$(kill -l $sig); want=$((128+num))
     rm -f "${FAKECOUNT:?}.sig"
-    runp --out "$C/o_$sig" --prompt slow >"$C/run_$sig.log" 2>&1 &
+    runp --out "$C/o_$sig" --pi "$C/slowpi.sh" --prompt slow >"$C/run_$sig.log" 2>&1 &
     bg=$!; echo "$bg" >> "$C/pids"
     childpid=; i=0
     while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
