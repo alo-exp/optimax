@@ -4646,24 +4646,28 @@ class Round6DamagedOffPendingDocTests(unittest.TestCase):
         self.assertIn("`off` reports `pending_runs_excluded_by_off` for the runs it just ended", text)
 
 
-class Round7ExecutorTemplateTrackRefusalDocTests(unittest.TestCase):
-    def test_calculator_templates_paragraph_ends_with_the_track_refusal_rule(self):
-        # r6exh/F-C1a-1: calculator.md:64 keeps its existing sentences and ends
-        # with the track-refusal rule, covering both the current-rung case
-        # (r6exh/F-P1-1) and the model-revert case: a template never offers a
-        # tier whose own track would refuse the printed request.
+class Round8TemplatesParagraphTrackRefusalDocTests(unittest.TestCase):
+    def test_calculator_templates_paragraph_states_the_track_refusal_and_placeholder_fill_rules(self):
+        # r7e0/F-C3-3 / ADV-R8 section 5: the Templates paragraph is pinned
+        # whole, as separate sentences. It cannot keep the detached fragment
+        # ". and never a tier ..." (that suffix alone passed the old endswith
+        # pin). It states that neither template offers a tier or advice level
+        # its own track would refuse, and the placeholder-step fill rule:
+        # list every rung the host supports, because a list without the
+        # track's current rung or a higher one is refused and the refusal
+        # names that rung.
         paragraph = next(
             line for line in read("skills/optimax/references/calculator.md").splitlines()
             if line.startswith("- **Templates and pending runs.**")
         )
-        text = normal(paragraph)
-        self.assertIn(
-            "the executor template offers only the tiers its filled-in `models` and steps can prepare as printed under the current policy",
-            text)
-        self.assertIn("`prepare` also returns `pending_runs`", text)
-        appended = (
-            "and never a tier whose own track would refuse the printed request "
-            "(its current rung outside the printed steps, or a model id it already left)."
+        sentences = re.split(r"(?<=\.)\s+", normal(paragraph))
+        expected = (
+            "`prepare` also returns `pending_runs`.",
+            "neither template offers a tier or advice level whose own track would refuse the printed request "
+            "(its current rung outside the printed steps, or a model id it already left).",
+            "where the steps are a placeholder, list every rung the host supports: `prepare` never moves a track down, "
+            "so a list without the track's current rung or a higher one is refused, and the refusal names that rung.",
         )
-        self.assertTrue(text.endswith(appended),
-                        "templates paragraph must end with %r; it ends with %r" % (appended, text[-160:]))
+        wanted = sentences[-3:] if len(sentences) >= 3 else sentences
+        self.assertEqual(wanted, list(expected),
+                         "templates paragraph must end with these three sentences; it ends with %r" % (sentences[-3:],))
