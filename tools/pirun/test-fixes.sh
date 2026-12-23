@@ -374,6 +374,170 @@ t_hold_timing_held_secs_counts_scheduled_hold() {
   check "held: held_secs is the scheduled 1 s" '[ "$(field $C/out held_secs)" = 1 ]' "$C/out"
 }
 
+t_hold_timing_kill_in_hold_credits_held() {
+  # r5g cycle 1: SIGKILL 3 s into a capacity hold; the watcher must credit the
+  # open hold (elapsed since hold_start, capped) instead of the stale held_secs 0.
+  local o="$C/out" bg="" ppid="" rc=0 i=0 held="" holds=""
+  runp --out "$o" --hold-on ALL_TARGETS_SKIPPED --hold 20 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ]; do grep -q "hold until" "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "kill in hold: hold line seen" 'grep -q "hold until" "$o.model" 2>/dev/null' "$o"
+  check "kill in hold: pirun pid seen" '[ -n "$ppid" ]' "$o"
+  sleep 3
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  _wait_exit "$o.exit" 150
+  held=$(field "$o" held_secs); holds=$(field "$o" holds)
+  echo "     kill in hold: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) holds=$holds held_secs=$held reason=$(field "$o" reason)"
+  check "kill in hold: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "kill in hold: reason killed" '[ "$(field $o reason)" = killed ]' "$o"
+  check "kill in hold: holds 1" '[ "$holds" = 1 ]' "$o"
+  check "kill in hold: held_secs 2..5" '[ -n "$held" ] && [ "$held" -ge 2 ] && [ "$held" -le 5 ]' "$o"
+}
+
+t_hold_timing_kill_in_hold_cap_caps_held() {
+  # r5g cycle 2 (cap): kill after the hold has run past its cap; held_secs
+  # credited by the watcher must never exceed hold_cap (the held_add rule).
+  # Fake sleep overshoots in real time while hold_sleep still waits out the
+  # short 3 s hold, so the kill lands well past the cap.
+  local o="$C/out" bg="" ppid="" rc=0 i=0 held=""
+  mkdir -p "$C/slow"
+  printf '#!/bin/bash\n/bin/sleep "$@"; /bin/sleep 4\n' > "$C/slow/sleep"; chmod +x "$C/slow/sleep"
+  PATH="$C/slow:$PATH" runp --out "$o" --hold-on ALL_TARGETS_SKIPPED --hold 3 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 150 ]; do grep -q "hold until" "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "kill in hold cap: hold line seen" 'grep -q "hold until" "$o.model" 2>/dev/null' "$o"
+  check "kill in hold cap: pirun pid seen" '[ -n "$ppid" ]' "$o"
+  sleep 5
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  _wait_exit "$o.exit" 150
+  held=$(field "$o" held_secs)
+  echo "     kill in hold cap: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) held_secs=$held (cap 3)"
+  check "kill in hold cap: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "kill in hold cap: held_secs never exceeds cap 3" '[ -n "$held" ] && [ "$held" -le 3 ]' "$o"
+}
+
+t_hold_record_open_hold_fields() {
+  # r5g cycle 3 (the record): while a hold is open the running record carries
+  # integer hold_start and hold_cap; the running record for the next try has
+  # both null; the ended record has neither key.
+  local o="$C/out" o2="$C/out2" bg="" ppid="" rc=0 i=0 seen="" _hc="" _st="" _try="" _ch=""
+  # part 1: inspect the running record during the open hold, then kill it
+  runp --out "$o" --hold-on ALL_TARGETS_SKIPPED --hold 20 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ]; do grep -q "hold until" "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "record: hold line seen during hold" 'grep -q "hold until" "$o.model" 2>/dev/null' "$o"
+  # the "hold until" line is logged just before hold_sleep writes the open-hold
+  # record; wait (bounded) until that record is visible before inspecting it
+  i=0; while [ $i -lt 50 ]; do
+    if python3 -I -B -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(1)
+sys.exit(0 if isinstance(d.get("hold_start"),int) else 1)' "$o.stop" 2>/dev/null; then break; fi
+    sleep 0.1; i=$((i+1))
+  done
+  seen=$(python3 -I -B -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(0)
+hs=d.get("hold_start"); hc=d.get("hold_cap")
+ok = isinstance(hs,int) and not isinstance(hs,bool) and isinstance(hc,int) and not isinstance(hc,bool)
+print(("1 %s %s" % (hs,hc)) if ok else ("0 %s %s" % (hs,hc)))' "$o.stop" 2>/dev/null)
+  _hc=$(printf '%s' "$seen" | awk '{print $3}')
+  echo "     record during hold: $seen stop=$(cat "$o.stop" 2>/dev/null)"
+  check "record: running has integer hold_start and hold_cap" 'case "$seen" in 1\ *\ *) true;; *) false;; esac' "$o"
+  check "record: hold_cap is the scheduled 20" '[ "$_hc" = 20 ]' "$o"
+  sleep 1
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  _wait_exit "$o.exit" 150
+  check "record: ended has neither hold_start nor hold_cap key" 'python3 -I -B -c '\''import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if ("hold_start" not in d and "hold_cap" not in d) else 1)'\'' "$o.stop"' "$o"
+  # part 2: the running record written for the next try has both null. Custom
+  # fake pi: call 1 capacity error (holds 1 s), later calls hang like slow.
+  cat > "$C/capslow.sh" <<'EOCAP'
+#!/bin/bash
+n=1
+[ -n "${FAKECOUNT:-}" ] && n=$(($(cat $FAKECOUNT 2>/dev/null || echo 0)+1)) && echo $n > $FAKECOUNT
+cat > /dev/null 2>/dev/null || true
+if [ -n "${FAKECOUNT:-}" ] && [ "$n" -le 1 ]; then
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: {\"message\":\"Service temporarily unavailable: all targets were skipped by pre-dispatch filters\",\"type\":\"service_unavailable\",\"code\":\"ALL_TARGETS_SKIPPED\"}"}'
+  exit 1
+fi
+trap 'exit 143' TERM
+echo '{"type":"tool_execution_start"}'
+for i in $(seq 1 300); do sleep 0.2; done
+EOCAP
+  chmod +x "$C/capslow.sh"
+  printf '0\n' > "$FAKECOUNT"
+  runp --out "$o2" --model omniroute/capslow/m1 --pi "$C/capslow.sh" --hold-on ALL_TARGETS_SKIPPED --hold 1 --max-hold 60 --tries 3 --timeout 60 --prompt cap >"$C/run2.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 150 ]; do
+    _st=$(field "$o2" state); _try=$(field "$o2" try); _ch=$(field "$o2" child)
+    [ "$_st" = running ] && [ "$_try" = 2 ] && [ -n "$_ch" ] && [ "$_ch" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$o2" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  echo "     record part2 diag: try=$(field "$o2" try) state=$(field "$o2" state) stop=$(cat "$o2.stop" 2>/dev/null)"
+  check "record: second try reached with a child" '[ "$(field $o2 try)" = 2 ] && [ -n "$(field $o2 child)" ] && [ "$(field $o2 child)" != 0 ]' "$o2"
+  seen=$(python3 -I -B -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(0)
+print("nullnull" if ("hold_start" in d and d.get("hold_start") is None and "hold_cap" in d and d.get("hold_cap") is None) else "other:%s/%s" % (d.get("hold_start"), d.get("hold_cap")))' "$o2.stop" 2>/dev/null)
+  echo "     record next try: $seen stop=$(cat "$o2.stop" 2>/dev/null)"
+  check "record: next-try running has hold_start and hold_cap null" '[ "$seen" = nullnull ]' "$o2"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  _wait_exit "$o2.exit" 150
+}
+
+t_hold_timing_term_in_hold_credits_held_characterization() {
+  # r5g characterization (green before and after): TERM during a hold goes
+  # through finish/held_add (onsig) and must give exit 143, held_secs 2..5.
+  local o="$C/out" bg="" ppid="" rc=0 i=0 held=""
+  runp --out "$o" --hold-on ALL_TARGETS_SKIPPED --hold 20 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 100 ]; do grep -q "hold until" "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "term in hold credits: hold line seen" 'grep -q "hold until" "$o.model" 2>/dev/null' "$o"
+  sleep 3
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  _wait_exit "$o.exit" 150
+  held=$(field "$o" held_secs)
+  echo "     term in hold credits: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) held_secs=$held"
+  check "term in hold credits: .exit 143" '[ "$(cat $o.exit 2>/dev/null)" = 143 ]' "$o"
+  check "term in hold credits: held_secs 2..5" '[ -n "$held" ] && [ "$held" -ge 2 ] && [ "$held" -le 5 ]' "$o"
+}
+
+t_doc_hold_kill_credits_open_hold() {
+  # r5g cycle 4 (docs), style of t_doc_finalize_residuals: the header
+  # (lines 1-110) and README name hold_start and hold_cap and say the
+  # watcher credits the open hold up to its cap.
+  local hdr readme
+  hdr=$(sed -n '1,110p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  check "doc hold kill: header names hold_start" 'printf "%s" "$hdr" | grep -q "hold_start"' ""
+  check "doc hold kill: header names hold_cap" 'printf "%s" "$hdr" | grep -q "hold_cap"' ""
+  check "doc hold kill: header watcher credits open hold up to cap" 'printf "%s" "$hdr" | grep -qiE "watcher[^.]*credit[^.]*open hold|credits the open hold|open hold[^.]*up to its cap|up to (its|the) cap"' ""
+  check "doc hold kill: readme names hold_start" 'printf "%s" "$readme" | grep -q "hold_start"' ""
+  check "doc hold kill: readme names hold_cap" 'printf "%s" "$readme" | grep -q "hold_cap"' ""
+  check "doc hold kill: readme watcher credits open hold up to cap" 'printf "%s" "$readme" | grep -qiE "watcher[^.]*credit[^.]*open hold|credits the open hold|open hold[^.]*up to its cap|up to (its|the) cap"' ""
+}
+
 t_validate_timeout_zero_is_usage_error() {
   local rc err
   err=$(runp --timeout 0 --prompt finish 2>&1 >/dev/null); rc=$?
