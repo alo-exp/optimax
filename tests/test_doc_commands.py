@@ -1685,6 +1685,13 @@ class ChangelogRound8DocTests(DocTestCase):
             "the `status` advisor template judges each advice level the same way and falls back to placeholder models when no level survives",
         ), "the CHANGELOG bullet")
 
+    def test_r8b_refusal_names_the_unavailable_current_rung(self):
+        text = self.bullet("When a track's current rung is not among the supported steps")
+        self.assertDocHasAll(text, (
+            "and no higher rung is supported, `prepare`'s refusal now names that rung (its family and effort)",
+            "says to include it or a higher rung in `available_steps` if the host supports it",
+        ), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
