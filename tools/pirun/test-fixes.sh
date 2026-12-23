@@ -1779,6 +1779,100 @@ EOS6
   echo "$watchA" >> "$C/pids"; echo "$bgA $pidA $bgB $pidB" > "$C/oldwatch.pids"
 }
 
+t_signal_timing_old_watcher_leaves_rerun_child() {
+  # r5r cycle C: kill old-watcher-no-standdown (faithful: only the watcher
+  # takeover's record-pid and lock-pid stand-downs removed). Wake the old
+  # watcher after run B has published its running record with B's pid and a
+  # live slow child. On HEAD the old watcher stands down on the record pid
+  # and leaves B's records, lock and child alone. Under the mutant it falls
+  # through to the child stop with B's child from the record and TERMs it,
+  # which the checks below catch (child sig file, B records, B lock).
+  # Staging: the rerun's lock pid file is renamed away before the wake and
+  # restored after the 5 s window (B is parked in the python3 shim until
+  # then, so B cannot observe it; the old watcher reads the lock first, so
+  # with B's lock present its _lpid0 check stands down before the removed
+  # record-pid check is reached on HEAD and mutant alike). Without a lock
+  # pid the removed record-pid check is the only thing standing the old
+  # watcher down on HEAD.
+  local real bgA bgB rc i pidA pidB watchA childA childB
+  real=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
+  [ -n "$real" ] || real=$(type -P python3)
+  set -m
+  runp --prompt slow --timeout 60 >"$C/runA.log" 2>&1 </dev/null &
+  bgA=$!
+  echo "$bgA" >> "$C/pids"
+  childA=
+  i=0
+  while [ $i -lt 100 ]; do childA=$(field "$C/out" child); [ -n "$childA" ] && [ "$childA" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  pidA=$(field "$C/out" pid)
+  [ -n "$pidA" ] && echo "$pidA" >> "$C/pids"
+  [ -n "$childA" ] && echo "$childA" >> "$C/pids"
+  check "old watcher child: A running with child" '[ -n "$childA" ] && [ -n "$pidA" ]' "$C/out"
+  watchA=
+  i=0
+  while [ $i -lt 50 ]; do watchA=$(pgrep -f "watch $C/out " 2>/dev/null | head -1); [ -n "$watchA" ] && break; sleep 0.2; i=$((i+1)); done
+  check "old watcher child: A watcher found by pgrep" '[ -n "$watchA" ]' "$C/out"
+  [ -n "$watchA" ] && echo "$watchA" >> "$C/pids"
+  [ -n "$watchA" ] && kill -STOP "$watchA" 2>/dev/null
+  kill -KILL -- -"$bgA" 2>/dev/null
+  set +m
+  i=0
+  while [ $i -lt 100 ] && [ -n "$pidA" ] && kill -0 "$pidA" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bgA" 2>/dev/null
+  rm -f "${FAKECOUNT:?}.sig"
+  mkdir -p "$C/shim"
+  cat > "$C/shim/python3" <<EOS8
+#!/bin/bash
+if [ "\$5" = running ] && [ ! -e "$C/c.mark" ]; then
+  : > "$C/c.mark"
+  _gi=0
+  while [ ! -e "$C/c.go" ] && [ \$_gi -lt 100 ]; do sleep 0.2; _gi=\$((_gi+1)); done
+fi
+exec "$real" "\$@"
+EOS8
+  chmod +x "$C/shim/python3"
+  set -m
+  PATH="$C/shim:$PATH" runp --prompt slow --timeout 60 >"$C/runB.log" 2>&1 </dev/null &
+  bgB=$!
+  echo "$bgB" >> "$C/pids"
+  pidB=
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -f "$C/out.lock/pid" ] && [ ! -e "$C/out.stop" ]; then pidB=$(cat "$C/out.lock/pid" 2>/dev/null); [ -n "$pidB" ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$pidB" ] && echo "$pidB" >> "$C/pids"
+  check "old watcher child: B took lock and cleared .stop" '[ -n "$pidB" ] && [ ! -e "$C/out.stop" ]' "$C/out"
+  printf '%s\n' "$pidB" > "$C/plock.pid"
+  : > "$C/c.go"
+  childB=
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ "$(field "$C/out" pid 2>/dev/null)" = "$pidB" ] && [ "$(field "$C/out" state 2>/dev/null)" = running ]; then childB=$(field "$C/out" child); [ -n "$childB" ] && [ "$childB" != 0 ] && break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$childB" ] && echo "$childB" >> "$C/pids"
+  check "old watcher child: B running record with B child" '[ -n "$childB" ] && [ "$(field $C/out pid)" = "$pidB" ]' "$C/out"
+  echo "     bgA=$bgA pidA=$pidA watchA=$watchA bgB=$bgB pidB=$pidB childB=$childB"
+  mv "$C/out.lock/pid" "$C/out.lock/pid.held" 2>/dev/null
+  [ -n "$watchA" ] && kill -CONT "$watchA" 2>/dev/null
+  i=0
+  while [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+  set +m
+  mv "$C/out.lock/pid.held" "$C/out.lock/pid" 2>/dev/null
+  check "old watcher child: B child never TERMed by old watcher" '[ ! -e "${FAKECOUNT:?}.sig" ]' "$C/out"
+  check "old watcher child: B running record intact" '[ "$(field $C/out pid)" = "$pidB" ] && [ "$(field $C/out state)" = running ] && [ "$(field $C/out child)" = "$childB" ]' "$C/out"
+  check "old watcher child: B lock still names B" '[ "$(cat $C/out.lock/pid 2>/dev/null)" = "$pidB" ]' "$C/out"
+  check "old watcher child: no .exit over B" '[ ! -e "$C/out.exit" ]' "$C/out"
+  if [ -n "$pidB" ]; then kill -TERM "$pidB" 2>/dev/null; fi
+  i=0
+  while [ $i -lt 100 ] && kill -0 "$bgB" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  wait "$bgB" 2>/dev/null; rc=$?
+  check "old watcher child: B ends 143" '[ "$rc" = 143 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  if [ -n "$watchA" ] && kill -0 "$watchA" 2>/dev/null; then kill -KILL "$watchA" 2>/dev/null; echo "     watchA $watchA was still alive; killed"; fi
+}
+
 t_signal_timing_watcher_terms_before_kill() {
   local bg ppid childpid rc i gone
   # slowpi sleeps before becoming the fake pi, so pirun records `child` long
