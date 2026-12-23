@@ -2,7 +2,7 @@
 # test-workflow.sh: text checks that .github/workflows/pirun.yml meets its contract.
 # Plain bash plus python3; no pip installs. Exits non-zero on any failure.
 HERE=$(cd "$(dirname "$0")" && pwd -P)
-WF="$HERE/../../.github/workflows/pirun.yml"
+WF=${PIRUN_WORKFLOW:-"$HERE/../../.github/workflows/pirun.yml"}
 pass=0; fail=0
 check() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1 :: $2"; fi; }
 
@@ -138,6 +138,67 @@ if v!=30: print(\"focused fixes timeout-minutes=%r want 30\" % v, file=sys.stder
 print(1 if v==30 else 0)
 ' \"\$WF\" | grep -qx 1"
 check "no secrets" "! grep -q 'secrets\\.' \"\$WF\""
+
+
+# --- Self-check: step mutations must be caught (only when PIRUN_WORKFLOW unset) ---
+if [ -z "${PIRUN_WORKFLOW:-}" ]; then
+  self_root=$(mktemp -d /private/tmp/fx-wfeq.XXXXXX) || self_root=
+  if [ -n "$self_root" ]; then
+    self_root=$(cd "$self_root" && pwd -P)
+  fi
+  if [ -z "$self_root" ]; then
+    fail=$((fail+1)); echo "FAIL self-check mktemp :: could not create /private/tmp/fx-wfeq.* dir"
+  else
+    cleanup_self() { case "${self_root:-}" in /private/tmp/fx-wfeq.*) rm -rf "${self_root:?}";; esac; }
+    trap cleanup_self EXIT
+    cat > "$self_root/mutate.py" <<'PYEOF'
+import sys
+mut, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+timing_line = "        run: tools/pirun/test-fixes.sh -k '*_timing_*' && tools/pirun/test-fixes.sh -k '*_timing_*' && tools/pirun/test-fixes.sh -k '*_timing_*'\n"
+focused_block = ("      - name: Run focused fixes\n"
+    "        timeout-minutes: 30\n"
+    "        env:\n"
+    "          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases\n"
+    "        run: tools/pirun/test-fixes.sh\n")
+timing_block = ("      - name: Run focused fixes timing three times\n"
+    "        timeout-minutes: 35\n"
+    "        env:\n"
+    "          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases\n"
+    + timing_line)
+contract_block = ("      - name: Test workflow contract\n"
+    "        timeout-minutes: 5\n"
+    "        run: tools/pirun/test-workflow.sh\n")
+muts = {
+    "a": (timing_line, timing_line[:-1] + " || true\n"),
+    "b": ("        run: tools/pirun/test-fixes.sh\n", "        run: tools/pirun/test-fixes.sh || exit 0\n"),
+    "c": ("        run: tools/pirun/test-pirun.sh\n", "        run: tools/pirun/test-pirun.sh; true\n"),
+    "d": ("      - name: Run pirun test suite\n        timeout-minutes: 30\n", "      - name: Run pirun test suite\n        timeout-minutes: 31\n"),
+    "e": ("        run: tools/pirun/test-mutants.sh\n", "        run: tools/pirun/test-mutants.sh || true\n"),
+    "f": (contract_block, ""),
+    "g": (focused_block + timing_block, timing_block + focused_block),
+}
+assert mut in muts, "unknown mutation %r" % mut
+old, new = muts[mut]
+t = open(src).read()
+n = t.count(old)
+assert n == 1, "mutation %s: old text occurs %d times, want exactly 1: %r" % (mut, n, old[:120])
+open(dst, "w").write(t.replace(old, new))
+PYEOF
+    for mut in a b c d e f g; do
+      mut_file="$self_root/mut-$mut.yml"
+      mut_out="$self_root/mut-$mut.out"
+      if ! python3 -I -B "$self_root/mutate.py" "$mut" "$WF" "$mut_file" >"$self_root/mutate-$mut.log" 2>&1; then
+        fail=$((fail+1)); echo "FAIL self-check mutation $mut setup :: mutate.py failed"; cat "$self_root/mutate-$mut.log"
+        continue
+      fi
+      PIRUN_WORKFLOW="$mut_file" bash "$0" >"$mut_out" 2>&1; mut_rc=$?
+      check "self-check mutation $mut caught" '[ "$mut_rc" -ne 0 ]'
+    done
+    cp "$WF" "$self_root/clean.yml"
+    PIRUN_WORKFLOW="$self_root/clean.yml" bash "$0" >"$self_root/clean.out" 2>&1; mut_rc=$?
+    check "self-check unmutated copy passes" '[ "$mut_rc" -eq 0 ]'
+  fi
+fi
 
 echo "pass=$pass fail=$fail"
 [ $fail = 0 ]
