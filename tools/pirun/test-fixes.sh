@@ -4622,6 +4622,79 @@ t_testlib_park_parent_dies() {
   check "park parent dies: cpu.lock NOT created by shim" '[ ! -e "$PISTATE/cpu.lock" ]' "$C/o2"
 }
 
+t_testlib_park_capped_stops() {
+  # retrospective coverage (r5y): park_capped is harness written before this case.
+  # A fork bomb under a 1 s alarm and a cap of base+50 must return 124 quickly and
+  # leave no process in its group. /bin/ps cannot run here, so pgrep -g checks the group.
+  local rc t0 el gpid i left
+  t0=$SECONDS
+  park_capped 1 50 /bin/bash -c 'echo $$ > "$1"; f(){ f & }; f; /bin/sleep 5' x "$C/gpid"; rc=$?
+  el=$((SECONDS-t0))
+  gpid=$(cat "$C/gpid" 2>/dev/null)
+  case $gpid in ''|*[!0-9]*) :;; *) echo "$gpid" >> "$C/pids";; esac
+  left=1; i=0
+  while [ $i -lt 30 ] && [ "$left" = 1 ]; do
+    case $gpid in ''|*[!0-9]*) left=0; break;; esac
+    /usr/bin/pgrep -g "$gpid" >/dev/null 2>&1 || left=0
+    [ "$left" = 1 ] && sleep 0.1
+    i=$((i+1))
+  done
+  check "park capped: fork bomb returns 124" '[ "$rc" = 124 ]' ""
+  check "park capped: returns in under 3 s" '[ "$el" -lt 3 ]' ""
+  check "park capped: group leader pid recorded" 'case $gpid in ""|*[!0-9]*) false;; *) true;; esac' ""
+  check "park capped: no process left in group" '[ "$left" = 0 ]' ""
+}
+
+t_testlib_park_self_cmd() {
+  # r5y cycle 1: a shim never runs itself through its own helpers. A park whose
+  # glob never matches must still run the real command under park_path. On HEAD
+  # the shim calls its own cat (or ps) by bare name, so it recurses to the cap.
+  local rc out drc dout
+  printf 'known text\n' > "$C/in"
+  park sc cat '*/nomatch'
+  out=$(park_capped 5 150 env PATH="$(park_path)" cat "$C/in" 2>"$C/sc.err"); rc=$?
+  check "park self cat: exits 0 within cap (rc=$rc err=$(head -n 1 "$C/sc.err" | cut -c1-60))" '[ "$rc" = 0 ]' ""
+  check "park self cat: prints the file text" '[ "$out" = "known text" ]' ""
+  park sp ps '*/nomatch'
+  dout=$(park_capped 5 150 /bin/ps -p $$ -o pid= 2>/dev/null); drc=$?
+  out=$(park_capped 5 150 env PATH="$(park_path)" ps -p $$ -o pid= 2>"$C/sp.err"); rc=$?
+  check "park self ps: exit matches the real ps (rc=$rc real=$drc err=$(head -n 1 "$C/sp.err" | cut -c1-60))" '[ "$rc" = "$drc" ]' ""
+  # /bin/ps is not runnable on this Mac (EPERM), so the ps leg only counts when
+  # the real ps prints a pid; otherwise it is reported as a skip, not a pass.
+  if [ -n "$dout" ]; then
+    check "park self ps: output matches the real ps" '[ "$out" = "$dout" ]' ""
+  else
+    echo "skip park self ps: real /bin/ps prints nothing here (rc=$drc)"
+  fi
+}
+
+t_testlib_park_refuses_self() {
+  # r5y cycle 2: a shim whose resolved real command is itself (or lives under
+  # parkbin) must refuse with 126 and a loud message, never exec itself. The
+  # config is overwritten with the shim's own path to create the loop.
+  local rc err
+  park rs cat '*/nomatch'
+  printf '%s\n' "$C/parkbin/cat" > "$C/parkbin/cat.parkconf"
+  printf 'x\n' > "$C/in"
+  park_capped 5 150 env PATH="$(park_path)" cat "$C/in" > "$C/rs.out" 2>"$C/rs.err"; rc=$?
+  err=$(head -n 1 "$C/rs.err" 2>/dev/null)
+  check "park refuses self: exit 126 within cap (rc=$rc)" '[ "$rc" = 126 ]' "$C/rs"
+  check "park refuses self: stderr names the loop (err=$err)" 'case $err in "park: shim would run itself"*) true;; *) false;; esac' "$C/rs"
+}
+
+t_testlib_park_depth_limit() {
+  # r5y cycle 2b (retrospective red, see TDD.md): the shim refuses with 126 and
+  # "park: shim depth limit" once PARKDEPTH_<cmd> passes 3; depth 2 still runs.
+  local rc out
+  printf 'depth\n' > "$C/in"
+  park dp cat '*/nomatch'
+  out=$(park_capped 5 150 env PATH="$(park_path)" PARKDEPTH_cat=2 cat "$C/in" 2>"$C/dp2.err"); rc=$?
+  check "park depth: depth 2 still runs (rc=$rc)" '[ "$rc" = 0 ] && [ "$out" = depth ]' "$C/dp"
+  out=$(park_capped 5 150 env PATH="$(park_path)" PARKDEPTH_cat=3 cat "$C/in" 2>"$C/dp3.err"); rc=$?
+  check "park depth: depth 4 refused with 126 (rc=$rc)" '[ "$rc" = 126 ]' "$C/dp"
+  check "park depth: stderr says depth limit" 'grep -q "^park: shim depth limit" "$C/dp3.err"' "$C/dp"
+}
+
 t_testlib_clean_holds() {
   local rc pfx _cp _cf _nf
   runp --out "$C/base" --prompt finish >/dev/null 2>&1; rc=$?
