@@ -36,7 +36,7 @@ pirun --out PREFIX --timeout SECS --sandbox PROFILE --cwd DIR --agent-dir DIR --
 `pirun` then runs, from the working directory, with the prompt sent on pi's stdin:
 
 ```
-timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --no-session
+timeout -k 30 SECS sandbox-exec -f PROFILE BIN -p EXTRA... --mode json --agent-dir DIR --session-dir DIR
         --model SPEC --thinking LEVEL   (prompt on stdin)
 ```
 
@@ -173,6 +173,8 @@ One `pirun` per `--out`. A second one exits 125 at once. It uses `PREFIX.lock` a
 A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -m unittest`, `pytest`, `npm test`, `go test` and `cargo test`. Heavy slots come from `PIHEAVYDIR` (default `~/.local/state/pirun/heavy`). Lock dirs are `h<n>` holding the owner's pid. The wait is bounded by `PIHEAVYWAIT` (default 600) seconds. Then it exits 75.
 
 The shim polls every `PIWAIT` seconds, at least 1.
+
+Only `TERM`, `INT` and `HUP` are forwarded to the child; any other signal takes its default action, the shim dies and the child is not signalled. A slot dir `h<n>` whose owner died is reclaimed by `reap()` (`pid_gone` on the pid file, under the `.reap.<name>` guard; a pidless dir only once older than `PISLOTGRACE`).
 
 A usage failure with `--out` writes `.stop` with reason `launch-failed` and `.exit` 2 (usage failure exit 2). A reused `--out` starts with no earlier `.exit`, `.stop`, report or events: the watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), keeping `.model`. The lock and the watcher are taken before the re-exec, so the old record is cleared before the re-exec and a signal during the re-exec (the python step) is recorded by the watcher as 137, killed, KILL instead of leaving the previous run's `.exit`/`.stop` in place. Ownership is lock pid first, `.stop` second. The finalizer marks `ending` with its pid and the watcher waits for it, so `.exit` and `.stop` always agree.
 

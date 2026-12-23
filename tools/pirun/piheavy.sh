@@ -11,6 +11,9 @@
 # for testing (a fake), else the first matching binary on PATH excluding this shim's own dir.
 # The shim waits for the child, returns its exact exit code, and forwards SIGTERM/SIGINT/SIGHUP
 # to the child (its process group is not used; the child's pid is signalled directly).
+# Any other signal takes its default action: the shim dies and the child is not signalled.
+# A slot dir h<n> whose owner died is reclaimed by reap() (pid_gone on the pid file, under
+# the .reap.<name> guard; a pidless dir only once older than PISLOTGRACE).
 # As a PATH shim (A19): called through a link named python3, pytest, npm, go or cargo in pirun's shim dir, the command
 # is "<that name> ARGS...", and the real binary is the first one on PATH outside the shim dir. PIHEAVY_HELD=1 (set for
 # the child) lets a nested heavy command run inside its parent's slot. The wait is bounded by PIHEAVYWAIT (default

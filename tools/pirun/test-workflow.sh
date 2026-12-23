@@ -150,47 +150,93 @@ def parse(s):
     name = lines[0].strip()[2:].strip()
     if name.startswith(\"name:\"):
         name = name[5:].strip()
-    timeout = None
-    run = None
-    uses = None
-    i = 0
+    keys = {}
+    order = []
+    i = 1
     while i < len(lines):
         l = lines[i]
-        st = l.strip()
-        if timeout is None and st.startswith(\"timeout-minutes:\"):
-            timeout = st[len(\"timeout-minutes:\"):].strip()
-        if run is None and uses is None and st.startswith(\"run:\"):
-            rest = st[4:].strip()
-            if rest == \"|\":
-                block = []
+        m = re.match(r\"^        ([A-Za-z0-9_-]+):(.*)$\", l)
+        if not m:
+            i = i + 1
+            continue
+        k = m.group(1); rest = m.group(2).strip()
+        order.append(k)
+        if k in (\"env\", \"with\"):
+            sub = {}
+            i = i + 1
+            while i < len(lines):
+                m2 = re.match(r\"^          ([A-Za-z0-9_-]+):(.*)$\", lines[i])
+                if not m2:
+                    break
+                sub[m2.group(1)] = m2.group(2).strip()
                 i = i + 1
-                while i < len(lines) and (lines[i].strip() == \"\" or lines[i].startswith(\"          \")):
-                    block.append(lines[i][10:] if lines[i].startswith(\"          \") else lines[i])
-                    i = i + 1
-                run = \"|\\n\" + \"\\n\".join(block)
-                continue
-            else:
-                run = rest
-        if uses is None and run is None and st.startswith(\"uses:\"):
-            uses = st[len(\"uses:\"):].strip()
+            keys[k] = sub
+            continue
+        if k == \"run\" and rest == \"|\":
+            block = []
+            i = i + 1
+            while i < len(lines) and (lines[i].strip() == \"\" or lines[i].startswith(\"          \")):
+                block.append(lines[i][10:] if lines[i].startswith(\"          \") else lines[i])
+                i = i + 1
+            keys[k] = \"|\\n\" + \"\\n\".join(block)
+            continue
+        keys[k] = rest
         i = i + 1
-    detail = (\"run: \" + run) if run is not None else ((\"uses: \" + uses) if uses is not None else None)
-    return (name, timeout, detail)
+    return (name, order, keys)
 got = [parse(s) for s in steps]
+PRE = \"|\\nsw_vers\\necho \\\"ImageOS=\$ImageOS ImageVersion=\$ImageVersion\\\"\\nif command -v timeout >/dev/null 2>&1; then\\n  :\\nelse\\n  brew install coreutils\\n  echo \\\"\$(brew --prefix coreutils)/libexec/gnubin\\\" >> \\\"\$GITHUB_PATH\\\"\\n  export PATH=\\\"\$(brew --prefix coreutils)/libexec/gnubin:\$PATH\\\"\\nfi\\ncommand -v timeout\\ncommand -v sandbox-exec\\ncommand -v python3\\nv=\$(date +%s.%N)\\ncase \$v in *[!0-9.]*|\\x27\\x27) echo \\\"date +%s.%N not numeric: \$v\\\" >&2; exit 1;; esac\\ncase \$v in *.*) :;; *) echo \\\"date +%s.%N missing dot: \$v\\\" >&2; exit 1;; esac\\necho \\\"date +%s.%N=\$v\\\"\"
+KEEP = {\"PIRUN_KEEP\": \"\${{ github.workspace }}/pirun-kept-cases\"}
 expected = [
-    (\"Check out source\", \"10\", \"uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\"),
-    (\"Preflight tools\", \"10\", \"run: |\\nsw_vers\\necho \\\"ImageOS=\$ImageOS ImageVersion=\$ImageVersion\\\"\\nif command -v timeout >/dev/null 2>&1; then\\n  :\\nelse\\n  brew install coreutils\\n  echo \\\"\$(brew --prefix coreutils)/libexec/gnubin\\\" >> \\\"\$GITHUB_PATH\\\"\\n  export PATH=\\\"\$(brew --prefix coreutils)/libexec/gnubin:\$PATH\\\"\\nfi\\ncommand -v timeout\\ncommand -v sandbox-exec\\ncommand -v python3\\nv=\$(date +%s.%N)\\ncase \$v in *[!0-9.]*|\\x27\\x27) echo \\\"date +%s.%N not numeric: \$v\\\" >&2; exit 1;; esac\\ncase \$v in *.*) :;; *) echo \\\"date +%s.%N missing dot: \$v\\\" >&2; exit 1;; esac\\necho \\\"date +%s.%N=\$v\\\"\"),
-    (\"Test workflow contract\", \"5\", \"run: tools/pirun/test-workflow.sh\"),
-    (\"Test mutant gate\", \"5\", \"run: tools/pirun/test-mutants.sh\"),
-    (\"Run focused fixes\", \"30\", \"run: tools/pirun/test-fixes.sh\"),
-    (\"Run focused fixes timing three times\", \"35\", \"run: tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27\"),
-    (\"Run pirun test suite\", \"30\", \"run: tools/pirun/test-pirun.sh\"),
-    (\"Upload kept case dirs on failure\", \"5\", \"uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\"),
+    (\"Check out source\", [\"timeout-minutes\", \"uses\", \"with\"], {\"timeout-minutes\": \"10\", \"uses\": \"actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\", \"with\": {\"persist-credentials\": \"false\"}}),
+    (\"Preflight tools\", [\"timeout-minutes\", \"env\", \"run\"], {\"timeout-minutes\": \"10\", \"env\": dict(KEEP), \"run\": PRE}),
+    (\"Test workflow contract\", [\"timeout-minutes\", \"run\"], {\"timeout-minutes\": \"5\", \"run\": \"tools/pirun/test-workflow.sh\"}),
+    (\"Test mutant gate\", [\"timeout-minutes\", \"run\"], {\"timeout-minutes\": \"5\", \"run\": \"tools/pirun/test-mutants.sh\"}),
+    (\"Run focused fixes\", [\"timeout-minutes\", \"env\", \"run\"], {\"timeout-minutes\": \"30\", \"env\": dict(KEEP), \"run\": \"tools/pirun/test-fixes.sh\"}),
+    (\"Run focused fixes timing three times\", [\"timeout-minutes\", \"env\", \"run\"], {\"timeout-minutes\": \"35\", \"env\": dict(KEEP), \"run\": \"tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27\"}),
+    (\"Run pirun test suite\", [\"timeout-minutes\", \"run\"], {\"timeout-minutes\": \"30\", \"run\": \"tools/pirun/test-pirun.sh\"}),
+    (\"Upload kept case dirs on failure\", [\"if\", \"timeout-minutes\", \"uses\", \"with\"], {\"if\": \"failure()\", \"timeout-minutes\": \"5\", \"uses\": \"actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\", \"with\": {\"name\": \"pirun-kept-cases\", \"path\": \"pirun-kept-cases/\", \"retention-days\": \"1\", \"if-no-files-found\": \"ignore\"}}),
 ]
+def flat_keys(d):
+    out = []
+    for k in sorted(d):
+        v = d[k]
+        if isinstance(v, dict):
+            for sk in sorted(v):
+                out.append(k + \".\" + sk)
+        else:
+            out.append(k)
+    return out
+def step_label(g):
+    return g[0] if g else \"<missing step>\"
 if got != expected:
     print(\"steps mismatch\", file=sys.stderr)
-    print(\"got=%r\" % (got,), file=sys.stderr)
-    print(\"want=%r\" % (expected,), file=sys.stderr)
+    if len(got) != len(expected):
+        print(\"step count got=%d want=%d\" % (len(got), len(expected)), file=sys.stderr)
+    for idx in range(max(len(got), len(expected))):
+        g = got[idx] if idx < len(got) else None
+        e = expected[idx] if idx < len(expected) else None
+        if g == e:
+            continue
+        if g is None or e is None:
+            print(\"step %d: got=%r want=%r\" % (idx, step_label(g) if g else None, step_label(e) if e else None), file=sys.stderr)
+            continue
+        if g[0] != e[0]:
+            print(\"step %s: name got=%r want=%r\" % (e[0], g[0], e[0]), file=sys.stderr)
+        if g[1] != e[1]:
+            print(\"step %s: key order/set got=%r want=%r\" % (e[0], g[1], e[1]), file=sys.stderr)
+        gk = set(flat_keys(g[2])); ek = set(flat_keys(e[2]))
+        for k in sorted(ek - gk):
+            print(\"step %s: missing key %s\" % (e[0], k), file=sys.stderr)
+        for k in sorted(gk - ek):
+            print(\"step %s: extra key %s\" % (e[0], k), file=sys.stderr)
+        for k in sorted(gk & ek):
+            if \".\" in k:
+                top, sub = k.split(\".\", 1)
+                gv = g[2][top][sub]; ev = e[2][top][sub]
+            else:
+                gv = g[2][k]; ev = e[2][k]
+            if gv != ev:
+                print(\"step %s: key %s got=%r want=%r\" % (e[0], k, gv, ev), file=sys.stderr)
 print(1 if got == expected else 0)
 ' \"\$WF\" | grep -qx 1"
 
