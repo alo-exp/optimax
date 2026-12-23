@@ -63,7 +63,7 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 `.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written. The exception is a pirun killed by a fault signal or by `KILL`: it has no exit code of its own, and the watcher writes 137 instead.
 
 
-The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`.
+The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`. While a hold is open it also has `hold_start` (epoch seconds) and `hold_cap` (seconds); when no hold is open both are `null`. The ended record has neither `hold_start` nor `hold_cap`.
 
 ## Stop reasons
 
@@ -147,7 +147,7 @@ Only how a failed try ended is matched. That is `finalError`, or an assistant `m
 
 A hold is logged to `PREFIX.model` as `try K ended on <code>; hold until <ISO> (quota|capacity) <now>`. `<code>` is the leading 3 digits of the try's `final_error`, or `a hold` if it has none. A pool wait is logged as `pool hold until <ISO>; waiting <now>`. A hold or pool wait that would pass `--max-hold` ends the run with exit 75. It is `quota-exhausted` when the try's reset time is too far away. Otherwise it is `capacity-exhausted`. `SIGTERM`, `SIGINT` or `SIGHUP` during a hold ends the run at once.
 
-`.stop` gains `holds` (count) and `held_secs` (total time held).
+`.stop` gains `holds` (count) and `held_secs` (total time held). While a hold is open the running record carries `hold_start` (epoch seconds) and `hold_cap` (seconds). If `pirun` is killed during a hold, the watcher credits the open hold up to its cap: `held_secs` gains the time since `hold_start`, capped at `hold_cap`, the same cap rule as a finished hold.
 
 ## Retries
 

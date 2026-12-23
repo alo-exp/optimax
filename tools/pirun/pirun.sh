@@ -44,6 +44,10 @@
 # A hold or pool wait that would pass --max-hold ends the run with exit 75 (quota-exhausted when the try's reset time
 # is too far away, else capacity-exhausted). SIGTERM/INT/HUP during a hold end it at once (128+n, killed).
 # .stop gains holds (count) and held_secs (total time held).
+# While a hold is open the running record also carries hold_start (epoch seconds) and hold_cap (seconds);
+# when no hold is open they are null, and the ended record has neither. If pirun is killed during a hold,
+# the watcher credits the open hold up to its cap: held_secs is held_secs plus the time since hold_start,
+# capped at hold_cap (the same cap rule as held_add).
 #
 # Admission (live rule, owner 2026-12-16: no core-count cap; sustained CPU use and the model pool decide):
 #   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS, checked under one Mac-wide lock.
@@ -364,13 +368,16 @@ def alive(pid, n):
     except subprocess.TimeoutExpired: return True   # slow ps: alive for now, rechecked next poll
     except OSError: return True
 cmd, p = sys.argv[1], sys.argv[2]
-if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD
+if cmd == "running":   # running PREFIX PID STARTED TRY CHILD SLOT HOLDS HELD [HOLD_START [HOLD_CAP]]
     pid, started, k, child, slot = sys.argv[3:8]
     holds = sys.argv[8] if len(sys.argv) > 8 else 0
     held = sys.argv[9] if len(sys.argv) > 9 else 0
+    _hs = sys.argv[10] if len(sys.argv) > 10 else ""
+    _hc = sys.argv[11] if len(sys.argv) > 11 else ""
     put(p + ".stop", json.dumps({"state": "running", "pid": int(pid), "started": started, "try": int(k),
         "child": int(child) if child else None, "slot": slot or None,
-        "holds": int(holds or 0), "held_secs": int(held or 0)}) + "\n")
+        "holds": int(holds or 0), "held_secs": int(held or 0),
+        "hold_start": int(_hs) if _hs else None, "hold_cap": int(_hc) if _hc else None}) + "\n")
 elif cmd == "ending":   # ending PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT GUARDED: release, report, .stop
     _ign()
     pid, started, rc, reason, sig, tries, holds, held, extract, guarded = sys.argv[3:13]
@@ -427,7 +434,16 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
             time.sleep(0.2)
         try: os.killpg(_child, signal.SIGKILL)
         except OSError: pass
-    finalize(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, rec.get("held_secs") or 0, extract, True)
+    _held = rec.get("held_secs") or 0
+    _hs = rec.get("hold_start")
+    if _hs is not None:
+        try:
+            _el = int(time.time()) - int(_hs)
+            _cap = rec.get("hold_cap")
+            if _cap is not None: _el = min(_el, int(_cap))
+            _held = int(_held) + max(_el, 0)
+        except (TypeError, ValueError): pass
+    finalize(p, pid, started, 137, "killed", "KILL", rec.get("try") or 1, rec.get("holds") or 0, _held, extract, True)
 '
 SIGTAB_TERM="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
 SIGTAB_FAULT="ILL TRAP EMT FPE BUS SEGV SYS"
@@ -679,6 +695,7 @@ hold_sleep() {  # hold_sleep SECS [TARGET_EPOCH]: sleep while holding, counting 
   [ "$1" -gt 0 ] || return 0
   HSTART=$(date +%s); local target=${2:-$((HSTART+$1))} left
   HCAP=$1; [ $((target-HSTART)) -gt $HCAP ] && HCAP=$((target-HSTART))
+  rec running $k "" "" "$HOLDS" "$HELD" "$HSTART" "$HCAP"
   sleep "$1" & BG=$!; wait $BG; BG=
   left=$((target-$(date +%s)))
   [ $left -gt 0 ] && { sleep $left & BG=$!; wait $BG; BG=; }
