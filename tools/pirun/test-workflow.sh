@@ -230,6 +230,8 @@ muts = {
     "e": ("        run: tools/pirun/test-mutants.sh\n", "        run: tools/pirun/test-mutants.sh || true\n"),
     "f": (contract_block, ""),
     "g": (focused_block + timing_block, timing_block + focused_block),
+    "h": ("        run: tools/pirun/test-pirun.sh\n", "        continue-on-error: true\n        run: tools/pirun/test-pirun.sh\n"),
+    "i": ("        run: tools/pirun/test-fixes.sh\n", "        if: false\n        run: tools/pirun/test-fixes.sh\n"),
 }
 assert mut in muts, "unknown mutation %r" % mut
 old, new = muts[mut]
@@ -238,7 +240,7 @@ n = t.count(old)
 assert n == 1, "mutation %s: old text occurs %d times, want exactly 1: %r" % (mut, n, old[:120])
 open(dst, "w").write(t.replace(old, new))
 PYEOF
-    for mut in a b c d e f g; do
+    for mut in a b c d e f g h i; do
       mut_file="$self_root/mut-$mut.yml"
       mut_out="$self_root/mut-$mut.out"
       if ! python3 -I -B "$self_root/mutate.py" "$mut" "$WF" "$mut_file" >"$self_root/mutate-$mut.log" 2>&1; then

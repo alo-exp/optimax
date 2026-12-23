@@ -3726,6 +3726,45 @@ HOEOF
   check "resume after hold: model resumes-session line" 'grep -q "resumes the session" "$C/out.model" 2>/dev/null' "$C/out"
 }
 
+
+t_resume_after_quota_hold() {
+  # Retrospective: a quota-held try is resumed. The fake answers run 1 with an
+  # assistant turn and a 429 finalError naming a reset a few seconds ahead
+  # (so the quota branch, not the capacity one, is taken), and run 2 with
+  # success. --hold 1 caps the wait to 1 s. The gate sets NEXT=resume before
+  # the quota branch continues, so try 2 must carry --continue and .model
+  # must say "resumes the session" and "(quota)".
+  local rc l2
+  cat > "$C/quotaholdfake.sh" <<QUOHOF
+#!/bin/bash
+cat > /dev/null
+_n=0
+[ -f "$C/quotaholdfake.n" ] && _n=\$(cat "$C/quotaholdfake.n")
+_n=\$((_n+1)); echo "\$_n" > "$C/quotaholdfake.n"
+printf 'run%s:%s\n' "\$_n" "\$*" >> "$C/quotaholdfake.argvlog"
+if [ "\$_n" = 1 ]; then
+  echo '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}'
+  _epoch=\$(( \$(date +%s) + 3 ))
+  _iso=\$(python3 -I -c 'import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "\$_epoch")
+  echo "{\"type\":\"auto_retry_end\",\"success\":false,\"finalError\":\"429: quota exhausted. Your usage window resets at \${_iso}.\"}"
+  exit 1
+fi
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+QUOHOF
+  chmod +x "$C/quotaholdfake.sh"
+  runp --out "$C/out" --pi "$C/quotaholdfake.sh" --prompt go --hold-on 429 --hold 1 --hold-pad 0 --max-hold 10; rc=$?
+  echo "     rc=$rc"
+  echo "     quotaholdfake argvlog:"; sed 's/^/       /' "$C/quotaholdfake.argvlog" 2>/dev/null
+  echo "     out.model:"; sed 's/^/       /' "$C/out.model" 2>/dev/null
+  l2=$(grep '^run2:' "$C/quotaholdfake.argvlog" 2>/dev/null)
+  check "resume after quota hold: exit 0" '[ "$rc" = 0 ]' "$C/out"
+  check "resume after quota hold: reason finished" '[ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "resume after quota hold: hold path taken (quota hold line)" 'grep -q "hold until" "$C/out.model" 2>/dev/null && grep -q "(quota)" "$C/out.model" 2>/dev/null' "$C/out"
+  check "resume after quota hold: try2 ran" '[ -n "$l2" ]' "$C/out"
+  check "resume after quota hold: try2 argv has --continue" '[ -n "$l2" ] && printf "%s" "$l2" | grep -q -- "--continue"' "$C/out"
+  check "resume after quota hold: model resumes-session line" 'grep -q "resumes the session" "$C/out.model" 2>/dev/null' "$C/out"
+}
+
 t_resume_not_after_user_turn_only() {
   # Retrospective: only an assistant turn makes a try resumable. This fake's
   # events carry a message_end with role user (no assistant message_end) plus
@@ -5721,6 +5760,45 @@ t_doc_env_table() {
   check "doc env: header paragraph names the rule" 'printf "%s" "$hdr" | grep -q "at most 9 digits"' ""
   check "doc env: header paragraph refuse exit 2" 'printf "%s" "$hdr" | grep -qi "refuse-group vars" && printf "%s" "$hdr" | grep -q "exit 2 before any slot is taken"' ""
   check "doc env: header paragraph default note" 'printf "%s" "$hdr" | grep -qi "default-group vars" && printf "%s" "$hdr" | grep -q "one note line to PREFIX.model"' ""
+}
+
+
+t_doc_usage_shows_session_dir() {
+  # r5p cycle 2 (docs): the usage command in the pirun.sh header and in
+  # README shows the default (--session-dir), not --no-session; both say
+  # PIRESUME=0 gives --no-session. --help prints header lines 4-6, so also
+  # check its output carries no --no-session command item.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hline rline help rc
+  hline=$(sed -n '9p' "$pirun")
+  rline=$(grep -F -- 'sandbox-exec -f PROFILE BIN' "$readme" | head -1)
+  help=$("$PIRUN" --help 2>&1 >/dev/null); rc=$?
+  check "doc usage session: header command shows --session-dir" 'printf "%s" "$hline" | grep -q -- "--session-dir"' ""
+  check "doc usage session: header command does not show --no-session" '! printf "%s" "$hline" | grep -q -- "--no-session"' ""
+  check "doc usage session: README command shows --session-dir" 'printf "%s" "$rline" | grep -q -- "--session-dir"' ""
+  check "doc usage session: README command does not show --no-session" '! printf "%s" "$rline" | grep -q -- "--no-session"' ""
+  check "doc usage session: header says PIRESUME=0 gives --no-session" 'grep -q "PIRESUME=0" "$pirun" && grep -q -- "--no-session" "$pirun"' ""
+  check "doc usage session: README says PIRESUME=0 gives --no-session" 'grep -q "PIRESUME=0" "$readme" && grep -q -- "--no-session" "$readme"' ""
+  check "doc usage session: --help exits 2" '[ "$rc" = 2 ]' ""
+  check "doc usage session: --help output has no --no-session" '! printf "%s" "$help" | grep -q -- "--no-session"' ""
+}
+
+
+t_doc_piheavy_signals_and_reclaim() {
+  # r5p cycle 3 (docs): piheavy.sh header and README PATH-shim section both
+  # state (a) only TERM/INT/HUP are forwarded; any other signal takes its
+  # default action, the shim dies and the child is not signalled; and
+  # (b) a slot dir h<n> whose owner died is reclaimed by reap() (pid_gone
+  # on the pid file, under the .reap.<name> guard, PISLOTGRACE for pidless).
+  local readme=$HERE/README.md heavy=$HERE/piheavy.sh hdr sec
+  hdr=$(sed -n '1,20p' "$heavy" | sed 's/^# //' | tr '\n' ' ')
+  sec=$(awk '/^## PATH shim and `piheavy\.sh`/{f=1} /^## Environment/{f=0} f' "$readme")
+  check "doc piheavy: header says any other signal dies unsignalling child" 'printf "%s" "$hdr" | grep -qiE "any other signal[^.]*default action|other signals[^.]*not (forwarded|trapped)|untrapped signal[^.]*dies|die[^.]*child is not signalled"' ""
+  check "doc piheavy: header says child not signalled on untrapped signal" 'printf "%s" "$hdr" | grep -qiE "child is not signalled|not signalled|does not forward|no forwarding"' ""
+  check "doc piheavy: header names reap reclaim of dead-owner slot" 'printf "%s" "$hdr" | grep -qiE "reap\(\)[^.]*reclaim|reclaim[^.]*reap|dead owner[^.]*reap|owner.*gone.*reap"' ""
+  check "doc piheavy: README section says any other signal dies unsignalling child" 'printf "%s" "$sec" | grep -qiE "any other signal[^.]*default action|other signals[^.]*not (forwarded|trapped)|untrapped signal[^.]*dies|die[^.]*child is not signalled"' ""
+  check "doc piheavy: README section says child not signalled on untrapped signal" 'printf "%s" "$sec" | grep -qiE "child is not signalled|not signalled|does not forward|no forwarding"' ""
+  check "doc piheavy: README section names reap reclaim of dead-owner slot" 'printf "%s" "$sec" | grep -qiE "reap\(\)[^.]*reclaim|reclaim[^.]*reap|dead owner[^.]*reap|owner.*gone.*reap"' ""
+  check "doc piheavy: header still forwards TERM/INT/HUP" 'printf "%s" "$hdr" | grep -q "SIGTERM/SIGINT/SIGHUP"' ""
 }
 
 main() {
