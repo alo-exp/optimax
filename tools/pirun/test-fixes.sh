@@ -4735,6 +4735,245 @@ t_doc_spawn_wrapper_child_before_pi() {
   check "doc spawn wrapper: readme says watcher stops child by group or by pid" 'printf "%s" "$readme" | grep -qiE "watcher[^.]*stops the child by|stops[^.]*by (its )?(process )?group[^.]*by pid|by group[^.]*by pid"' ""
 }
 
+
+t_finalize_kill_before_clear_no_stale_exit() {
+  # r5j cycle 1 (A1): SIGKILL pirun between taking OUT.lock and clearing the
+  # previous run's records must not leave the stale .exit in place. Seam: a
+  # BASH_ENV DEBUG hook parks pirun's shell at the _paths_slots assignment of
+  # the .paths write, which on c5f24855 runs after the lock and before the
+  # shell's rm -f clear (and before the watcher starts, so the stale .exit 0
+  # survives and no record names the new pid). After the fix the watcher
+  # clears the old record before forking and the shell waits for that, with
+  # the .paths write after the handshake, so the same park point is after the
+  # clear and the watcher records the killed run (137/KILL) and removes the
+  # lock. The hook records pirun's pid ($$) in pathspark.pid; only that pid
+  # is killed.
+  local o="$C/out" bg="" ppid="" rc=0 hit=0 i=0 seen=0 lockgone=0
+  printf '0\n' > "$o.exit"
+  printf '%s\n' '{"state": "ended", "pid": 424242, "started": "t0", "ended": "t1", "exit": 0, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0}' > "$o.stop"
+  printf 'old report\n' > "$o.report.md"
+  cat > "$C/pathspark.hook" <<EOSH
+_pathpark() {
+  case "\$BASH_COMMAND" in
+    _paths_slots=*)
+      mkdir "$C/pathspark.once" 2>/dev/null || return
+      echo \$\$ > "$C/pathspark.pid"
+      : > "$C/pathspark.hit"
+      _ppi=0
+      while [ ! -e "$C/pathspark.go" ] && [ \$_ppi -lt 400 ]; do sleep 0.05; _ppi=\$(( _ppi+1 )); done
+      ;;
+  esac
+}
+trap _pathpark DEBUG
+EOSH
+  export BASH_ENV="$C/pathspark.hook"
+  set -m
+  runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -e "$C/pathspark.hit" ]; then hit=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(cat "$C/pathspark.pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  echo "     before-clear kill: hit=$hit ppid=$ppid bg=$bg exit_at_park=$(cat $o.exit 2>/dev/null) stop_at_park_pid=$(field $o pid 2>/dev/null)"
+  check "before clear: pirun parked at paths write (pathspark.hit)" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  : > "$C/pathspark.go"
+  set +m
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ "$(cat $o.exit 2>/dev/null)" = 137 ] && [ "$(field $o pid 2>/dev/null)" = "$ppid" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  i=0
+  while [ $i -lt 100 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  unset BASH_ENV
+  echo "     before-clear kill: rc=$rc seen=$seen lockgone=$lockgone ppid=$ppid exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null)"
+  check "before clear: .exit 137 names the killed new run" '[ "$seen" = 1 ] && [ "$(cat $o.exit 2>/dev/null)" = 137 ] && [ "$(field $o pid)" = "$ppid" ]' "$o"
+  check "before clear: .exit and .stop agree 137 killed KILL ended" '[ "$(field $o exit)" = 137 ] && [ "$(field $o state)" = ended ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = KILL ]' "$o"
+  check "before clear: stale .exit 0 gone and old report gone" '[ "$(cat $o.exit 2>/dev/null)" != 0 ] && [ ! -e "$o.report.md" ]' "$o"
+  check "before clear: no lock dir remains" '[ "$lockgone" = 1 ] && [ ! -e "$o.lock" ]' "$o"
+}
+
+t_finalize_kill_during_report_records_agree() {
+  # r5j cycle 2 (A2, emda/F-P1-1): SIGKILL pirun while the finalizer python
+  # step is running the --report extract. The orphaned finalizer must not
+  # publish its own ended/.exit racing the watcher. The extract writes its
+  # pid file and waits for a go file (bounded 20 s); a fake pi finishes 0.
+  # The test kills only pirun's pid, then releases the extract, waits for
+  # both the extract pid and the finalizer python pid (from the ending
+  # record) to exit, and asserts one consistent final record: .exit and
+  # .stop agree on exit and reason, no lock dir, no *.tmp.* file.
+  local bg="" ppid="" rc=0 i=0 seen=0 finpid="" exgone=0 fingone=0 tmpbad=0 f=""
+  cat > "$C/blockrep.py" <<PYEOF
+import os, time
+open("$C/rep.pid", "w").write(str(os.getpid()) + "\n")
+_n = 0
+while not os.path.exists("$C/rep.go") and _n < 200:
+    time.sleep(0.1); _n += 1
+print("report done")
+PYEOF
+  set -m
+  runp --out "$C/out" --report "$C/blockrep.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ]; do [ -s "$C/rep.pid" ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(cat "$C/out.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$C/out" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  expid=$(cat "$C/rep.pid" 2>/dev/null)
+  [ -n "$expid" ] && echo "$expid" >> "$C/pids"
+  check "kill during report: extract parked with pid file" '[ -s "$C/rep.pid" ] && [ -n "$ppid" ] && [ -n "$expid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/rep.go"
+  finpid=$(python3 -I -B -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("finpid") or "")
+except Exception: print("")' "$C/out.stop" 2>/dev/null)
+  [ -n "$finpid" ] && echo "$finpid" >> "$C/pids"
+  if [ -n "$bg" ]; then
+    if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  fi
+  i=0
+  while [ $i -lt 150 ]; do
+    exgone=1; fingone=1
+    if [ -n "$expid" ] && kill -0 "$expid" 2>/dev/null; then exgone=0; fi
+    if [ -n "$finpid" ] && kill -0 "$finpid" 2>/dev/null; then fingone=0; fi
+    [ "$exgone" = 1 ] && [ "$fingone" = 1 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  i=0
+  while [ $i -lt 150 ]; do [ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 50 ]; do [ ! -e "$C/out.lock" ] && break; sleep 0.2; i=$((i+1)); done
+  tmpbad=0
+  for f in "$C"/out*.tmp.* "$C"/out.report.md.*.tmp; do [ -e "$f" ] && tmpbad=1; done
+  echo "     kill during report: rc=$rc ppid=$ppid expid=$expid finpid=${finpid:-none} exgone=$exgone fingone=$fingone exit=$(cat $C/out.exit 2>/dev/null) stop=$(cat $C/out.stop 2>/dev/null)"
+  check "kill during report: extract exited" '[ "$exgone" = 1 ]' "$C/out"
+  check "kill during report: finalizer exited" '[ "$fingone" = 1 ]' "$C/out"
+  check "kill during report: .exit 137" '[ "$seen" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "kill during report: .exit and .stop agree killed KILL" '[ "$(field $C/out exit)" = 137 ] && [ "$(field $C/out state)" = ended ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+  check "kill during report: no lock dir" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "kill during report: no tmp files" '[ "$tmpbad" = 0 ]' "$C/out"
+}
+
+
+t_finalize_ending_finalizer_dies_watcher_takes_over() {
+  # r5j cycle 3 (ending handover): the finalizer marks ending with its own
+  # pid, then pirun and the finalizer are SIGKILLed while the extract is
+  # parked. The watcher must take over: exactly one consistent record
+  # (.exit 137, .stop ended exit 137 killed KILL) and no lock dir. The
+  # finalizer pid is read from the ending record; only pids recorded in
+  # $C/pids are killed.
+  local bg="" ppid="" rc=0 i=0 finpid="" seen=0 tmpbad=0 f=""
+  cat > "$C/blockrep3.py" <<PYEOF
+import os, time
+open("$C/rep3.pid", "w").write(str(os.getpid()) + "\n")
+_n = 0
+while not os.path.exists("$C/rep3.go") and _n < 200:
+    time.sleep(0.1); _n += 1
+print("report done")
+PYEOF
+  set -m
+  runp --out "$C/out" --report "$C/blockrep3.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ]; do [ -s "$C/rep3.pid" ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(cat "$C/out.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$C/out" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  expid=$(cat "$C/rep3.pid" 2>/dev/null)
+  [ -n "$expid" ] && echo "$expid" >> "$C/pids"
+  finpid=$(python3 -I -B -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("finpid") or "")
+except Exception: print("")' "$C/out.stop" 2>/dev/null)
+  [ -n "$finpid" ] && echo "$finpid" >> "$C/pids"
+  check "ending dies: extract parked, ending finpid and pirun pid seen" '[ -s "$C/rep3.pid" ] && [ -n "$ppid" ] && [ -n "$finpid" ] && [ "$(field $C/out state)" = ending ]' "$C/out"
+  [ -n "$finpid" ] && kill -KILL "$finpid" 2>/dev/null
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/rep3.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ]; do
+    if [ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$(field $C/out exit 2>/dev/null)" = 137 ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  i=0
+  while [ $i -lt 50 ]; do [ ! -e "$C/out.lock" ] && break; sleep 0.2; i=$((i+1)); done
+  tmpbad=0
+  for f in "$C"/out*.tmp.* "$C"/out.report.md.*.tmp; do [ -e "$f" ] && tmpbad=1; done
+  echo "     ending dies: rc=$rc ppid=$ppid finpid=${finpid:-none} expid=$expid seen=$seen exit=$(cat $C/out.exit 2>/dev/null) stop=$(cat $C/out.stop 2>/dev/null)"
+  check "ending dies: .exit 137" '[ "$seen" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "ending dies: .stop ended exit 137 killed KILL pid ours" '[ "$(field $C/out state)" = ended ] && [ "$(field $C/out exit)" = 137 ] && [ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ] && [ "$(field $C/out pid)" = "$ppid" ]' "$C/out"
+  check "ending dies: no lock dir" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "ending dies: no tmp files" '[ "$tmpbad" = 0 ]' "$C/out"
+}
+
+
+t_finalize_lock_pid_first_owner() {
+  # r5j cycle 4 (lock-first ownership): a .stop naming our pid but a lock/pid
+  # naming another live pid: the writer of our pid must not write .exit or
+  # .stop. Driven directly on the embedded program: seed ending mark? No:
+  # seed .stop pid=ours state=running holds=0, lock/pid=live sleeper pid,
+  # then run the ending verb for our pid (the live-pirun finalizer shape)
+  # and assert records unchanged. Red on c5f24855 only if .stop wins there.
+  local o="$C/out" ours="" other="" pyt="" before_stop="" before_exit=""
+  ours=424242
+  sleep 30 & other=$!
+  echo "$other" >> "$C/pids"
+  trap - EXIT; kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; trap cleanup EXIT
+  sleep 30 & other=$!
+  echo "$other" >> "$C/pids"
+  pyt=$(_py_text)
+  check "lock first: embedded program extracted" '[ -n "$pyt" ]' ""
+  check "lock first: other pid live" 'kill -0 "$other" 2>/dev/null' ""
+  mkdir "$o.lock"
+  printf '%s\n' "$other" > "$o.lock/pid"
+  printf '%s\n' '{"state": "running", "pid": 424242, "started": "t0", "try": 1, "child": null, "slot": null, "holds": 0, "held_secs": 0, "hold_start": null, "hold_cap": null}' > "$o.stop"
+  printf '7\n' > "$o.exit"
+  before_stop=$(cat "$o.stop" 2>/dev/null)
+  before_exit=$(cat "$o.exit" 2>/dev/null)
+  python3 -I -B -c "$pyt" ending "$o" "$ours" t0 0 finished "" 1 0 0 "" 0 >/dev/null 2>&1
+  echo "     lock first: other=$other ours=$ours stop=$(cat $o.stop 2>/dev/null) exit=$(cat $o.exit 2>/dev/null)"
+  check "lock first: .stop unchanged (still running, our pid)" '[ "$(cat $o.stop 2>/dev/null)" = "$before_stop" ] && [ "$(field $o pid)" = "$ours" ] && [ "$(field $o state)" = running ]' "$o"
+  check "lock first: .exit unchanged" '[ "$(cat $o.exit 2>/dev/null)" = "$before_exit" ]' "$o"
+  check "lock first: lock dir still present" '[ -d "$o.lock" ] && [ "$(cat $o.lock/pid 2>/dev/null)" = "$other" ]' "$o"
+  python3 -I -B -c "$pyt" finalize "$o" "$ours" 9 error "" 1 0 0 "" 0 >/dev/null 2>&1
+  check "lock first: finalize verb also writes nothing" '[ "$(cat $o.stop 2>/dev/null)" = "$before_stop" ] && [ "$(cat $o.exit 2>/dev/null)" = "$before_exit" ]' "$o"
+  kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; :
+}
+
+
+t_doc_watcher_clears_ending_handover() {
+  # r5j cycle 5 (docs), style of t_doc_spawn_wrapper_child_before_pi: the
+  # header (lines 1-120) and README say the watcher clears the old record
+  # before the run starts, ownership is lock pid first and .stop second,
+  # the finalizer marks ending with its pid and the watcher waits for it,
+  # and .exit and .stop always agree.
+  local hdr readme
+  hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  check "doc watcher clear: header says watcher clears the old record before the run" 'printf "%s" "$hdr" | grep -qiE "watcher clears[^.]*before the run|clears the old record before the run[^.]*watcher"' ""
+  check "doc watcher clear: header says ownership lock pid first, .stop second" 'printf "%s" "$hdr" | grep -qiE "lock pid first[^.]*\.stop second|ownership[^.]*lock[^.]*first"' ""
+  check "doc watcher clear: header says finalizer marks ending with its pid and watcher waits" 'printf "%s" "$hdr" | grep -qiE "finalizer marks[^.]*ending[^.]*watcher waits|marks ending with its[^.]*pid[^.]*watcher[^.]*wait"' ""
+  check "doc watcher clear: header says .exit and .stop always agree" 'printf "%s" "$hdr" | grep -qiE "\.exit and \.stop always agree|\.exit[^.]*\.stop[^.]*agree"' ""
+  check "doc watcher clear: readme says watcher clears the old record before the run" 'printf "%s" "$readme" | grep -qiE "watcher clears[^.]*before the run|clears the old record before the run[^.]*watcher"' ""
+  check "doc watcher clear: readme says ownership lock pid first, .stop second" 'printf "%s" "$readme" | grep -qiE "lock pid first[^.]*\.stop second|ownership[^.]*lock[^.]*first"' ""
+  check "doc watcher clear: readme says finalizer marks ending with its pid and watcher waits" 'printf "%s" "$readme" | grep -qiE "finalizer marks[^.]*ending[^.]*watcher waits|marks ending with its[^.]*pid[^.]*watcher[^.]*wait"' ""
+  check "doc watcher clear: readme says .exit and .stop always agree" 'printf "%s" "$readme" | grep -qiE "\.exit and \.stop always agree|\.exit[^.]*\.stop[^.]*agree"' ""
+}
+
+
 # --- sigtab (r5c cycle 1): fault signals are not trapped; the watcher records them ---
 _sigtab_run() {  # _sigtab_run NAME MODE
   local sig=$1 mode=$2 o=$C/out_$1 bg ppid childpid rc i gone
