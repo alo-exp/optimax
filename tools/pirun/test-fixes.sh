@@ -2405,6 +2405,73 @@ t_exit_fast_124_error() {
   check "fast124: exit 124 reason error signal empty" '[ "$rc" = 124 ] && [ "$(cat $C/o124.exit 2>/dev/null)" = 124 ] && [ "$(field $C/o124 reason)" = error ] && [ -z "$(field $C/o124 signal)" ]' "$C/o124"
 }
 
+_make_verdict_date_shim() {
+  # r5l: date shim in $C/date-shim, first on PATH only via the caller's PATH.
+  # For date +%s only it prints the real /bin/date +%s value, plus 1 once the
+  # marker $C/verdict-marker exists; every other date call passes through to
+  # /bin/date unchanged. Every call is logged (one "$*" line) to $C/date-shim.log.
+  local shimdir=$C/date-shim
+  mkdir -p "${shimdir:?}"
+  cat > "${shimdir:?}/date" <<'EOSVD'
+#!/bin/bash
+_real=/bin/date
+EOSVD
+  cat >> "${shimdir:?}/date" <<EOSVD
+printf '%s\n' "\$*" >> "$C/date-shim.log"
+if [ "\$#" -eq 1 ] && [ "\$1" = "+%s" ]; then
+  _vdv=\$("\$_real" +%s)
+  if [ -e "$C/verdict-marker" ]; then _vdv=\$((_vdv+1)); fi
+  printf '%s\n' "\$_vdv"
+  exit 0
+fi
+exec "\$_real" "\$@"
+EOSVD
+  chmod +x "${shimdir:?}/date"
+}
+
+t_verdict_immediate_124_across_second_is_error() {
+  # r5l cycle 1 (exha/F-P1-7): a try that pi itself ends with 124 a few
+  # milliseconds after it started is not a timeout, even when the whole-
+  # second t0/t1 stamps straddle a second boundary. The date shim makes
+  # the boundary deterministic: t0 (before the spawn, no marker yet) is
+  # the real epoch second, and t1 (after wait, marker created by the fake
+  # pi just before it exits 124) is real+1, so T1-T0 >= 1 = TO on HEAD.
+  # The verdict must come from millisecond elapsed time instead.
+  local rc
+  _make_verdict_date_shim
+  rm -f "${C:?}/verdict-marker" "${C:?}/date-shim.log"
+  export FAKEMARK="$C/verdict-marker"
+  PATH="$C/date-shim:$PATH" runp --out "$C/out" --timeout 1 --prompt exit124mark; rc=$?
+  check "verdict124: rc is 124" '[ "$rc" = 124 ]' "$C/out"
+  check "verdict124: .exit is 124" '[ "$(cat $C/out.exit 2>/dev/null)" = 124 ]' "$C/out"
+  check "verdict124: .stop reason is error (not timeout)" '[ "$(field $C/out reason)" = error ]' "$C/out"
+  check "verdict124: .exit and .stop agree" '[ -n "$(field $C/out exit)" ] && [ "$(cat $C/out.exit 2>/dev/null)" = "$(field $C/out exit)" ]' "$C/out"
+  check "verdict124: no lock remains" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "verdict124: date shim called for +%s (shim on pirun path)" '[ -f "$C/date-shim.log" ] && grep -qx -- "+%s" "$C/date-shim.log"' "$C/out"
+  check "verdict124: marker created by fake pi before exit 124" '[ -e "$C/verdict-marker" ]' "$C/out"
+}
+
+t_verdict_slow_timeout_with_date_shim_is_timeout() {
+  # r5l cycle 2 (characterization, green on HEAD and after): a real timeout
+  # stays a timeout with the same date shim as cycle 1. The marker is never
+  # created, so the shim only passes through (date +%s is the real value);
+  # the slow fake pi is ended by timeout(1) at TO=1 with 124 after about 1 s.
+  local rc pid alive last
+  _make_verdict_date_shim
+  rm -f "${C:?}/verdict-marker" "${C:?}/date-shim.log"
+  export FAKEMARK="$C/verdict-marker"
+  PATH="$C/date-shim:$PATH" runp --out "$C/out" --timeout 1 --prompt slow; rc=$?
+  check "verdict slow shim: rc is 124" '[ "$rc" = 124 ]' "$C/out"
+  check "verdict slow shim: .exit is 124" '[ "$(cat $C/out.exit 2>/dev/null)" = 124 ]' "$C/out"
+  check "verdict slow shim: reason timeout" '[ "$(field $C/out reason)" = timeout ]' "$C/out"
+  check "verdict slow shim: .exit and .stop agree" '[ -n "$(field $C/out exit)" ] && [ "$(cat $C/out.exit 2>/dev/null)" = "$(field $C/out exit)" ]' "$C/out"
+  check "verdict slow shim: no lock remains" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "verdict slow shim: marker never created" '[ ! -e "$C/verdict-marker" ]' "$C/out"
+  last=$(tail -1 "$C/pids" 2>/dev/null); pid=$last; alive=0
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && alive=1
+  check "verdict slow shim: fake pi gone" '[ "$alive" = 0 ]' "$C/out"
+}
+
 
 t_exit_big_codes_error() {
   local rc
@@ -5396,6 +5463,23 @@ EOSH
   check "before exec: .exit and .stop agree" '[ "$(cat $o.exit 2>/dev/null)" = "$(field $o exit)" ] && [ -n "$(field $o exit)" ]' "$o"
   check "before exec: pi never started (no fake pi log)" '[ ! -e "$FAKELOG.all" ] && [ ! -e "$FAKELOG" ]' "$o"
   check "before exec: no lock left" '[ ! -e "$o.lock" ]' "$o"
+}
+
+t_doc_timeout_verdict_milliseconds() {
+  # r5l cycle 3 (docs): the header (lines 1-120) and README both say the
+  # timeout verdict uses elapsed time in milliseconds, and both state the
+  # residual (a 124 from pi itself within about 0.1 s before the bound may
+  # be called a timeout, because timeout(1)'s clock starts a little after
+  # the t0 stamp).
+  local hdr readme
+  hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  check "doc verdict ms: header verdict uses elapsed milliseconds" 'printf "%s" "$hdr" | grep -qiE "timeout verdict[^.]*milliseconds|elapsed[^.]*milliseconds|milliseconds[^.]*timeout|verdict[^.]*ms[^.]*elapsed|elapsed time in milliseconds"' ""
+  check "doc verdict ms: header states residual 0.1s before bound" 'printf "%s" "$hdr" | grep -qiE "0\.1 s[^.]*before the bound|within about 0\.1[^.]*before[^.]*bound|may be called a timeout|before the bound[^.]*called[^.]*timeout"' ""
+  check "doc verdict ms: header timeout row/para mentions residual clock starts after t0" 'printf "%s" "$hdr" | grep -qiE "clock starts[^.]*after[^.]*t0|after the t0 stamp|spawn of the wrapper[^.]*timeout"' ""
+  check "doc verdict ms: readme verdict uses elapsed milliseconds" 'printf "%s" "$readme" | grep -qiE "timeout verdict[^.]*milliseconds|elapsed[^.]*milliseconds|milliseconds[^.]*timeout|verdict[^.]*ms[^.]*elapsed|elapsed time in milliseconds"' ""
+  check "doc verdict ms: readme states residual 0.1s before bound" 'printf "%s" "$readme" | grep -qiE "0\.1 s[^.]*before the bound|within about 0\.1[^.]*before[^.]*bound|may be called a timeout|before the bound[^.]*called[^.]*timeout"' ""
+  check "doc verdict ms: readme timeout row no longer whole-seconds only" '! printf "%s" "$readme" | grep -qE "once the bound is reached \(elapsed at least the timeout\)"' ""
 }
 
 t_doc_reexec_after_lock_watcher() {
