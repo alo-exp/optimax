@@ -5600,6 +5600,220 @@ except Exception: print("")' "$C/out.stop" 2>/dev/null)
 }
 
 
+_doc_count_keys() { # _doc_count_keys FILE OUTVAR ERRVAR VALUEVAR: print "key=val,..." count keys of the .stop record at FILE
+  python3 -I -B -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: print("UNREADABLE"); sys.exit(0)
+print(",".join("%s=%s" % (k, d.get(k)) for k in ("try","tries","holds","held_secs") if k in d) or "NONE")' "$1" 2>/dev/null
+}
+
+_ending_row() { # _ending_row LABEL...: one class-A row: 2-try hold state, kill pirun+finpid in ending, assert counts
+  local o="$C/out" lbl="$1" bg="" ppid="" rc=0 i=0 finpid="" seen=0 lockgone=0
+  cat > "$C/blockrep.py" <<PYEOF
+import os, time
+open("$C/rep.pid", "w").write(str(os.getpid()) + "\n")
+_n = 0
+while not os.path.exists("$C/rep.go") and _n < 200:
+    time.sleep(0.1); _n += 1
+print("report done")
+PYEOF
+  set -m
+  PIREPORTTO=10 runp --out "$o" --report "$C/blockrep.py" --hold-on 503 --hold 1 --max-hold 60 --retry-on 503 --tries 2 --backoff 1 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0; while [ $i -lt 150 ]; do grep -q "hold until" "$o.model" 2>/dev/null && grep -q "slot .* try 2 " "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 150 ]; do [ -s "$C/rep.pid" ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  finpid=$(python3 -I -B -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("finpid") or "")
+except Exception: print("")' "$o.stop" 2>/dev/null)
+  [ -n "$finpid" ] && echo "$finpid" >> "$C/pids"
+  check "$lbl: setup parked in ending" '[ -s "$C/rep.pid" ] && [ -n "$ppid" ] && [ -n "$finpid" ] && [ "$(field $o state)" = ending ]' "$o"
+  [ -n "$finpid" ] && kill -KILL "$finpid" 2>/dev/null
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/rep.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ]; do [ "$(cat $o.exit 2>/dev/null)" = 137 ] && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 50 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     $lbl: rc=$rc seen=$seen lockgone=$lockgone exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null)"
+  check "$lbl: .exit 137 ended killed KILL" '[ "$seen" = 1 ] && [ "$(field $o state)" = ended ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = KILL ]' "$o"
+  check "$lbl: tries 2 holds 1" '[ "$(field $o tries)" = 2 ] && [ "$(field $o holds)" = 1 ]' "$o"
+  check "$lbl: held_secs 1..2" '[ -n "$(field $o held_secs)" ] && [ "$(field $o held_secs)" -ge 1 ] && [ "$(field $o held_secs)" -le 2 ]' "$o"
+  check "$lbl: no lock dir" '[ "$lockgone" = 1 ] && [ ! -e "$o.lock" ]' "$o"
+}
+
+t_doc_ending_counts_share_keys() {
+  # r6-1 RED-3 (class A structural): the running record, the ending mark and
+  # the watcher's finalize call use one count-key rule: running/mark use
+  # try/holds/held_secs; ended writes tries; the watcher reads try. The mark
+  # must carry the counts and no hold_start. Also: a mark missing a count
+  # key is flagged in PREFIX.model, never silently defaulted.
+  local src=$HERE/pirun.sh runkeys="" markkeys="" readkeys="" endkeys="" missnote=""
+  runkeys=$(sed -n '/cmd == "running"/,/elif cmd == "ending"/p' "$src" | grep -o '"try":\|"tries":\|"holds":\|"held_secs":\|"hold_start":' | tr -d '":,' | sort -u | tr '\n' ',')
+  markkeys=$(sed -n '/def _mark_ending/,/^def _must_stand_down/p' "$src" | grep -o '"try"\|"tries"\|"holds"\|"held_secs"\|"hold_start"' | tr -d '"' | sort -u | tr '\n' ',')
+  readkeys=$(grep -o 'rec\.get("try")\|rec\.get("tries")\|rec\.get("holds")\|rec\.get("held_secs")' "$src" | sed 's/rec\.get("//;s/")//' | sort -u | tr '\n' ',')
+  endkeys=$(sed -n '/def ended(/,/^def _clear_run/p' "$src" | grep -o 'tries=\|holds=\|held_secs=' | tr -d '=' | sort -u | tr '\n' ',')
+  echo "     doc ending keys: running=$runkeys mark=$markkeys watcher-read=$readkeys ended=$endkeys"
+  check "doc ending keys: running writes try holds held_secs" 'case $runkeys in held_secs,hold_start,holds,try,*) true;; *) false;; esac' ""
+  check "doc ending keys: mark writes the same count keys incl try" '[ "$markkeys" = "held_secs,holds,try," ]' ""
+  check "doc ending keys: mark writes no hold_start (no double count)" 'case $markkeys in *hold_start*) false;; *) true;; esac' ""
+  check "doc ending keys: watcher reads try holds held_secs" '[ "$readkeys" = "held_secs,holds,try," ]' ""
+  check "doc ending keys: ended writes tries holds held_secs" '[ "$endkeys" = "held_secs,holds,tries," ]' ""
+  check "doc ending keys: try-read == try-written rule holds (mark uses try)" 'case $markkeys in *tries*) false;; *) true;; esac' ""
+  missnote=$(grep -c "watcher: ending mark missing" "$src" || true)
+  check "doc ending keys: missing-count flag text present" '[ "$missnote" -ge 1 ]' ""
+  check "doc ending keys: no dead ended verb" '! grep -q "cmd == \"ended\"" "$src"' ""
+}
+
+t_ending_missing_count_flagged() {
+  # r6-1 RED-3 (E.7): a bare ending mark (finpid dead, no count keys) for a
+  # pirun pid the watcher is already waiting on. Drive the watch verb for
+  # real (embedded-program style): start watch for a live sleeper we own,
+  # wait until the watcher parent has cleared and forked (watch clears
+  # .stop/.exit/.model? no: _clear_run removes .stop/.exit/.report/.events/
+  # .stderr/.child only), then seed the bare mark and kill the sleeper.
+  # The detached watcher reads the mark, takes over, writes 137, and must
+  # flag the missing counts in .model (never silently default).
+  local o="$C/out" sleeper="" pyt="" bg="" i=0 rc=0
+  sleep 30 & sleeper=$!
+  echo "$sleeper" >> "$C/pids"
+  pyt=$(_py_text)
+  check "missing flag: embedded program extracted and sleeper live" '[ -n "$pyt" ] && kill -0 "$sleeper" 2>/dev/null' ""
+  ( PIRUN_IGNORE_SIGS="" python3 -I -B -c "$pyt" watch "$o" "$sleeper" t0 "" >/dev/null 2>&1 ) &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  # the watch parent clears and forks, then exits; wait for that exit so the
+  # seeded mark is not cleared by _clear_run
+  i=0; while [ $i -lt 100 ]; do kill -0 "$bg" 2>/dev/null || break; sleep 0.1; i=$((i+1)); done
+  wait "$bg" 2>/dev/null; rc=$?
+  mkdir "$o.lock" 2>/dev/null || true
+  printf '%s\n' "$sleeper" > "$o.lock/pid"
+  printf '{"state": "ending", "pid": %s, "finpid": 424242, "started": "t0"}\n' "$sleeper" > "$o.stop"
+  check "missing flag: setup bare ending mark seeded for live sleeper" '[ -s "$o.stop" ] && [ "$(field $o state)" = ending ] && kill -0 "$sleeper" 2>/dev/null' "$o"
+  trap - EXIT; kill -KILL "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null; trap cleanup EXIT
+  i=0
+  while [ $i -lt 150 ]; do grep -q "watcher: ending mark missing" "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 100 ]; do [ "$(cat $o.exit 2>/dev/null)" = 137 ] && break; sleep 0.2; i=$((i+1)); done
+  echo "     missing flag: watchparent_rc=$rc exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null) model_last=$(tail -1 $o.model 2>/dev/null)"
+  check "missing flag: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "missing flag: .stop ended killed KILL" '[ "$(field $o state)" = ended ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = KILL ]' "$o"
+  check "missing flag: model flags missing counts" 'grep -q "watcher: ending mark missing" "$o.model" 2>/dev/null' "$o"
+  check "missing flag: counts fall back to 1/0/0 flagged" '[ "$(field $o tries)" = 1 ] && [ "$(field $o holds)" = 0 ] && [ "$(field $o held_secs)" = 0 ]' "$o"
+}
+
+t_ending_kill_in_hold_keeps_counts() { _ending_row "ending kill in hold"; }
+
+t_ending_kill_keeps_hold_counts() {
+  # r6-1 RED-2 (exha/F-P1-1): one 1 s capacity hold, then a retry to try 2,
+  # then SIGKILL pirun+finpid during the blocking report in `ending`.
+  # The watcher takeover must keep holds=1 and 1<=held_secs<=2: the mark
+  # carries the folded HELD (onsig/held_add already counted the closed
+  # hold); carrying hold_start would double count into 2..3.
+  local o="$C/out" bg="" ppid="" rc=0 i=0 finpid="" expid="" seen=0 lockgone=0 tries_seen="" holds_seen="" held_seen=""
+  cat > "$C/blockrep.py" <<PYEOF
+import os, time
+open("$C/rep.pid", "w").write(str(os.getpid()) + "\n")
+_n = 0
+while not os.path.exists("$C/rep.go") and _n < 200:
+    time.sleep(0.1); _n += 1
+print("report done")
+PYEOF
+  set -m
+  PIREPORTTO=10 runp --out "$o" --report "$C/blockrep.py" --hold-on 503 --hold 1 --max-hold 60 --retry-on 503 --tries 2 --backoff 1 --prompt cap >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 150 ]; do grep -q "hold until" "$o.model" 2>/dev/null && grep -q "slot .* try 2 " "$o.model" 2>/dev/null && break; sleep 0.2; i=$((i+1)); done
+  holds_seen=$(field "$o" holds 2>/dev/null); held_seen=$(field "$o" held_secs 2>/dev/null)
+  i=0
+  while [ $i -lt 150 ]; do [ -s "$C/rep.pid" ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  expid=$(cat "$C/rep.pid" 2>/dev/null)
+  [ -n "$expid" ] && echo "$expid" >> "$C/pids"
+  finpid=$(python3 -I -B -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("finpid") or "")
+except Exception: print("")' "$o.stop" 2>/dev/null)
+  [ -n "$finpid" ] && echo "$finpid" >> "$C/pids"
+  tries_seen=$(cat "$FAKECOUNT" 2>/dev/null)
+  check "ending hold counts: setup extract parked after hold and try 2" '[ -s "$C/rep.pid" ] && [ -n "$ppid" ] && [ -n "$finpid" ] && [ "$(field $o state)" = ending ] && [ "$tries_seen" = 2 ] && [ "$holds_seen" = 1 ] && [ "$held_seen" = 1 ]' "$o"
+  [ -n "$finpid" ] && kill -KILL "$finpid" 2>/dev/null
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/rep.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ]; do [ "$(cat $o.exit 2>/dev/null)" = 137 ] && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 50 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     ending hold counts: rc=$rc ppid=$ppid finpid=${finpid:-none} expid=$expid seen=$seen lockgone=$lockgone exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null)"
+  check "ending hold counts: .exit 137" '[ "$seen" = 1 ] && [ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "ending hold counts: .stop ended killed KILL" '[ "$(field $o state)" = ended ] && [ "$(field $o exit)" = 137 ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = KILL ]' "$o"
+  check "ending hold counts: tries 2 holds 1 kept" '[ "$(field $o tries)" = 2 ] && [ "$(field $o holds)" = 1 ]' "$o"
+  check "ending hold counts: held_secs 1..2 no double count" '[ -n "$(field $o held_secs)" ] && [ "$(field $o held_secs)" -ge 1 ] && [ "$(field $o held_secs)" -le 2 ]' "$o"
+  check "ending hold counts: no lock dir" '[ "$lockgone" = 1 ] && [ ! -e "$o.lock" ]' "$o"
+}
+
+t_ending_kill_keeps_counts() {
+  # r6-1 RED-1 (exha/F-P1-1): pirun and its finalizer are SIGKILLed while the
+  # finalizer is in `ending` (blocking --report) after a 2-try retry run.
+  # The watcher takes over from the ending mark; .stop must keep tries 2.
+  # On HEAD _mark_ending writes a bare mark and the watcher falls back to
+  # tries 1. Only pids from this case's files are killed.
+  local o="$C/out" bg="" ppid="" rc=0 i=0 finpid="" expid="" seen=0 lockgone=0 tries_seen=""
+  cat > "$C/blockrep.py" <<PYEOF
+import os, time
+open("$C/rep.pid", "w").write(str(os.getpid()) + "\n")
+_n = 0
+while not os.path.exists("$C/rep.go") and _n < 200:
+    time.sleep(0.1); _n += 1
+print("report done")
+PYEOF
+  set -m
+  PIREPORTTO=10 runp --out "$o" --report "$C/blockrep.py" --retry-on 503 --tries 2 --backoff 1 --prompt flaky >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 150 ]; do [ -s "$C/rep.pid" ] && break; sleep 0.2; i=$((i+1)); done
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  expid=$(cat "$C/rep.pid" 2>/dev/null)
+  [ -n "$expid" ] && echo "$expid" >> "$C/pids"
+  finpid=$(python3 -I -B -c 'import json,sys
+try:
+    print(json.load(open(sys.argv[1])).get("finpid") or "")
+except Exception: print("")' "$o.stop" 2>/dev/null)
+  [ -n "$finpid" ] && echo "$finpid" >> "$C/pids"
+  tries_seen=$(cat "$FAKECOUNT" 2>/dev/null)
+  check "ending counts: setup extract parked in ending after try 2" '[ -s "$C/rep.pid" ] && [ -n "$ppid" ] && [ -n "$finpid" ] && [ "$(field $o state)" = ending ] && [ "$tries_seen" = 2 ]' "$o"
+  [ -n "$finpid" ] && kill -KILL "$finpid" 2>/dev/null
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/rep.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ]; do [ "$(cat $o.exit 2>/dev/null)" = 137 ] && { seen=1; break; }; sleep 0.2; i=$((i+1)); done
+  i=0
+  while [ $i -lt 50 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  echo "     ending counts: rc=$rc ppid=$ppid finpid=${finpid:-none} expid=$expid seen=$seen lockgone=$lockgone exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null)"
+  check "ending counts: .exit 137" '[ "$seen" = 1 ] && [ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "ending counts: .stop ended killed KILL" '[ "$(field $o state)" = ended ] && [ "$(field $o exit)" = 137 ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = KILL ]' "$o"
+  check "ending counts: tries 2 kept through watcher takeover" '[ "$(field $o tries)" = 2 ]' "$o"
+  check "ending counts: holds 0 held_secs 0" '[ "$(field $o holds)" = 0 ] && [ "$(field $o held_secs)" = 0 ]' "$o"
+  check "ending counts: no lock dir" '[ "$lockgone" = 1 ] && [ ! -e "$o.lock" ]' "$o"
+}
+
 t_finalize_lock_pid_first_owner() {
   # r5j cycle 4 (lock-first ownership): a .stop naming our pid but a lock/pid
   # naming another live pid: the writer of our pid must not write .exit or
