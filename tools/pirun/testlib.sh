@@ -409,8 +409,10 @@ real_tool() { # real_tool NAME [SKIPDIR...]: print the absolute path of the firs
 # SIGKILL pirun there. No change to pirun.sh: the shim is only on the test's
 # PATH. park NAME CMD GLOB makes $C/parkbin/CMD (once per CMD; several parks
 # on one CMD, in creation order, checked first match wins, each NAME once).
-# The real CMD is resolved with `command -v` on a PATH without $C/parkbin and
-# baked in as a literal. On a GLOB match of "$*" the shim records its pid,
+# The real CMD and the shim's helpers (ps, tr, sleep) are resolved to absolute
+# paths at park time by real_tool, on a PATH without $C/parkbin, and baked in as
+# literals. The shim reads its config with read and never resolves a name through
+# PATH. On a GLOB match of "$*" the shim records its pid,
 # touches NAME.hit, then polls (0.05s) for NAME.go (exec the real CMD) or for
 # its starting parent dying (exit 1 without running the real CMD, so a shim
 # completing a mkdir after pirun was killed cannot fake a leak). Non-matching
@@ -418,14 +420,15 @@ real_tool() { # real_tool NAME [SKIPDIR...]: print the absolute path of the firs
 # only prepends testbin when sandbox-exec is unusable, so parkbin stays first
 # for pirun itself, and inside pirun's children parkbin precedes the rest.
 park() {
-  local name=$1 cmd=$2 glob=$3 pb=$C/parkbin pd=$C/park real= _pb _base
+  local name=$1 cmd=$2 glob=$3 pb=$C/parkbin pd=$C/park real= _pb _base _ps_abs _tr_abs _sl_abs
   case $cmd in /*) _base=$(basename "$cmd");; *) _base=$cmd;; esac
   [ -n "$C" ] || { echo "park: no case dir" >&2; return 1; }
   _pb=$C/parkbin
-  real=$(PATH=${PATH/"$_pb:"/} command -v "$cmd" 2>/dev/null) || real=$(command -v "$cmd")
+  real=$(real_tool "$cmd" "$pb" 2>/dev/null); case $real in /*) :;; *) real=;; esac
   [ -n "$real" ] || { echo "park: cannot find real $cmd" >&2; return 1; }
   mkdir -p "$pb" "$pd" || return 1
   if [ ! -e "$pb/$_base.parkconf" ]; then
+    _ps_abs=$(real_tool ps "$pb" 2>/dev/null) && _tr_abs=$(real_tool tr "$pb" 2>/dev/null) && _sl_abs=$(real_tool sleep "$pb" 2>/dev/null) || { echo "park: cannot find ps, tr or sleep" >&2; return 1; }
     printf '%s\n' "$real" > "$pb/$_base.parkconf"
     {
       printf '#!/bin/bash\n'
@@ -433,12 +436,22 @@ park() {
       printf '_pb=%s\n' "$_pb"
       printf '_cmd=%s\n' "$_base"
       printf '_parent=$PPID\n'
+      printf '_ps_bin=%s\n' "$_ps_abs"
+      printf '_tr_bin=%s\n' "$_tr_abs"
+      printf '_sl_bin=%s\n' "$_sl_abs"
       cat <<'PARKNOW'
-_gparent=$(ps -o ppid= -p "$_parent" 2>/dev/null | tr -d ' '); _psrc=$?
+_gparent=$("$_ps_bin" -o ppid= -p "$_parent" 2>/dev/null | "$_tr_bin" -d ' '); _psrc=$?
 case $_gparent in ''|*[!0-9]*) _gparent=;; esac
 [ "$_psrc" = 0 ] && [ -n "$_gparent" ] && [ "$_gparent" != 1 ] || _gparent=
-_real=$(cat "$_pb/$_cmd.parkconf" 2>/dev/null)
-[ -n "$_real" ] || _real=$(command -v "$_cmd" 2>/dev/null)
+_real=
+[ -r "$_pb/$_cmd.parkconf" ] && IFS= read -r _real < "$_pb/$_cmd.parkconf"
+case $_real in
+  "$_pb"/*|"$0") echo "park: shim would run itself: $_cmd -> $_real" >&2; exit 126;;
+esac
+_dv=PARKDEPTH_$_cmd
+_dn=$(( ${!_dv:-0} + 1 ))
+if [ "$_dn" -gt 3 ]; then echo "park: shim depth limit: $_cmd" >&2; exit 126; fi
+export "$_dv=$_dn"
 _args="$*"
 _parked=
 while read -r _pn _pg; do
@@ -456,7 +469,7 @@ if [ -n "$_parked" ]; then
   while [ ! -e "$_case/park/$_parked.go" ]; do
     kill -0 "$_parent" 2>/dev/null || exit 1
     [ -n "$_gparent" ] && { kill -0 "$_gparent" 2>/dev/null || exit 1; }
-    sleep 0.05
+    "$_sl_bin" 0.05
   done
 fi
 exec "$_real" "$@"
@@ -468,6 +481,47 @@ PARKNOW
   printf '%s %s\n' "$name" "$glob" >> "$pb/$_base.parks"
 }
 park_path() { printf '%s' "$C/parkbin:$PATH"; }
+park_capped() { # park_capped SECS MAXPROCS CMD...: run CMD in its own process group with an alarm of SECS and a process cap of base+MAXPROCS for this uid (base counted just before the run; ps first, pgrep when ps cannot run). On the alarm the handler SIGKILLs the whole group, so a blocked waitpid cannot delay it. Exit 124 on the alarm, 125 when the count or cap cannot be set, 128+N when CMD dies of signal N, else CMD's status. Absolute paths only; prints nothing extra.
+  local secs=$1 maxp=$2 uidn out base lim
+  shift 2
+  case $secs in ''|*[!0-9]*) echo "park_capped: bad SECS" >&2; return 125;; esac
+  case $maxp in ''|*[!0-9]*) echo "park_capped: bad MAXPROCS" >&2; return 125;; esac
+  uidn=$(/usr/bin/id -u 2>/dev/null) || uidn=
+  case $uidn in ''|*[!0-9]*) echo "park_capped: no uid" >&2; return 125;; esac
+  out=$(/bin/ps -U "$uidn" 2>/dev/null) || out=
+  [ -n "$out" ] || out=$(/usr/bin/pgrep -u "$uidn" 2>/dev/null)
+  [ -n "$out" ] || { echo "park_capped: cannot count processes" >&2; return 125; }
+  base=$(printf '%s\n' "$out" | /usr/bin/wc -l)
+  base=${base//[[:space:]]/}
+  case $base in ''|*[!0-9]*) echo "park_capped: cannot count processes" >&2; return 125;; esac
+  lim=$((base + maxp))
+  /usr/bin/perl -e 'use strict; use warnings; use Errno qw(EINTR);
+my ($secs, $lim, @cmd) = @ARGV;
+my $timed = 0;
+my $pid = fork();
+die "park_capped: fork: $!\n" unless defined $pid;
+if ($pid == 0) {
+  setpgrp(0, 0) or exit 125;
+  exec "/bin/bash", "-c", q{ulimit -u "$1" || exit 125; shift; exec "$@"}, "capped", $lim, @cmd;
+  exit 127;
+}
+setpgrp($pid, $pid);
+$SIG{ALRM} = sub { $timed = 1; kill "KILL", -$pid; };
+alarm $secs;
+my $st = 0;
+while (1) {
+  my $r = waitpid($pid, 0);
+  if ($r == $pid) { $st = $?; last; }
+  next if $r == -1 && $! == EINTR;
+  last;
+}
+alarm 0;
+kill "KILL", -$pid;
+exit 124 if $timed;
+exit(128 + ($st & 127)) if $st & 127;
+exit($st >> 8);
+' "$secs" "$lim" "$@"
+}
 park_wait() { # park_wait NAME [SECS=10]: 0 when NAME.hit exists, 1 on timeout
   local n=$1 s=${2:-10} i=0 max
   max=$((s*20))
