@@ -1928,6 +1928,25 @@ t_doc_watcher_grace() {
   return 0
 }
 
+t_doc_watcher_fallback_pid() {
+  # r5s cycle B (docs), style of t_doc_timeout_verdict_milliseconds: the
+  # header signals paragraph (line 25) and README (line 61) both say the
+  # watcher stops the child by its process group and falls back to
+  # signalling the pid itself before that group exists (until timeout has
+  # made the child a group leader), with the same TERM/wait/KILL sequence.
+  local hdr readme
+  hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  check "doc watcher fallback: header watcher stops child by process group" 'printf "%s" "$hdr" | grep -qiE "watcher stops the child by its process group"' ""
+  check "doc watcher fallback: header falls back to pid before group exists" 'printf "%s" "$hdr" | grep -qiE "falls back to signalling the pid itself before that group exists"' ""
+  check "doc watcher fallback: header until timeout made child group leader" 'printf "%s" "$hdr" | grep -qiE "until timeout has made the child a group leader"' ""
+  check "doc watcher fallback: header same TERM wait KILL sequence" 'printf "%s" "$hdr" | grep -qiE "same TERM, wait up to 10 s, KILL sequence"' ""
+  check "doc watcher fallback: readme watcher stops child by process group" 'printf "%s" "$readme" | grep -qiE "watcher stops the child by its process group"' ""
+  check "doc watcher fallback: readme falls back to pid before group exists" 'printf "%s" "$readme" | grep -qiE "falls back to signalling the pid itself before that group exists"' ""
+  check "doc watcher fallback: readme until timeout made child group leader" 'printf "%s" "$readme" | grep -qiE "until .timeout. has made the child a group leader"' ""
+  check "doc watcher fallback: readme same TERM wait KILL sequence" 'printf "%s" "$readme" | grep -qiE "same .TERM., wait up to 10 seconds, .KILL. sequence"' ""
+}
+
 t_resume_timing_sigkill_after_rejected_counts_try() {
   local bg ppid rc i have_hold
   export FAKECPUFILE=$C/cpu PICPUHI=50 PICPULO=40 PICPUWIN=1 PICPUSTEP=1 PIHEAVYPATH=0
