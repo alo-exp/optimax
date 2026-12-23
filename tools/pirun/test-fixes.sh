@@ -83,6 +83,7 @@ t_harness_fake_resume_whole_prompt() {
 }
 
 
+
 t_harness_newcase_clears_ambient_settings() {
   local callerroot stillfile innerfile innerdir runlog runrc rc rrc leftdirs d v val
   callerroot=$C/callerroot
@@ -4577,8 +4578,7 @@ t_finalize_kill_just_after_spawn_pi_gone() {
   # stop the spawned chain: neither the shim/timeout pid nor any fake-pi pid
   # may be alive 10 s after .exit.
   local real_to="" bg="" ppid="" shimpid="" fake_pid="" rc=0 i=0 alive="" allgone=0 exitseen=0 _q=""
-  real_to=/usr/bin/timeout
-  [ -x "$real_to" ] || real_to=$(PATH=/usr/bin:/bin command -v timeout 2>/dev/null)
+  real_to=$(real_tool timeout "$C/toshim")
   check "just after spawn: real timeout found" '[ -n "$real_to" ] && [ -x "$real_to" ]' ""
   mkdir -p "$C/toshim"
   cat > "$C/toshim/timeout" <<EOS1
@@ -4662,8 +4662,7 @@ t_finalize_spawn_record_from_child() {
   # file before exec'ing the real timeout, so the copy is taken while the
   # spawn is parked, before pirun's shell can write its own record.
   local real_to="" bg="" ppid="" shimpid="" copy="" want="" rc=0 i=0
-  real_to=/usr/bin/timeout
-  [ -x "$real_to" ] || real_to=$(PATH=/usr/bin:/bin command -v timeout 2>/dev/null)
+  real_to=$(real_tool timeout "$C/toshim2")
   check "spawn record: real timeout found" '[ -n "$real_to" ] && [ -x "$real_to" ]' ""
   mkdir -p "$C/toshim2"
   cat > "$C/toshim2/timeout" <<EOS3

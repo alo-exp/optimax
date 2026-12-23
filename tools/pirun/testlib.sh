@@ -370,6 +370,17 @@ assert_clean() { # assert_clean PFX [EXIT]
   case $_deadpid in ''|*[!0-9]*) :;; *) assert_clean_generic "$pfx" "$_deadpid";; esac
 }
 
+
+real_tool() { # real_tool NAME [SKIPDIR...]: print path of real NAME (see below)
+  local _name=${1:-} _cand=""
+  [ -n "$_name" ] || return 1
+  _cand=/usr/bin/$_name
+  if [ -x "$_cand" ]; then printf '%s\n' "$_cand"; return 0; fi
+  _cand=$(PATH=/usr/bin:/bin command -v "$_name" 2>/dev/null) || _cand=
+  if [ -n "$_cand" ] && [ -x "$_cand" ]; then printf '%s\n' "$_cand"; return 0; fi
+  return 1
+}
+
 # park helper (H1): park a command at an exact point so a later batch can
 # SIGKILL pirun there. No change to pirun.sh: the shim is only on the test's
 # PATH. park NAME CMD GLOB makes $C/parkbin/CMD (once per CMD; several parks
