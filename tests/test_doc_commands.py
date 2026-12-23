@@ -1668,6 +1668,23 @@ class ChangelogRound7DocTests(DocTestCase):
         text = self.bullet("A `wire` or rewire that does not select Claude")
         self.assertDocHasAll(text, ("a `wire` or rewire that does not select claude", "no longer keeps a fresh `disable_cm_plugin` opt-in"), "the CHANGELOG bullet")
 
+class ChangelogRound8DocTests(DocTestCase):
+    """0.7.6 round 8: each user-visible fix is a plain sentence in its own CHANGELOG bullet."""
+
+    def bullet(self, start):
+        lines = [line for line in ChangelogDocTests().section().splitlines() if line.startswith("- " + start)]
+        self.assertEqual(len(lines), 1, f"expected exactly one bullet starting with {start!r}, found {len(lines)}")
+        return normal(lines[0])
+
+    def test_r8a_templates_judge_every_launch_policy_and_advice_level(self):
+        text = self.bullet("The guard's printed `prepare` example and the `status` Executor template")
+        self.assertDocHasAll(text, (
+            "this holds over every executor launch of the track in any session",
+            "a model id left under an older policy or by a family dropped from the stored model map",
+            "a ledger that has not yet adopted the current policy (judged as `prepare` will see it after adopting)",
+            "the `status` advisor template judges each advice level the same way and falls back to placeholder models when no level survives",
+        ), "the CHANGELOG bullet")
+
 class InstallDocTests(DocTestCase):
     def test_install_has_no_stale_release_preamble(self):
         text = read("INSTALL.md")
