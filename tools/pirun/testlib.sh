@@ -371,13 +371,37 @@ assert_clean() { # assert_clean PFX [EXIT]
 }
 
 
-real_tool() { # real_tool NAME [SKIPDIR...]: print path of real NAME (see below)
-  local _name=${1:-} _cand=""
+
+real_tool() { # real_tool NAME [SKIPDIR...]: print the absolute path of the first
+  # executable NAME on the harness PATH, skipping any PATH entry listed in
+  # SKIPDIR... (the caller's own shim dirs, e.g. $C/toshim, so a case shim is
+  # never chosen as the "real" tool). Empty PATH entries are skipped, never
+  # treated as the cwd. Prints nothing and returns 1 when NAME is not found.
+  # Portable bash 3.2: iterate over PATH split on ':' (no type -P).
+  local _name=${1:-} _d="" _rest="" _cand=""
   [ -n "$_name" ] || return 1
-  _cand=/usr/bin/$_name
-  if [ -x "$_cand" ]; then printf '%s\n' "$_cand"; return 0; fi
-  _cand=$(PATH=/usr/bin:/bin command -v "$_name" 2>/dev/null) || _cand=
-  if [ -n "$_cand" ] && [ -x "$_cand" ]; then printf '%s\n' "$_cand"; return 0; fi
+  case $_name in */*) [ -x "$_name" ] && { printf '%s\n' "$_name"; return 0; }; return 1;; esac
+  shift 2>/dev/null || :
+  _rest=${PATH:-}
+  while [ -n "$_rest" ]; do
+    case $_rest in
+      *:*)
+        _d=${_rest%%:*}
+        _rest=${_rest#*:}
+        ;;
+      *)
+        _d=$_rest
+        _rest=
+        ;;
+    esac
+    [ -n "$_d" ] || continue
+    case $_d in /*) :;; *) continue;; esac
+    local _hit=0 _s=""
+    for _s in "$@"; do [ -n "$_s" ] && [ "$_d" = "$_s" ] && _hit=1; done
+    [ $_hit = 0 ] || continue
+    _cand="$_d/$_name"
+    if [ -x "$_cand" ]; then printf '%s\n' "$_cand"; return 0; fi
+  done
   return 1
 }
 
