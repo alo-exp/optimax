@@ -664,6 +664,42 @@ fin() {  # fin RC REASON SIGNAL REPORT: FINSTAGE=ending or FINSTAGE=commit runs 
 usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; DONEFLAG=1; fin 2 launch-failed "" "$REPORT"; trap - EXIT; exit 2; }
 for _s in $SIGTAB_TERM; do trap "[ -n \"\$SIGP\" ] || SIGP=\"$_s \$(sig_num $_s)\"" "$_s"; done
 
+# Stale-dir decisions (pid_gone/dir_old/reap) sit above the --out lock:
+# the lock takeover goes through reap, and reap reads the parsed
+# PISLOTGRACE, so the default-group parses come before the lock too.
+env_num PIREPORTTO 300 default; [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
+env_num PISLOTGRACE 5 default; export PISLOTGRACE
+env_num PIMAXRESUME 2 default; export PIMAXRESUME
+pid_gone() { # pid_gone PID: true only on ESRCH ("No such process"); EPERM etc means alive
+  local _m; case $1 in ''|*[!0-9]*) return 0;; esac
+  _m=$(LC_ALL=C kill -0 "$1" 2>&1) && return 1
+  case $_m in *"No such process"*) return 0;; *) return 1;; esac
+}
+dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
+  local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
+  case $_mt in ''|*[!0-9-]*) return 1;; esac; [ $((_now-_mt)) -gt "$2" ]
+}
+reap() { # reap DIR: decide maybe-stale from DIR/pid, then under guard DIR/.reap.<name> re-read and remove only if still stale
+  local _d=$1 _g _p
+  [ -d "$_d" ] || return 0
+  _p=$(cat "$_d/pid" 2>/dev/null)
+  case $_p in
+    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" || return 0 ;;
+    *) pid_gone "$_p" || return 0 ;;
+  esac
+  _g="$(dirname "$_d")/.reap.$(basename "$_d")"
+  if ! mkdir "$_g" 2>/dev/null; then
+    dir_old "$_g" "$PISLOTGRACE" && rmdir "$_g" 2>/dev/null
+    return 0
+  fi
+  _p=$(cat "$_d/pid" 2>/dev/null)
+  case $_p in
+    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
+    *) pid_gone "$_p" && rm -rf "$_d" ;;
+  esac
+  rmdir "$_g" 2>/dev/null
+  return 0
+}
 # Reused --out (D5): make OUT absolute, check its directory, take the lock, clear the earlier run's per-run
 # outputs, and only then validate. A validation failure with the lock held writes .stderr/.stop/.exit 2 and
 # removes the lock; a usage failure with no --out stays on stderr only, and --help writes nothing.
@@ -684,22 +720,24 @@ if [ -n "$OUT" ]; then
     echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125
   fi
   if [ "$_REEXEC_PASS" = 1 ] && ! mkdir "$OUT.lock" 2>/dev/null; then
-    _p=$(cat "$OUT.lock/pid" 2>/dev/null)
-    if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; fi
-    rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
+    reap "$OUT.lock"
+    if ! mkdir "$OUT.lock" 2>/dev/null; then
+      _p=$(cat "$OUT.lock/pid" 2>/dev/null)
+      case $_p in ''|*[!0-9]*) echo "pirun: cannot lock $OUT.lock" >&2;; *) echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2;; esac
+      QUEUED=; DONEFLAG=1; trap - EXIT; exit 125
+    fi
   fi
   REPORT=$(abs "$REPORT")
   if [ "$_REEXEC_PASS" = 1 ]; then
-  env_num PIREPORTTO 300 default; [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
-  env_num PISLOTGRACE 5 default; export PISLOTGRACE
   echo $$ > "$OUT.lock/pid"
   # SIGKILL watcher: started right after writing the lock pid, before anything
   # else. The watcher parent clears the previous run's records and only then
   # forks the detached watcher; this shell call waits for that parent to exit,
   # which is the handshake that the clear is done and the watcher is live, so
   # a SIGKILL from here on is always covered and never leaves a stale .exit.
-  # The PIREPORTTO/PISLOTGRACE parse above moved before the lock so the
-  # watcher inherits the parsed values. It stands down when pirun ends
+  # The PIREPORTTO/PISLOTGRACE/PIMAXRESUME parse above moved before the
+  # lock so the watcher inherits the parsed values. It stands down when
+  # pirun ends
   # normally (.stop already ended). No --out: no watcher.
   python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
   _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
@@ -769,36 +807,6 @@ pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "G
   printf '%s' "$m" | tr -c 'A-Za-z0-9._-' '_'
 }
 POOL=$(pool_of "$MODEL")
-pid_gone() { # pid_gone PID: true only on ESRCH ("No such process"); EPERM etc means alive
-  local _m; case $1 in ''|*[!0-9]*) return 0;; esac
-  _m=$(LC_ALL=C kill -0 "$1" 2>&1) && return 1
-  case $_m in *"No such process"*) return 0;; *) return 1;; esac
-}
-dir_old() { # dir_old DIR SECS: true when DIR mtime is older than SECS (Linux stat -c %Y, macOS stat -f %m)
-  local _mt _now; _mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null); _now=$(date +%s)
-  case $_mt in ''|*[!0-9-]*) return 1;; esac; [ $((_now-_mt)) -gt "$2" ]
-}
-reap() { # reap DIR: decide maybe-stale from DIR/pid, then under guard DIR/.reap.<name> re-read and remove only if still stale
-  local _d=$1 _g _p
-  [ -d "$_d" ] || return 0
-  _p=$(cat "$_d/pid" 2>/dev/null)
-  case $_p in
-    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" || return 0 ;;
-    *) pid_gone "$_p" || return 0 ;;
-  esac
-  _g="$(dirname "$_d")/.reap.$(basename "$_d")"
-  if ! mkdir "$_g" 2>/dev/null; then
-    dir_old "$_g" "$PISLOTGRACE" && rmdir "$_g" 2>/dev/null
-    return 0
-  fi
-  _p=$(cat "$_d/pid" 2>/dev/null)
-  case $_p in
-    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
-    *) pid_gone "$_p" && rm -rf "$_d" ;;
-  esac
-  rmdir "$_g" 2>/dev/null
-  return 0
-}
 lk() {  # lk DIR: mkdir lock + pid write are one deferred-signal section; taken over via reap once owner gone; 1 when DIR cannot be made on 20 tries with DIR absent
   local i=0 miss=0 _own=0 _ok=1
   [ -n "$SIGQ" ] || { _own=1; SIGQ=1; }
@@ -1069,8 +1077,6 @@ fp() { if git -C "$WD" rev-parse --git-dir > /dev/null 2>&1; then { git -C "$WD"
 SESS=${PISESSROOT:-$AD/pirun-sessions}/$(basename "$OUT")-$(printf '%s' "$OUT" | cksum | cut -d" " -f1)   # under the agent dir: lane sandboxes can write there
 mkdir -p "$(dirname "$SESS")" 2>/dev/null
 RESUMES=0 NEXT=fresh FPEND=
-env_num PIMAXRESUME 2 default
-[ -n "$_ENV_NOTES" ] && { printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; }
 CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
 while :; do
   rec running $k "" "" "$HOLDS" "$HELD"

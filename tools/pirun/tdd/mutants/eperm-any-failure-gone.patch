@@ -1,8 +1,8 @@
 # killer: t_slot_timing_eperm_owner_is_alive
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -324,8 +324,8 @@
- POOL=$(pool_of "$MODEL")
+@@ -672,8 +672,8 @@
+ env_num PIMAXRESUME 2 default; export PIMAXRESUME
  pid_gone() { # pid_gone PID: true only on ESRCH ("No such process"); EPERM etc means alive
    local _m; case $1 in ''|*[!0-9]*) return 0;; esac
 -  _m=$(LC_ALL=C kill -0 "$1" 2>&1) && return 1

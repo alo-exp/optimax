@@ -1,8 +1,8 @@
 # killer: t_hold_timing_sigkill_after_quota_hold_counts_try
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -1057,7 +1057,6 @@
- [ -n "$_ENV_NOTES" ] && { printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; }
+@@ -1079,7 +1079,6 @@
+ RESUMES=0 NEXT=fresh FPEND=
  CONT="You were interrupted by a provider error and this session is being continued. First run git status and git diff (if this is a git worktree) and check what is already done, then continue the original task from where you stopped. Do not redo finished steps."
  while :; do
 -  rec running $k "" "" "$HOLDS" "$HELD"
