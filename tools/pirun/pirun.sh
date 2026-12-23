@@ -18,6 +18,7 @@
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
 # .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137. The spawned wrapper writes PREFIX.child before pi starts (atomically, tmp file plus move) and the wrapper refuses to start pi if pirun is gone (it exits without starting anything when its parent pirun pid is dead), so a kill just after the spawn never leaves pi running. The watcher stops the child by its process group, and falls back to signalling the pid itself before that group exists (until timeout has made the child a group leader), with the same TERM, wait up to 10 s, KILL sequence; the signal handler does the same.
+# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree.
 # One Python releaser (finalize) releases everything a run owns: every slot and lock dir whose pid file names the run,
 # every *.tmp.<pid> file, and PREFIX.child, then the report and .stop, then .exit and PREFIX.lock last. .exit is the commit point: a signal after it does not
 # change the exit code, and a second pass only releases. The watcher runs the
@@ -191,23 +192,32 @@ def report(p, extract, pid=None):
         # wrote after our rename has a different inode and is never unlinked).
         try: _ino = os.stat(tmp).st_ino
         except OSError: _ino = None
-        try: os.replace(tmp, target)
-        except OSError as e:
-            if err is None: err = ("%s: %s" % (type(e).__name__, e))[:300]
+        if pid is not None and (not _still_owner(p, pid) or _must_stand_down(p, pid)):
+            pass
         else:
-            tmp = None
-            if pid is not None and not _still_owner(p, pid):
-                try:
-                    if _ino is not None and os.stat(target).st_ino == _ino: os.unlink(target)
-                except OSError: pass
+            try: os.replace(tmp, target)
+            except OSError as e:
+                if err is None: err = ("%s: %s" % (type(e).__name__, e))[:300]
+            else:
+                tmp = None
+                if pid is not None and (not _still_owner(p, pid) or _must_stand_down(p, pid)):
+                    try:
+                        if _ino is not None and os.stat(target).st_ino == _ino: os.unlink(target)
+                    except OSError: pass
     finally:
         if tmp is not None:
             try: os.remove(tmp)
             except OSError: pass
     return err
 def _still_owner(p, pid):
-    # True when .stop (or PREFIX.lock/pid) still names pid or nobody: a late
+    # Ownership is lock pid first, .stop second: PREFIX.lock/pid is written
+    # under the lock before any record, so it decides first; an absent or
+    # unreadable lock pid falls back to .stop naming pid or nobody. A late
     # writer must not overwrite records of a rerun. Re-read before each write.
+    try:
+        with open(p + ".lock/pid") as _f: _lp = _f.read().strip()
+        if _lp.isdigit(): return int(_lp) == int(pid)
+    except OSError: pass
     try:
         with open(p + ".stop") as f: r = json.load(f)
     except (OSError, ValueError):
@@ -216,12 +226,54 @@ def _still_owner(p, pid):
     if _rp is not None:
         try: return int(_rp) == int(pid)
         except (TypeError, ValueError): return False
+    return True
+def _lock_pid(p):
     try:
         with open(p + ".lock/pid") as _f: _lp = _f.read().strip()
-        if _lp.isdigit(): return int(_lp) == int(pid)
+        if _lp.isdigit(): return int(_lp)
     except OSError: pass
+    return None
+_MARK = [True]
+def _mark_ending(p, pid, started):
+    # The finalizer marks itself ending with its own pid (plus pirun pid as
+    # pid) before it runs the report or writes anything else, so the watcher
+    # can wait for this exact process and never race its records.
+    if not _MARK[0]: return
+    _lp = _lock_pid(p)
+    if _lp is not None:
+        try:
+            if int(_lp) != int(pid) and alive(int(_lp), 1): return
+        except (TypeError, ValueError): pass
+    put(p + ".stop", json.dumps({"state": "ending", "pid": int(pid), "finpid": os.getpid(), "started": started}) + "\n")
+def _must_stand_down(p, pid):
+    # True when this writer must not publish: the lock names another live
+    # pid, or the records are a bare ending mark for the pirun pid that is
+    # already gone (an orphaned finalizer whose pirun was SIGKILLed while
+    # it ran the report). The watcher, which owns the takeover, clears this
+    # by publishing its own ended record; until then the orphan stands down
+    # instead of racing the the watcher record.
+    _lp = _lock_pid(p)
+    if _lp is not None:
+        try:
+            if int(_lp) != int(pid) and alive(int(_lp), 1): return True
+        except (TypeError, ValueError): pass
+    try:
+        with open(p + ".stop") as f: r = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if isinstance(r, dict) and r.get("state") == "ending" and r.get("pid") is not None:
+        if not _MARK[0]: return False
+        try: return not alive(int(r.get("pid")), 10)
+        except (TypeError, ValueError): return False
+    return False
+def _fin_alive(finpid):
+    try: os.kill(int(finpid), 0)
+    except (ProcessLookupError, TypeError, ValueError): return False
+    except PermissionError: return True
+    except OSError: return False
     return True
 def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
+    _mark_ending(p, pid, started)
     le, ls, fe = scan(p)
     if reason == "launch-failed" and not fe:
         try:
@@ -235,7 +287,18 @@ def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error
         reason=reason, signal=sig or None, tries=int(tries), holds=int(holds or 0), held_secs=int(held or 0),
         last_event=le, last_stop_reason=ls, final_error=fe)
     if report_error is not None: recd["report_error"] = str(report_error)[:300]
+    if _must_stand_down(p, pid): return
     put(p + ".stop", json.dumps(recd) + "\n")
+def _clear_run(p):
+    # Remove the per-run records of the previous run. The watcher does this before
+    # it forks (the shell waits for its exit), so a SIGKILL to pirun after
+    # taking the lock can never leave a stale .exit/.stop behind: either the
+    # clear has happened and the watcher is live, or the shell has not taken
+    # the lock yet and the old records still belong to the old run.
+    import glob as _glob
+    for _path in [p + ".exit", p + ".stop", p + ".report.md", p + ".events.jsonl", p + ".stderr", p + ".child"] + _glob.glob(p + ".report.md.*.tmp") + _glob.glob(p + ".try*.events.jsonl"):
+        try: os.remove(_path)
+        except OSError: pass
 def _read_pid(path):
     try:
         with open(path) as f: return f.read().strip()
@@ -297,15 +360,27 @@ def release_scan(p, pid, guarded):
         for name in names:
             d = os.path.join(base, name)
             if name.endswith(".lock") and os.path.isdir(d): _release_dir(d, pid, guarded)
+    # Also remove the dead finalizer tmp files this run left behind: the
+    # ending mark names its pid, and its report/exit tmps (<name>.<finpid>.tmp,
+    # <name>.tmp.<finpid>) belong to this run once that pid is gone.
+    _sufs = [".tmp." + str(pid)]
+    try:
+        with open(p + ".stop") as _f: _rec = json.load(_f)
+        _fp = _rec.get("finpid") if isinstance(_rec, dict) else None
+        if _fp is not None and str(_fp) != str(pid):
+            _sufs.append(".tmp." + str(_fp))
+            _sufs.append("." + str(_fp) + ".tmp")
+    except (OSError, ValueError):
+        pass
     for base in (state, os.path.join(state, "pools") if state else "", holds, os.path.dirname(p) or "."):
         if not base or not os.path.isdir(base): continue
-        suf = ".tmp." + str(pid)
         try: names = os.listdir(base)
         except OSError: continue
         for name in names:
-            if name.endswith(suf):
-                try: os.remove(os.path.join(base, name))
-                except OSError: pass
+            for suf in _sufs:
+                if name.endswith(suf):
+                    try: os.remove(os.path.join(base, name))
+                    except OSError: pass
     try:
         with open(p + ".child", "w") as f: pass
     except OSError: pass
@@ -317,11 +392,12 @@ def _write_exit(p, pid, rc):
         with open(etmp, "w") as ef: ef.write("%s\n" % rc)
         try: eino = os.stat(etmp).st_ino
         except OSError: eino = None
-        os.replace(etmp, p + ".exit"); etmp = None
-        if not _still_owner(p, pid):
-            try:
-                if eino is not None and os.stat(p + ".exit").st_ino == eino: os.unlink(p + ".exit")
-            except OSError: pass
+        if _still_owner(p, pid) and not _must_stand_down(p, pid):
+            os.replace(etmp, p + ".exit"); etmp = None
+            if not _still_owner(p, pid) or _must_stand_down(p, pid):
+                try:
+                    if eino is not None and os.stat(p + ".exit").st_ino == eino: os.unlink(p + ".exit")
+                except OSError: pass
     finally:
         if etmp is not None:
             try: os.remove(etmp)
@@ -334,13 +410,18 @@ def _committed(p, pid):
     # PREFIX.exit exists and belongs to this run (launch removes it under the lock):
     # the commit mark is set, so a later pass only releases, never writes.
     return os.path.exists(p + ".exit") and _still_owner(p, pid)
-def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded):
-    # Ending: release admission resources, then the report (when the path has
-    # one) and the ended .stop. PREFIX.exit is not touched: it is the commit.
-    release_scan(p, pid, guarded)
+def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded, mark=True):
+    # Ending: mark ending with our own pid first (the watcher waits for that
+    # pid), then release admission resources, then the report (when the path
+    # has one) and the ended .stop. PREFIX.exit is not touched: it is the commit.
+    # The watcher takeover passes mark=False: it already waited for the
+    # finalizer pid, and re-marking would make its own ended() stand down.
     if _committed(p, pid):
+        release_scan(p, pid, guarded)
         _release_dir(p + ".lock", pid, guarded)
         return
+    if mark: _mark_ending(p, pid, started)
+    release_scan(p, pid, guarded)
     _rerr = None
     if extract:
         if _still_owner(p, pid):
@@ -351,13 +432,16 @@ def _commit(p, pid, rc, guarded):
     # Commit: write PREFIX.exit (the commit mark), then remove PREFIX.lock last.
     if _committed(p, pid):
         release_scan(p, pid, guarded)
-    elif _still_owner(p, pid):
+    elif _still_owner(p, pid) and not _must_stand_down(p, pid):
         _write_exit(p, pid, rc)
     if _still_owner(p, pid) or _read_pid(p + ".lock/pid") == str(pid):
         _release_dir(p + ".lock", pid, guarded)
 def finalize(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded):
     # The whole release in one process (the watcher): ending, then commit.
-    _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded)
+    # The watcher does not mark ending: it waited for the finalizer pid (or
+    # there was none), and its own writes are the single publisher.
+    _MARK[0] = False
+    _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded, False)
     _commit(p, pid, rc, guarded)
 def alive(pid, n):
     try: os.kill(pid, 0)
@@ -395,8 +479,9 @@ elif cmd == "ended":   # ended PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS H
     _rerr = report(p, extract, pid)
     if not _still_owner(p, pid): sys.exit()
     ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
-elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for pirun to go, finish its records if it was killed
+elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record, detach, wait for pirun to go, finish its records if it was killed
     pid, started, extract = int(sys.argv[3]), sys.argv[4], sys.argv[5]
+    _clear_run(p)
     if os.fork(): os._exit(0)
     os.setsid()
     n = 1
@@ -404,6 +489,52 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
     try:
         with open(p + ".stop") as f: rec = json.load(f)
     except (OSError, ValueError): rec = {}
+    _lpid0 = _lock_pid(p)
+    if _lpid0 is not None and _lpid0 != pid and alive(_lpid0, 1):
+        # A live other run holds the lock (lock pid first, .stop second):
+        # stand down and never touch its records. A dead lock pid is a stale
+        # lock of our own killed run and falls through to the takeover below.
+        sys.exit()
+    if rec.get("state") == "ending" and rec.get("pid") == pid and rec.get("finpid") and rec.get("finpid") != os.getpid():
+        # A finalizer marked ending with its own pid: wait for that pid to
+        # exit (bounded by the report timeout plus a margin), then stand
+        # down if it finished, else take over with one consistent record.
+        # At no point do two writers both publish .exit/.stop.
+        try: _wait = int(os.environ.get("PIREPORTTO", "300"))
+        except (ValueError, TypeError): _wait = 300
+        if _wait < 1: _wait = 300
+        _dl = time.time() + _wait + 10
+        while _fin_alive(rec.get("finpid")) and time.time() < _dl: time.sleep(0.2)
+        try:
+            with open(p + ".stop") as f: rec2 = json.load(f)
+        except (OSError, ValueError): rec2 = {}
+        _lpid1 = _lock_pid(p)
+        if _lpid1 is not None and _lpid1 != pid and alive(_lpid1, 1): sys.exit()
+        if rec2.get("state") == "ended" and rec2.get("pid") == pid and os.path.exists(p + ".exit") and str(rec2.get("exit")) == _read_pid(p + ".exit"):
+            # The finalizer finished and its records agree: stand down.
+            # The lock is already gone (the finalizer removed it last); run
+            # the idempotent release as in the ended branch, without rewriting.
+            release_scan(p, pid, True)
+            _release_dir(p + ".lock", pid, True)
+            sys.exit()
+        if rec2.get("state") == "ending" and rec2.get("pid") == pid and _fin_alive(rec2.get("finpid")):
+            # Still finishing past the bound: keep waiting rather than race it.
+            _dl = time.time() + _wait + 10
+            while _fin_alive(rec2.get("finpid")) and time.time() < _dl: time.sleep(0.2)
+            try:
+                with open(p + ".stop") as f: rec = json.load(f)
+            except (OSError, ValueError): rec = {}
+            if rec.get("state") == "ended" and rec.get("pid") == pid and os.path.exists(p + ".exit") and str(rec.get("exit")) == _read_pid(p + ".exit"):
+                release_scan(p, pid, True)
+                _release_dir(p + ".lock", pid, True)
+                sys.exit()
+        else:
+            try:
+                with open(p + ".stop") as f: rec = json.load(f)
+            except (OSError, ValueError): rec = {}
+        # The finalizer died without finishing (or its records disagree):
+        # fall through and take over below. Its orphaned writes now stand
+        # down on the lock-pid/stop checks in _still_owner.
     if rec.get("state") == "ended":
         # pirun finished its records but may have been killed before removing
         # PREFIX.lock etc.: run the idempotent release without rewriting them.
@@ -413,7 +544,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: detach, wait for piru
         sys.exit()
     _rp = rec.get("pid")
     if _rp is not None and int(_rp) != pid: sys.exit()
-    if _rp is None:
+    if _rp is None or _lock_pid(p) is None:
         try:
             with open(p + ".lock/pid") as _f: _lp = _f.read().strip()
             if _lp.isdigit() and int(_lp) != pid and alive(int(_lp), 1): sys.exit()
@@ -485,20 +616,24 @@ if [ -n "$OUT" ]; then
     if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; fi
     rm -rf "$OUT.lock"; mkdir "$OUT.lock" 2>/dev/null || { echo "pirun: cannot lock $OUT.lock" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
   fi
-  echo $$ > "$OUT.lock/pid"
-  _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
-  { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
-  unset _paths_slots _paths_state _paths_holds
-  rm -f "$OUT.exit" "$OUT.stop" "$OUT.report.md" "$OUT".report.md.*.tmp "$OUT.events.jsonl" "$OUT".try*.events.jsonl "$OUT.stderr" "$OUT.child"
   REPORT=$(abs "$REPORT")
   case ${PIREPORTTO:-300} in ''|*[!0-9]*) PIREPORTTO=300;; *) eval "PIREPORTTO=\$((10#\$PIREPORTTO))";; esac
   [ "$PIREPORTTO" -ge 1 ] || PIREPORTTO=300; export PIREPORTTO
   case ${PISLOTGRACE:-5} in ''|*[!0-9]*) PISLOTGRACE=5;; *) eval "PISLOTGRACE=\$((10#\${PISLOTGRACE:-5}))";; esac
   export PISLOTGRACE
-  # SIGKILL watcher: fork now, right after the lock, so a SIGKILL anywhere in
-  # the setup below still gets .stop/.exit from the watcher. It stands down
-  # when pirun ends normally (.stop already ended). No --out: no watcher.
+  echo $$ > "$OUT.lock/pid"
+  # SIGKILL watcher: started right after writing the lock pid, before anything
+  # else. The watcher parent clears the previous run's records and only then
+  # forks the detached watcher; this shell call waits for that parent to exit,
+  # which is the handshake that the clear is done and the watcher is live, so
+  # a SIGKILL from here on is always covered and never leaves a stale .exit.
+  # The PIREPORTTO/PISLOTGRACE parse above moved before the lock so the
+  # watcher inherits the parsed values. It stands down when pirun ends
+  # normally (.stop already ended). No --out: no watcher.
   python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
+  _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
+  { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
+  unset _paths_slots _paths_state _paths_holds
 fi
 if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done

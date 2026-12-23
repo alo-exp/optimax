@@ -174,7 +174,7 @@ A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -
 
 The shim polls every `PIWAIT` seconds, at least 1.
 
-A usage failure with `--out` writes `.stop` with reason `launch-failed` and `.exit` 2 (usage failure exit 2). A reused `--out` starts with no earlier `.exit`, `.stop`, report or events: pirun clears those per-run outputs after taking the lock, keeping `.model`.
+A usage failure with `--out` writes `.stop` with reason `launch-failed` and `.exit` 2 (usage failure exit 2). A reused `--out` starts with no earlier `.exit`, `.stop`, report or events: the watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), keeping `.model`. Ownership is lock pid first, `.stop` second. The finalizer marks `ending` with its pid and the watcher waits for it, so `.exit` and `.stop` always agree.
 
 Relative `PISLOTS`, `PISTATE`, `PIHOLDS`, `PISESSROOT` and `PIHEAVYDIR` are taken from the caller's directory (the directory `pirun` was started in), not from `--cwd`. `PICPUCMD` runs in `--cwd`.
 
