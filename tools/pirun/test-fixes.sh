@@ -1636,11 +1636,11 @@ t_doc_readme_child() {
   local readme=$HERE/README.md pirun=$HERE/pirun.sh row
   row=$(grep "PREFIX.child" "$readme" 2>/dev/null | head -1)
   check "doc child: README .child row exists" '[ -n "$row" ]' ""
-  check "doc child: row says pirun writes it" 'printf "%s" "$row" | grep -qi "pirun.*writes"' ""
+  check "doc child: row says spawned wrapper writes it" 'printf "%s" "$row" | grep -qi "spawned wrapper writes"' ""
   check "doc child: row names pirun pid and pi pid" 'printf "%s" "$row" | grep -qi "pirun" && printf "%s" "$row" | grep -qi "pi"' ""
-  check "doc child: row says written when pi starts and emptied when it ends" 'printf "%s" "$row" | grep -qi "when pi starts" && printf "%s" "$row" | grep -qi "emptied"' ""
+  check "doc child: row says before pi starts and emptied when it ends" 'printf "%s" "$row" | grep -qi "before pi starts" && printf "%s" "$row" | grep -qi "emptied"' ""
   check "doc child: row no longer says Not a file pirun writes" '! grep -q "Not a file" "$readme"' ""
-  check "doc child: pirun.sh writes .child at spawn" 'grep -q "> \"\$OUT.child\"" "$pirun"' ""
+  check "doc child: pirun.sh spawned wrapper writes .child at spawn" 'grep -q "child.tmp" "$pirun" && grep -q "pirun-child" "$pirun"' ""
   return 0
 }
 
@@ -4499,6 +4499,240 @@ print("%d%d%d" % (good_exit, good_stop, good_pirun))' "$HERE/README.md" > "$C/ba
   check "doc backticks: pirun own exit code in backticks" 'grep -q "^..1" "$C/backticks.txt"' ""
   _bt=$(cat "$C/backticks.txt" 2>/dev/null)
   echo "     doc backticks flags=$_bt (exit/stop/pirun as 1/0 digits)"
+}
+
+t_finalize_kill_just_after_spawn_pi_gone() {
+  # r5h cycle 1 (F-P1-6, S4): SIGKILL pirun in the spawn gap, after the child
+  # is spawned but before pirun's shell records it in PREFIX.child. A test-only
+  # timeout shim parks the spawn (records its pid, waits for a go file, then
+  # execs the real timeout); a BASH_ENV DEBUG hook parks pirun's shell at the
+  # CHILD=$! line, so the kill point is deterministic. The watcher must still
+  # stop the spawned chain: neither the shim/timeout pid nor any fake-pi pid
+  # may be alive 10 s after .exit.
+  local real_to="" bg="" ppid="" shimpid="" fake_pid="" rc=0 i=0 alive="" allgone=0 exitseen=0 _q=""
+  real_to=/usr/bin/timeout
+  [ -x "$real_to" ] || real_to=$(PATH=/usr/bin:/bin command -v timeout 2>/dev/null)
+  check "just after spawn: real timeout found" '[ -n "$real_to" ] && [ -x "$real_to" ]' ""
+  mkdir -p "$C/toshim"
+  cat > "$C/toshim/timeout" <<EOS1
+#!/bin/bash
+echo \$\$ > "$C/shim.pid"
+echo \$\$ >> "$C/pids"
+_si=0
+while [ ! -e "$C/shim.go" ] && [ \$_si -lt 400 ]; do sleep 0.05; _si=\$(( _si+1 )); done
+exec "$real_to" "\$@"
+EOS1
+  chmod +x "$C/toshim/timeout"
+  cat > "$C/spawnpark.hook" <<EOS2
+_spawnpark() {
+  case "\$BASH_COMMAND" in
+    'CHILD=\$!'*)
+      mkdir "$C/spawnpark.once" 2>/dev/null || return
+      echo \$\$ > "$C/spawnpark.pid"
+      : > "$C/spawnpark.hit"
+      _spi=0
+      while [ ! -e "$C/spawnpark.go" ] && [ \$_spi -lt 400 ]; do sleep 0.05; _spi=\$(( _spi+1 )); done
+      ;;
+  esac
+}
+trap _spawnpark DEBUG
+EOS2
+  export BASH_ENV="$C/spawnpark.hook"
+  set -m
+  PATH="$C/toshim:$PATH" PIHEAVYPATH=0 runp --out "$C/out" --prompt slowpid --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/spawnpark.hit" ]; do sleep 0.2; i=$((i+1)); done
+  check "just after spawn: pirun parked at spawn (spawnpark.hit)" '[ -e "$C/spawnpark.hit" ]' "$C/out"
+  ppid=$(cat "$C/spawnpark.pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(cat "$C/out.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "just after spawn: pirun pid seen" '[ -n "$ppid" ]' "$C/out"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/shim.pid" ]; do sleep 0.2; i=$((i+1)); done
+  shimpid=$(cat "$C/shim.pid" 2>/dev/null)
+  [ -n "$shimpid" ] && echo "$shimpid" >> "$C/pids"
+  check "just after spawn: timeout shim pid seen" '[ -n "$shimpid" ]' "$C/out"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/shim.go"
+  : > "$C/spawnpark.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  [ -e "$C/out.exit" ] && exitseen=1
+  echo "     just after spawn: rc=$rc exit=$(cat "$C/out.exit" 2>/dev/null) ppid=$ppid shim=$shimpid"
+  fake_pid=$(cat "$FAKECOUNT.pid" 2>/dev/null)
+  [ -n "$fake_pid" ] && echo "$fake_pid" >> "$C/pids"
+  echo "     just after spawn: fake_pid=$fake_pid"
+  allgone=0; alive=""
+  i=0
+  while [ $i -lt 50 ]; do
+    alive=
+    if [ -n "$shimpid" ] && kill -0 "$shimpid" 2>/dev/null; then alive="$alive shim:$shimpid"; fi
+    if [ -n "$fake_pid" ] && kill -0 "$fake_pid" 2>/dev/null; then alive="$alive fake:$fake_pid"; fi
+    [ -z "$alive" ] && { allgone=1; break; }
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     just after spawn: after-exit poll allgone=$allgone alive=$alive"
+  check "just after spawn: .exit 137" '[ "$exitseen" = 1 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 137 ]' "$C/out"
+  check "just after spawn: reason killed signal KILL" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = KILL ]' "$C/out"
+  check "just after spawn: .child empty" '[ ! -s "$C/out.child" ]' "$C/out"
+  check "just after spawn: shim/timeout and fake pi gone within 10s of .exit" '[ "$allgone" = 1 ]' "$C/out"
+  unset BASH_ENV
+  if [ -n "$shimpid" ] && kill -0 "$shimpid" 2>/dev/null; then kill -KILL "$shimpid" 2>/dev/null; fi
+  if [ -n "$fake_pid" ] && kill -0 "$fake_pid" 2>/dev/null; then kill -KILL "$fake_pid" 2>/dev/null; fi
+}
+
+t_finalize_spawn_record_from_child() {
+  # r5h cycle 2 (characterization until proven red): the record PREFIX.child
+  # names the spawned pid at the moment the spawned command starts. A timeout
+  # shim (first thing) copies PREFIX.child to $C for assertion: it must be
+  # "<pirun pid> <shim pid>". On deba34f6 the parent usually wins this race
+  # (it writes .child moments after the spawn), so this may pass before the
+  # fix: then it is a characterization, not a red. The shim waits for a go
+  # file before exec'ing the real timeout, so the copy is taken while the
+  # spawn is parked, before pirun's shell can write its own record.
+  local real_to="" bg="" ppid="" shimpid="" copy="" want="" rc=0 i=0
+  real_to=/usr/bin/timeout
+  [ -x "$real_to" ] || real_to=$(PATH=/usr/bin:/bin command -v timeout 2>/dev/null)
+  check "spawn record: real timeout found" '[ -n "$real_to" ] && [ -x "$real_to" ]' ""
+  mkdir -p "$C/toshim2"
+  cat > "$C/toshim2/timeout" <<EOS3
+#!/bin/bash
+cat "$C/out.child" > "$C/childcopy.txt" 2>/dev/null || : > "$C/childcopy.txt"
+echo \$\$ > "$C/shim2.pid"
+echo \$\$ >> "$C/pids"
+_si=0
+while [ ! -e "$C/shim2.go" ] && [ \$_si -lt 400 ]; do sleep 0.05; _si=\$(( _si+1 )); done
+exec "$real_to" "\$@"
+EOS3
+  chmod +x "$C/toshim2/timeout"
+  set -m
+  PATH="$C/toshim2:$PATH" PIHEAVYPATH=0 runp --out "$C/out" --prompt finish --timeout 30 >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/childcopy.txt" ]; do sleep 0.2; i=$((i+1)); done
+  check "spawn record: shim copied .child at start" '[ -e "$C/childcopy.txt" ]' "$C/out"
+  copy=$(cat "$C/childcopy.txt" 2>/dev/null)
+  shimpid=$(cat "$C/shim2.pid" 2>/dev/null)
+  ppid=$(cat "$C/out.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$C/out" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$shimpid" ] && echo "$shimpid" >> "$C/pids"
+  want="$ppid $shimpid"
+  echo "     spawn record: copy=[$copy] want=[$want] ppid=$ppid shim=$shimpid"
+  check "spawn record: copy is <pirun pid> <shim pid>" '[ -n "$ppid" ] && [ -n "$shimpid" ] && [ "$copy" = "$want" ]' "$C/out"
+  : > "$C/shim2.go"
+  set +m
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  check "spawn record: run finishes 0 after release" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
+}
+
+t_finalize_spawn_wrapper_refuses_orphan() {
+  # r5h cycle 3: if pirun is gone before the wrapper execs timeout, pi never
+  # starts. Deterministic seam: an mv shim first on PATH parks only the
+  # wrapper's own mv (its args name .child.tmp) after the wrapper has written
+  # its tmp record but before its orphan check; the test SIGKILLs pirun,
+  # releases the mv, and the wrapper must refuse: no fake-pi pid is ever
+  # recorded. (The timeout shim cannot be used here: the orphan check runs
+  # before exec timeout, so parking there is too late.) On deba34f6 there is
+  # no wrapper, the shim never parks, pirun runs the fake pi, and this case
+  # fails for the behavioural reason. PIHEAVYPATH=0 keeps LPATH=$PATH so the
+  # shim wins for the wrapper's mv.
+  local real_mv="" bg="" ppid="" rc=0 i=0 mvseen=0 fakepid="" o="$C/out"
+  real_mv=/bin/mv
+  [ -x "$real_mv" ] || real_mv=$(PATH=/bin:/usr/bin command -v mv 2>/dev/null)
+  check "orphan wrapper: real mv found" '[ -n "$real_mv" ] && [ -x "$real_mv" ]' ""
+  mkdir -p "$C/mvshim"
+  cat > "$C/mvshim/mv" <<EOS5
+#!/bin/bash
+case "\$*" in
+  *".child.tmp."*)
+    echo \$\$ > "$C/mvwrap.pid"
+    : > "$C/mvwrap.hit"
+    _mvi=0
+    while [ ! -e "$C/mvwrap.go" ] && [ \$_mvi -lt 400 ]; do sleep 0.05; _mvi=\$(( _mvi+1 )); done
+    ;;
+esac
+exec "$real_mv" "\$@"
+EOS5
+  chmod +x "$C/mvshim/mv"
+  set -m
+  PATH="$C/mvshim:$PATH" PIHEAVYPATH=0 runp --out "$o" --prompt slowpid --timeout 60 >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/mvwrap.hit" ]; do sleep 0.2; i=$((i+1)); done
+  [ -e "$C/mvwrap.hit" ] && mvseen=1
+  mwpid=$(cat "$C/mvwrap.pid" 2>/dev/null)
+  [ -n "$mwpid" ] && echo "$mwpid" >> "$C/pids"
+  ppid=$(cat "$o.lock/pid" 2>/dev/null)
+  [ -n "$ppid" ] || ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  check "orphan wrapper: wrapper mv parked (mvwrap.hit)" '[ "$mvseen" = 1 ] && [ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
+  set +m
+  : > "$C/mvwrap.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ] && [ ! -e "$o.exit" ]; do sleep 0.2; i=$((i+1)); done
+  fakepid=$(cat "$FAKECOUNT.pid" 2>/dev/null)
+  [ -n "$fakepid" ] && echo "$fakepid" >> "$C/pids"
+  echo "     orphan wrapper: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) ppid=$ppid fakepid=$fakepid"
+  check "orphan wrapper: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "orphan wrapper: pi never started (no fake-pi pid recorded)" '[ -z "$fakepid" ]' "$o"
+  if [ -n "$fakepid" ] && kill -0 "$fakepid" 2>/dev/null; then kill -KILL "$fakepid" 2>/dev/null; fi
+}
+
+t_finalize_spawn_wrapper_keeps_argv() {
+  # r5i cycle 1 (repair of the r5h spawn wrapper): pi's argv through the spawn
+  # wrapper must be exactly deba34f6's argv. r5h left ${LEAN[@]}, ${PIARGS[@]}
+  # and ${SARGS[@]} in the single-quoted bash -c text, so the wrapper's own bash
+  # expanded them, and those arrays do not exist there: pi lost the lean flags,
+  # the caller's extra args and --session-dir. (a) default lean, no session flag given: the full list, in
+  # order. (b) caller extra args after --: --no-skills (not repeated), one arg
+  # with a space, one with $ and ', one with a * (the file pair in the cwd would
+  # match it if it were globbed): each arrives as one unchanged arg, in
+  # deba34f6's order. The fake pi logs its argv one arg per line to
+  # $FAKELOG.args; each run's copy is compared with a list written by printf.
+  local rc1 rc2 o1="$C/la" o2="$C/lb" s1 s2
+  : > "$C/wd/glob-a"; : > "$C/wd/glob-b"
+  s1=$C/agent/pirun-sessions/la-$(printf '%s' "$o1" | cksum | cut -d" " -f1)
+  s2=$C/agent/pirun-sessions/lb-$(printf '%s' "$o2" | cksum | cut -d" " -f1)
+  rm -f "${FAKELOG:?}.args"
+  runp --out "$o1" --model argv-fixture-model --prompt finish; rc1=$?
+  cat "$FAKELOG.args" > "$C/argv-a.actual" 2>/dev/null || : > "$C/argv-a.actual"
+  printf '%s\n' -p --no-skills --offline --no-context-files --mode json --agent-dir "$C/agent" --session-dir "$s1" --model argv-fixture-model --thinking high > "$C/argv-a.expected"
+  rm -f "${FAKELOG:?}.args"
+  runp --out "$o2" --model argv-fixture-model --prompt finish -- --no-skills 'a b' 'c$d'"'"'e' '*'; rc2=$?
+  cat "$FAKELOG.args" > "$C/argv-b.actual" 2>/dev/null || : > "$C/argv-b.actual"
+  printf '%s\n' -p --offline --no-context-files --no-skills 'a b' 'c$d'"'"'e' '*' --mode json --agent-dir "$C/agent" --session-dir "$s2" --model argv-fixture-model --thinking high > "$C/argv-b.expected"
+  echo "     argv a: $(tr '\n' ' ' < "$C/argv-a.actual")"
+  echo "     argv b: $(tr '\n' ' ' < "$C/argv-b.actual")"
+  check "argv keeps: default lean run finishes 0" '[ "$rc1" = 0 ] && [ "$(field "$o1" reason)" = finished ]' "$o1"
+  check "argv keeps: default lean argv is deba34f6's exact list, in order" 'cmp -s "$C/argv-a.expected" "$C/argv-a.actual"' "$o1"
+  check "argv keeps: extra-args run finishes 0" '[ "$rc2" = 0 ] && [ "$(field "$o2" reason)" = finished ]' "$o2"
+  check "argv keeps: extra args arrive unchanged, in deba34f6's order" 'cmp -s "$C/argv-b.expected" "$C/argv-b.actual"' "$o2"
+  check "argv keeps: --no-skills appears once" '[ "$(grep -cxF -- --no-skills "$C/argv-b.actual")" = 1 ]' "$o2"
+}
+
+t_doc_spawn_wrapper_child_before_pi() {
+  # r5h cycle 4 (docs), style of t_doc_hold_kill_credits_open_hold: the header
+  # (lines 1-120) and README say PREFIX.child is written by the spawned
+  # wrapper before pi starts, the wrapper refuses to start pi if pirun is
+  # gone, and the watcher stops the child by group or by pid.
+  local hdr readme
+  hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  readme=$(cat "$HERE/README.md")
+  check "doc spawn wrapper: header says spawned wrapper writes PREFIX.child before pi starts" 'printf "%s" "$hdr" | grep -qiE "spawned (wrapper|command)[^.]*PREFIX\.child|PREFIX\.child[^.]*written by the spawned|wrapper[^.]*writes[^.]*\.child"' ""
+  check "doc spawn wrapper: header says wrapper refuses to start pi if pirun is gone" 'printf "%s" "$hdr" | grep -qiE "wrapper[^.]*refuses[^.]*pirun is gone|wrapper[^.]*never starts|refuses to start[^.]*pirun"' ""
+  check "doc spawn wrapper: header says watcher stops child by group or by pid" 'printf "%s" "$hdr" | grep -qiE "watcher[^.]*stops the child by|stops[^.]*by (its )?(process )?group[^.]*by pid|by group[^.]*by pid"' ""
+  check "doc spawn wrapper: readme says spawned wrapper writes PREFIX.child before pi starts" 'printf "%s" "$readme" | grep -qiE "spawned (wrapper|command)[^.]*PREFIX\.child|PREFIX\.child[^.]*written by the spawned|wrapper[^.]*writes[^.]*\.child"' ""
+  check "doc spawn wrapper: readme says wrapper refuses to start pi if pirun is gone" 'printf "%s" "$readme" | grep -qiE "wrapper[^.]*refuses[^.]*pirun is gone|wrapper[^.]*never starts|refuses to start[^.]*pirun"' ""
+  check "doc spawn wrapper: readme says watcher stops child by group or by pid" 'printf "%s" "$readme" | grep -qiE "watcher[^.]*stops the child by|stops[^.]*by (its )?(process )?group[^.]*by pid|by group[^.]*by pid"' ""
 }
 
 # --- sigtab (r5c cycle 1): fault signals are not trapped; the watcher records them ---
