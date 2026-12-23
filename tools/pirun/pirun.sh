@@ -251,7 +251,7 @@ def _must_stand_down(p, pid):
     # already gone (an orphaned finalizer whose pirun was SIGKILLed while
     # it ran the report). The watcher, which owns the takeover, clears this
     # by publishing its own ended record; until then the orphan stands down
-    # instead of racing the the watcher record.
+    # instead of racing the watcher record.
     _lp = _lock_pid(p)
     if _lp is not None:
         try:
