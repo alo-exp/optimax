@@ -5810,15 +5810,12 @@ class PrintedPathQuotingTests(ControllerCase):
         return checkout
 
     def _assert_quoted_path_word(self, text, marker, checkout):
+        # Independent oracle: the printed word must parse back to the real
+        # checkout path. Never derive the expectation from the code's quoter.
         tail = text.split(marker, 1)[1]
         words = _hostcase.split(tail)
-        expected_word = _hostcase.split(performance._shell_word(checkout))[0]
-        self.assertEqual(words[0], expected_word)
-        # On a host whose quoter agrees with the guard placeholder this is also
-        # _hostcase.expected_root(checkout); the $ in the fixture only splits
-        # the two placeholders on Windows, so the split word is taken from
-        # _shell_word itself and the exact quoted form is asserted below.
-        self.assertIn(marker + performance._shell_word(checkout), text)
+        expected = "<path>" if _hostcase.is_windows() else str(checkout)
+        self.assertEqual(words[0], expected)
 
     def test_sync_and_reconcile_from_a_subdirectory_quote_the_primary_root(self):
         checkout = self._spaced_primary()
@@ -5860,6 +5857,335 @@ class PrintedPathQuotingTests(ControllerCase):
             run_id="r" * 32, score=5, effective_model_id="m", effective_effort="low", execution_id="e", verified=True))
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self._assert_quoted_path_word(done.stderr, "--root ", other)
+
+
+class PrintedCommandOutputTests(ControllerCase):
+    """QA07-R10-printed-commands: a printed command reaches the output unaltered.
+
+    The oracle is always the real path recovered with ``_hostcase.split``
+    (host pinned, POSIX cases) or a hard-coded literal (Windows) -- never the
+    code's own quoter, and never ``_hostcase.expected_root``.
+    """
+
+    _HOSTILE_NAME = "my  repo$'`x"
+
+    def _posix_words(self, text):
+        try:
+            with patch.object(_hostcase, "is_windows", return_value=False):
+                return _hostcase.split(text)
+        except ValueError as error:
+            self.fail("printed command does not parse: %s (%s)" % (error, text[:200]))
+
+    def _printed_command_words(self, text, checkout):
+        anchor = "python3 -I -B "
+        self.assertIn(anchor, text, "no printed command in %r" % text[:300])
+        words = self._posix_words(anchor + text.split(anchor, 1)[1])
+        self.assertEqual(words[words.index("--root") + 1], str(checkout))
+        return words
+
+    def _sync_ready(self, name=None):
+        checkout = self.repo(name or self._HOSTILE_NAME)
+        git(checkout, "branch", "-M", "main")
+        (checkout / ".optimax").mkdir()
+        (checkout / ".optimax" / "team.json").write_text('{"schema": 1, "sync": "on"}\n', encoding="utf-8")
+        git(checkout, "add", ".optimax/team.json")
+        git(checkout, "commit", "-q", "-m", "team")
+        git(checkout, "branch", "side")
+        git(checkout, "checkout", "-q", "side")
+        git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        git(checkout, "update-ref", "refs/remotes/origin/main", "main")
+        return checkout
+
+    # R0: the normaliser invariant, tied to the characters a path may hold.
+    def test_detail_leaves_every_path_character_unchanged(self):
+        hostile = "x  y\u00a0z\u0085w\u2028v\u2029u't\"s$r`t\\"
+        for length in (299, 300, 301):
+            with self.subTest(length=length):
+                text = (hostile + "y" * length)[:length]
+                self.assertEqual(len(text), length)
+                self.assertEqual(performance._detail(text), text)
+        self.assertEqual(performance._detail("one\ntwo\tthree\r\nfour"), "one two three four")
+
+    # R1: reconcile -- ledger_invalid and reconcile_failed keep the doctor command.
+    def test_reconcile_doctor_command_keeps_the_hostile_root(self):
+        checkout = self._sync_ready()
+        self.ok(checkout, "u1", "s1", "on")
+        ledger = self.ledger(checkout, "u1")
+        ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
+        done = self.cli(checkout, "u1", "s1", "reconcile")
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
+        self.assertNotIn("\n", payload["detail"])
+        self._printed_command_words(payload["detail"], checkout)
+
+    def test_reconcile_failed_detail_is_not_cut_or_collapsed(self):
+        checkout = self._sync_ready()
+        self.ok(checkout, "u1", "s1", "on")
+        ledger = self.ledger(checkout, "u1")
+        git(checkout, "add", "-f", "model-perf/u1-model-perf.csv")
+        git(checkout, "commit", "-q", "-m", "ledger")
+        healthy = ledger.read_bytes()
+        ledger.write_bytes(healthy + b'9,"torn')
+        git(checkout, "add", "-f", "model-perf/u1-model-perf.csv")
+        git(checkout, "commit", "-q", "-m", "damaged base")
+        git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        ledger.write_bytes(healthy)
+        done = self.cli(checkout, "u1", "s1", "reconcile")
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["reasons"], ["reconcile_failed"], done.stderr)
+        # The damaged default-branch ledger's error carries no printed command;
+        # its detail must still reach the user whole and on one line.
+        self.assertEqual(payload["detail"],
+                         "invalid CSV: unexpected end of data (sequence 3, line 4)")
+
+    # R2: sync -- ledger_invalid at the sync refuse, and the merge refuse.
+    def test_sync_doctor_command_keeps_the_hostile_root(self):
+        checkout = self._sync_ready()
+        self.ok(checkout, "u1", "s1", "on")
+        ledger = self.ledger(checkout, "u1")
+        ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
+        done = self.cli(checkout, "u1", "s1", "sync")
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
+        self._printed_command_words(payload["detail"], checkout)
+
+    def test_sync_merge_refuse_keeps_the_error_whole(self):
+        checkout = self._sync_ready()
+        self.ok(checkout, "u1", "s1", "on")
+        ledger = self.ledger(checkout, "u1")
+        git(checkout, "add", "-f", "model-perf/u1-model-perf.csv")
+        git(checkout, "commit", "-q", "-m", "ours")
+        git(checkout, "checkout", "-q", "main")
+        self.ok(checkout, "u1", "s9", "on")
+        git(checkout, "add", "-f", "model-perf/u1-model-perf.csv")
+        git(checkout, "commit", "-q", "-m", "main ledger")
+        git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(checkout, "checkout", "-q", "side")
+        merge = subprocess.run(["git", "-C", str(checkout), "merge", "--no-edit", "origin/main"],
+                               capture_output=True, text=True, env=dict(self.env, **GIT_ENV))
+        self.assertNotEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+        stages = git(checkout, "ls-files", "-u").splitlines()
+        self.assertEqual(len(stages), 2, stages)
+        blob_theirs = stages[1].split()[1]
+        torn = subprocess.run(["git", "-C", str(checkout), "cat-file", "blob", stages[0].split()[1]],
+                              capture_output=True, env=dict(self.env, **GIT_ENV)).stdout + b'9,"torn'
+        new_blob = subprocess.run(["git", "-C", str(checkout), "hash-object", "-w", "--stdin"],
+                                  input=torn, capture_output=True,
+                                  env=dict(self.env, **GIT_ENV)).stdout.decode().strip()
+        info = "100644 %s 2\tmodel-perf/u1-model-perf.csv\n100644 %s 3\tmodel-perf/u1-model-perf.csv\n" % (
+            new_blob, blob_theirs)
+        indexed = subprocess.run(["git", "-C", str(checkout), "update-index", "--index-info"],
+                                 input=info, capture_output=True, text=True,
+                                 env=dict(self.env, **GIT_ENV))
+        self.assertEqual(indexed.returncode, 0, indexed.stderr)
+        done = self.cli(checkout, "u1", "s1", "sync")
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
+        # Stage blobs carry no printed command; the refuse detail must neither
+        # be collapsed nor cut (the merge path goes through the same refuse).
+        self.assertEqual(payload["detail"],
+                         "invalid CSV: unexpected end of data (sequence 3, line 4)")
+
+    # R3: no truncation inside a command, and the relocate bound survives.
+    def test_long_quoted_root_command_is_not_cut(self):
+        checkout = self._sync_ready("'" * 120)
+        self.ok(checkout, "u1", "s1", "on")
+        ledger = self.ledger(checkout, "u1")
+        ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
+        done = self.cli(checkout, "u1", "s1", "reconcile")
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
+        self._printed_command_words(payload["detail"], checkout)
+
+    def test_relocate_command_keeps_the_long_hostile_bound(self):
+        old = self.base / ("old  bound$'`" + "x" * 180)
+        old.mkdir()
+        Engine(old, "u1").set_enabled("s1", True)
+        checkout = self._sync_ready("new  proj$'`y")
+        shutil.copytree(old / "model-perf", checkout / "model-perf")
+        done = self.cli(checkout, "u1", "s1", "reconcile")
+        payload = json.loads(done.stdout)
+        self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
+        words = self._printed_command_words(payload["detail"], checkout)
+        self.assertEqual(words[words.index("relocate") + 1], "--json")
+        bound_word = words[words.index("--json") + 1]
+        self.assertEqual(json.loads(bound_word)["from_root"], str(old))
+
+    # R3b: the CLI error line keeps U+2028 inside a quoted root.
+    def test_stderr_keeps_u2028_inside_the_quoted_root(self):
+        checkout = self.repo("repo\u2028x")
+        self.ok(checkout, "u1", "s1", "on")
+        ledger = self.ledger(checkout, "u1")
+        ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
+        done = self.cli(checkout, "u1", "s1", "status")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self._printed_command_words(done.stderr, checkout)
+
+    # R5: static sweep -- no new collapsing join or except-slice outside the
+    # shared normaliser or the allow-list.
+    def test_no_new_collapsing_join_outside_the_allowlist(self):
+        allowlist = {
+            ("performance.py", "codex_guard_trust"): "Codex config OSError/ValueError text: no command",
+            ("performance.py", "set_enabled"): "instruction_audit errors: no command",
+            ("performance.py", "_save_scoped_default"): "activation write_default/clear_sync errors: no command",
+            ("performance.py", "abandon"): "the abandon reason is the user's own prose",
+            ("performance.py", "_user_fields"): "write_pin warning names a line to add, not a command",
+            ("activation.py", "main"): "activation errors name no --root or printed command",
+            ("ladder.py", "main"): "ladder errors carry no command",
+        }
+        here = Path(__file__).resolve().parents[1]
+        violations = []
+        seen = 0
+        for script in sorted((here / "skills/optimax/scripts").glob("*.py")):
+            source_text = script.read_text(encoding="utf-8")
+            tree = ast.parse(source_text, filename=script.name)
+            parents = {}
+            for node in ast.walk(tree):
+                for child in ast.iter_child_nodes(node):
+                    parents[id(child)] = node
+
+            def enclosing(node):
+                current = node
+                while id(current) in parents:
+                    current = parents[id(current)]
+                    if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        return current.name
+                return "<module>"
+
+            funcs = {}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names = set()
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.ExceptHandler) and sub.name:
+                            names.add(sub.name)
+                    funcs[node.name] = names
+            for node in ast.walk(tree):
+                fname = enclosing(node)
+                is_join = (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                           and node.func.attr == "join" and node.args
+                           and isinstance(node.args[0], ast.Call)
+                           and isinstance(node.args[0].func, ast.Attribute)
+                           and node.args[0].func.attr in ("split", "splitlines"))
+                is_slice = False
+                if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+                    names = funcs.get(fname, set())
+                    is_slice = any(isinstance(item, ast.Name) and item.id in names
+                                   for item in ast.walk(node.value))
+                if not (is_join or is_slice):
+                    continue
+                seen += 1
+                if (script.name, fname) == ("performance.py", "_detail"):
+                    continue
+                if (script.name, fname) in allowlist:
+                    continue
+                violations.append("%s:%s:%s" % (script.name, fname, getattr(node, "lineno", 0)))
+        self.assertGreaterEqual(seen, 10, "the sweep must see the known join/slice sites")
+        self.assertEqual(violations, [], "unlisted collapsing join or except-slice")
+
+    # R6: dynamic sweep through the CLI -- every printed command parses back
+    # to the real checkout, and one runs as printed under bash.
+    def _cli_payload(self, checkout, *arguments):
+        done = self.cli(checkout, "u1", "s1", *arguments)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def _damage(self, checkout):
+        ledger = self.ledger(checkout, "u1")
+        ledger.write_bytes(ledger.read_bytes() + b'9,"torn')
+
+    def _assert_command_in(self, text, checkout):
+        if "python3 -I -B " not in text:
+            self.assertNotIn("\n", text)
+            return None
+        return self._printed_command_words(text, checkout)
+
+    def test_printed_commands_survive_every_cli_output_path(self):
+        checkout = self._sync_ready()
+        self.ok(checkout, "u1", "s1", "on")
+        self._damage(checkout)
+        self._assert_command_in(json.loads(self.cli(checkout, "u1", "s1", "reconcile").stdout)["detail"], checkout)
+        self._assert_command_in(json.loads(self.cli(checkout, "u1", "s1", "sync").stdout)["detail"], checkout)
+        done = self.cli(checkout, "u1", "s1", "status")
+        self.assertEqual(done.returncode, 1)
+        self._assert_command_in(done.stderr, checkout)
+        report = self._cli_payload(checkout, "doctor")
+        self.assertFalse(report["healthy"])
+        self._assert_command_in(report["repair"]["command"], checkout)
+
+    @_hostcase.needs_posix_shell
+    def test_printed_doctor_command_runs_as_printed(self):
+        checkout = self._sync_ready()
+        self.ok(checkout, "u1", "s1", "on")
+        self._damage(checkout)
+        done = self.cli(checkout, "u1", "s1", "reconcile")
+        detail = json.loads(done.stdout)["detail"]
+        command = "python3 -I -B " + detail.split("python3 -I -B ", 1)[1]
+        words = self._posix_words(command)
+        self.assertEqual(words[words.index("--root") + 1], str(checkout))
+        ran = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
+                             env=dict(self.env, **GIT_ENV))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        report = json.loads(ran.stdout)
+        self.assertIn("doctor", command)
+        self.assertEqual(report["ledger"], str(self.ledger(checkout, "u1")))
+
+    def test_root_not_primary_and_worktree_notes_keep_the_hostile_root(self):
+        checkout = self._sync_ready()
+        subdir = checkout / "src"
+        subdir.mkdir()
+        for verb in ("sync", "reconcile"):
+            with self.subTest(verb=verb):
+                payload = json.loads(self.cli(subdir, "u1", "s1", verb).stdout)
+                self.assertEqual(payload["reasons"], ["root_not_primary_checkout"])
+                detail = payload["detail"]
+                # The note names the primary with --root set to <word>.
+                tail = detail.split("--root set to ", 1)[1]
+                words = self._posix_words(tail)
+                self.assertEqual(words[0], str(checkout))
+        # The linked-worktree note, through the CLI, with the hostile primary.
+        self.ok(checkout, "u1", "s1", "on")
+        self.ok(checkout, "u1", "s1", "prepare", request=self.prepare_request())
+        git(checkout, "add", "model-perf")
+        git(checkout, "commit", "-q", "-m", "ledger")
+        worktree = self.base / "wt"
+        git(checkout, "worktree", "add", "-q", "-b", "side2", str(worktree))
+        result = json.loads(self.cli(worktree, "u1", "s2", "sync").stdout)
+        note = result["linked_worktree_note"]
+        tail = note.split("--root ", 1)[1]
+        words = self._posix_words(tail)
+        self.assertEqual(words[0], str(checkout))
+
+    def test_allowlisted_abandon_reason_still_collapses_prose(self):
+        # Canary for the allow-list: the abandon reason is user prose and is
+        # still collapsed, so a stale reason would be visible here.
+        checkout = self.repo()
+        self.ok(checkout, "u1", "s1", "on")
+        prepared = self.ok(checkout, "u1", "s1", "prepare", request=self.prepare_request())
+        done = self.cli(checkout, "u1", "s1", "abandon", prepared["run_id"], "--no-helper-id",
+                        "--reason", "waited  twice")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["reason"], "waited twice")
+
+    # Windows literal table: hard-coded expectations, never the quoter itself.
+    def test_windows_shell_word_literal_table(self):
+        cases = [
+            (r"C:\my  repo", '"C:\\my  repo"'),
+            (r"C:\a$b", '"<path>"'),
+            (r"C:\a`b", '"<path>"'),
+            (r"C:\a%b", '"<path>"'),
+            (r"C:\a!b", '"<path>"'),
+            ('C:\\a"b', '"<path>"'),
+            (r"C:\a\\b", '"<path>"'),
+            ("C:\\a\\", '"<path>"'),
+            ("C:\\a\x01b", '"<path>"'),
+            ("C:\\" + "x" * 301, '"<path>"'),
+        ]
+        for path_text, expected in cases:
+            with self.subTest(path=path_text):
+                with patch.object(sys, "platform", "win32"), \
+                        patch.object(_hostcase, "is_windows", return_value=True):
+                    self.assertEqual(performance._shell_word(path_text), expected)
 
 
 # ---- batch 3 (ladder rung 1 pass 1) ----
