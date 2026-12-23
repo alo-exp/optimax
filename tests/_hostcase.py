@@ -15,13 +15,18 @@ def is_windows():
 
 
 def child_is_windows():
-    """Whether a product child prints the Windows command form (today: the host's dialect)."""
-    return is_windows()
+    """Whether a product child prints the Windows command form: `sys.platform == "win32"`, as performance.py reads it.
+
+    Never `is_windows()`: the host simulation patches that, but a child it starts still prints its own host's form."""
+    import sys
+    return sys.platform == "win32"
 
 
 def child_split(line):
-    """The words of a command a product child printed (today: the host's dialect)."""
-    return split(line)
+    """The words of a command line a product child printed, parsed in the child's dialect (`child_is_windows()`).
+
+    Unlike `split`, it does not follow a patched `is_windows`."""
+    return _split_words(line, child_is_windows())
 
 
 def quote(text):
@@ -53,7 +58,12 @@ def expected_root(root):
 
 def split(line):
     """The words of a printed command line (Windows keeps backslashes, drops the double quotes; `join` is its inverse)."""
-    if not is_windows():
+    return _split_words(line, is_windows())
+
+
+def _split_words(line, windows):
+    """`split` for the given dialect: shlex rules, or the Windows C-runtime rules when `windows` is true."""
+    if not windows:
         return shlex.split(line)
     # Windows C runtime rules: backslashes only escape quotes when immediately
     # before one; an even run toggles quoting, an odd run yields a literal quote.

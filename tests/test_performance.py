@@ -877,7 +877,12 @@ print(json.dumps({"limit": csv.field_size_limit(), "ceiling": performance._CSV_F
         self.assertIn('relocate', message)
         self.assertIn(str(old), message)
         self.assertIn(str(new), message)
-        self.assertIn('{"from_root": "%s"}' % old, message)
+        if _hostcase.child_is_windows():
+            # In-process at the default dialect: Windows prints the request-file form, no inline JSON.
+            self.assertIn(' relocate <request.json>', message)
+            self.assertNotIn('--json', message)
+        else:
+            self.assertIn('{"from_root": "%s"}' % old, message)
 
     def test_relocate_wrong_origin_reports_bound_root_without_relocate_hint(self):
         old = self.root.resolve() / 'wrong-origin-old'

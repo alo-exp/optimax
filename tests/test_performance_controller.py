@@ -4951,8 +4951,16 @@ class AbandonNamesTheRightUser(ControllerCase):
 
 
 def assert_relocate_names_the_bound(test, words, text, old):
-    """The printed relocate command (`words`, parsed from `text`) carries the bound root `old`."""
+    """The printed relocate command (`words`, parsed from `text`) carries the bound root `old`.
+
+    POSIX prints it inline (`relocate --json '{"from_root": ...}'`); Windows prints the request-file form
+    (`relocate <request.json>`) and the raw bound stays in the text around the command."""
     test.assertIn("relocate", words, "no relocate word in %r" % (words,))
+    if _hostcase.child_is_windows():
+        test.assertEqual(words[words.index("relocate"):], ["relocate", "<request.json>"])
+        test.assertNotIn("--json", words)
+        test.assertIn(str(old), text)
+        return
     test.assertEqual(words[words.index("relocate") + 1], "--json")
     test.assertIn("--json", words)
     test.assertEqual(json.loads(words[words.index("--json") + 1]), {"from_root": str(old)})
@@ -4972,14 +4980,22 @@ class BindingMismatchRemedyRuns(ControllerCase):
         message = str(caught.exception)
         self.assertIn("binding mismatch", message)
         command = message.split("run: ", 1)[1]
-        tokens = _hostcase.split(command)
+        # In-process at the default dialect: the command is in this host's (the child's) form.
+        tokens = _hostcase.child_split(command)
         self.assertEqual(tokens[:3], ["python3", "-I", "-B"])
         self.assertIn("--root", tokens)
         self.assertEqual(tokens[tokens.index("--root") + 1], str(new))
         self.assertIn("--user", tokens)
         self.assertEqual(tokens[tokens.index("--user") + 1], "u1")
         assert_relocate_names_the_bound(self, tokens, message, old)
-        self.assertNotIn("<", command, "no placeholder is left in the command")
+        if _hostcase.child_is_windows():
+            # The request-file form: the user writes {"from_root": <bound>} into the named file first.
+            request = self.base / "relocate.json"
+            request.write_text(json.dumps({"from_root": str(old)}), encoding="utf-8")
+            self.assertEqual(tokens[-1], "<request.json>")
+            tokens[-1] = str(request)
+        else:
+            self.assertNotIn("<", command, "no placeholder is left in the command")
         done = subprocess.run([sys.executable, *tokens[1:]], capture_output=True, text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["to_root"], str(new))
@@ -5880,9 +5896,9 @@ class PrintedCommandOutputTests(ControllerCase):
     _HOSTILE_NAME = "my  repo$'`x"
 
     def _posix_words(self, text):
+        # The child prints in its own host's dialect: parse in that dialect, not a pinned one.
         try:
-            with patch.object(_hostcase, "is_windows", return_value=False):
-                return _hostcase.split(text)
+            return _hostcase.child_split(text)
         except ValueError as error:
             self.fail("printed command does not parse: %s (%s)" % (error, text[:200]))
 
@@ -5896,8 +5912,9 @@ class PrintedCommandOutputTests(ControllerCase):
         return words
 
     def _hostile_name(self):
-        # The doctor-command cases' hostile checkout name, one the child's dialect prints verbatim.
-        return self._HOSTILE_NAME
+        # The doctor-command cases' hostile checkout name, one the child's dialect prints verbatim:
+        # Windows prints "<path>" for `$` or a backtick, so its name keeps the double space and the quote.
+        return "my  repo'x" if _hostcase.child_is_windows() else self._HOSTILE_NAME
 
     def _sync_ready(self, name=None):
         checkout = self.repo(name or self._hostile_name())
@@ -6022,7 +6039,9 @@ class PrintedCommandOutputTests(ControllerCase):
         done = self.cli(checkout, "u1", "s1", "reconcile")
         payload = json.loads(done.stdout)
         self.assertEqual(payload["reasons"], ["ledger_invalid"], done.stderr)
-        words = self._printed_command_words(payload["detail"], str(checkout))
+        # Windows prints "<path>" for a root holding `$` or a backtick.
+        expected = "<path>" if _hostcase.child_is_windows() else str(checkout)
+        words = self._printed_command_words(payload["detail"], expected)
         assert_relocate_names_the_bound(self, words, payload["detail"], old)
 
     # R3b: the CLI error line keeps U+2028 inside a quoted root.
