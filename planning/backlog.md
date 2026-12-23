@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 33 | 194 | 7 | 234 |
+| S4 Low | 39 | 218 | 7 | 264 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -434,6 +434,54 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** The `--help` epilogue lists install, update, wire and repair as needing `--yes` without a TTY. It omits `retire`, although the commands list on the same line includes retire and INSTALL.md:97 includes it. The no-TTY retire refusal itself says to re-run with `--yes`, so nobody takes a wrong action.
 - **Why deferred:** The epilogue leaves retire out exactly as 0.7.5 did, and the retire refusal itself gives the `--yes` remedy.
 - **Fix:** Add `retire` to the mutating commands list in the epilogue. Add a parser help test asserting retire appears in that list.
+
+### D52. Help page default host rule omits the .claude.json trigger (S4)
+
+- **Source:** `r8ehi/F-P3-2`
+- **Where:** `site/content/help/context-stack.md:106`; `skills/context-stack/scripts/stack.py:669`
+- **Problem:** The help sentence says every host whose folder exists is used by default. Claude is also selected when only the .claude.json file exists. The folder only sentence understates when Claude is auto-selected.
+- **Why deferred:** The folder only sentence and the .claude.json rule are both the same in 0.7.5, so this predates 0.7.6.
+- **Fix:** Name the .claude.json file beside the .claude folder in the help sentence. Add a doc consistency test against the host selection rule.
+
+### D53. Install resolve clause omits the full command prefix (S4)
+
+- **Source:** `r8ehi/F-P4a1-2`
+- **Where:** `INSTALL.md:121`
+- **Problem:** The resolve clause is printed as a bare activation.py command with no interpreter, flags, or path. Typed as printed it fails visibly because it is not an executable on PATH.
+- **Why deferred:** The same bare clause is word for word in 0.7.5 and fails visibly if typed as printed, like the deferred clear-default clause on the same line.
+- **Fix:** Give the full python3 -I -B path form for the resolve clause. Add a doc command test requiring that prefix for every activation.py invocation in INSTALL.md.
+
+### D54. Platform help text omits the .claude.json trigger (S4)
+
+- **Source:** `r8exh/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack.py:669`; `skills/context-stack/scripts/stack.py:3444`; `INSTALL.md:103`; `site/content/docs/context-stack.md:67`
+- **Problem:** The help text and the site docs options line say every host whose config dir or directory exists is used. Claude is also selected when only the .claude.json file exists. Nobody is led to a wrong write, because hosts can be isolated with an explicit platform.
+- **Why deferred:** The help text and the .claude.json host rule are identical in 0.7.5, so the mismatch predates 0.7.6.
+- **Fix:** Name both the .claude folder and the .claude.json file in the help text and the site docs line. Add a doc consistency test against the host selection rule.
+
+### D55. Context stack docs name only CI=true, not CI=1 (S4)
+
+- **Source:** `r8emx/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack_hosts.py:122-123`; `site/content/help/context-stack.md:106`; `skills/context-stack/SKILL.md:95`; `INSTALL.md:104`; `site/content/docs/context-stack.md:67`
+- **Problem:** The code accepts CI=1 as well as CI=true. Every user facing page names only true. Status prints the ci state as true, so nobody is misled into a wrong action.
+- **Why deferred:** 0.7.5 had the same accepting code and the same CI=true wording, so this predates 0.7.6.
+- **Fix:** State the rule as true or 1 in each of these docs. Add a doc consistency test against the accepting code.
+
+### D56. Migrate writes without the no TTY gate the docs promise (S4)
+
+- **Source:** `r8emx/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack.py:3195`; `skills/context-stack/SKILL.md:53`; `site/content/docs/context-stack.md:67`
+- **Problem:** The migrate command writes a legacy manifest with no TTY or yes gate. The generic no TTY sentence says a mutating command refuses without one. It writes only the stack own manifest.
+- **Why deferred:** 0.7.5 migrate also had no gate and the same generic sentence, so this predates 0.7.6.
+- **Fix:** Gate migrate like the other mutating commands, or narrow the generic sentence to the commands that refuse. Add a no TTY migrate test pinning the chosen behaviour and that no manifest is written without consent.
+
+### D57. Performance activation tests set HOME but not USERPROFILE (S4)
+
+- **Source:** `r8emx/F-C1c-2`
+- **Where:** `tests/test_performance_activation.py:36-44`; `skills/optimax/scripts/performance.py:1100`
+- **Problem:** The setUp sets only HOME in the child env and in os.environ. On Windows a lock file is left under the real profile. This is a static trace only.
+- **Why deferred:** The HOME only setUp is the same in 0.7.5, so the Windows lock file under the real profile predates 0.7.6, in the deferred Windows home family.
+- **Fix:** Set USERPROFILE to the fixture home alongside HOME in both places. Assert that both keys are set.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -1769,6 +1817,174 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `site/content/docs/testing-and-verification.md:73-77`; `tests/test_dispatch_guard.py:5394-5397`; `tests/test_dispatch_guard.py:5419`
 - **Problem:** The page says the skip reasons are the ones the test files give. The tools bullet names git, FIFO and `os.getuid`, but not the node skip. The dispatch guard tests skip the JavaScript cross-check at line 5419 when node is not available. A missing item in a skip list leads nobody to a wrong action.
 - **Fix:** Add the node not available reason to the tools bullet in the skip list. Extend the doc test for the skip section to require node.
+
+### L199. Platform guard walker misses deep base classes and crashes on attribute bases (S4)
+
+- **Source:** `r8e0/F-C1c-1`
+- **Where:** `tests/test_platform_guards.py:796-805`
+- **Problem:** The Name branch yields a base class without recursing into its bases, and the attribute branch passes a str where a class node is expected. The chain can miss UserSandbox and Sandbox, and base.Sandbox classes crash the walker. No current must-pass target reaches a skip through these gaps, so nothing goes unchecked today.
+- **Fix:** Recurse through Name bases and pass the class node, not its name, on the attribute branch. Add hierarchy tests for a deep Name chain and for a base.Sandbox class.
+
+### L200. Platform guard walker stops at four hops and misses setUp and module helper skips (S4)
+
+- **Source:** `r8e0/F-C1c-2`
+- **Where:** `tests/test_platform_guards.py:835-865`
+- **Problem:** The walker stops after four hops, adds setUp nodes without expanding them, and never searches module level helpers. A skip reached by any of those paths is missed. No current target setUp or module level helper contains a skip, so this is a latent test gap.
+- **Fix:** Follow calls until no new method is found, expand setUp and setUpClass, and include module level helpers in the search. Add synthetic must-pass targets with a deep chain, a setUp helper skip, and a module helper skip.
+
+### L201. Templates paragraph doc test compares only the last three sentences (S4)
+
+- **Source:** `r8e0/F-C3-1`
+- **Where:** `tests/test_doc_commands.py:4675-4677`; `tests/test_doc_commands.py:4695-4697`
+- **Problem:** The test compares only the last three sentences, although its comment says the paragraph is pinned whole. A broken fragment restored earlier in the paragraph still passes. This is a test weakness and changes no behaviour.
+- **Fix:** Compare every sentence in the paragraph, or assert that the broken fragment is absent anywhere in it. Add a case with the fragment inserted before the final sentences.
+
+### L202. Calculator says prepare never moves a track down, but perfect performance does (S4)
+
+- **Source:** `r8e0/F-C3-2`
+- **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:841-844`; `skills/optimax/scripts/ladder.py:851-853`
+- **Problem:** The sentence says prepare never moves a track down. Perfect performance moves a track down to a lower rung. The advice to list every supported rung and the refusal that names the current rung stay correct, so only the stated reason is wrong.
+- **Fix:** Qualify the reason to the case the sentence addresses, such as a current rung that is unavailable. Add a doc test pinning the qualified wording.
+
+### L203. Platform guard class decorator check misses needs and posix_only spellings (S4)
+
+- **Source:** `r8el/F-C1c-1`
+- **Where:** `tests/test_platform_guards.py:874-877`; `tests/test_platform_guards.py:886`
+- **Problem:** The class decorator check looks only for skip in the segment. It misses the needs_ and posix_only spellings that the method decorator check catches. No current must-pass class carries such a decorator, so no target can skip this way today.
+- **Fix:** Use the same decorator spellings in the class check as in the method check. Add a walker case with a class level needs_ or posix_only decorator.
+
+### L204. Spaced temporary path control relabels any skip as host cannot run (S4)
+
+- **Source:** `r8el/F-C1c-2`
+- **Where:** `tests/test_platform_guards.py:752-758`; `tests/test_platform_guards.py:760-772`
+- **Problem:** The control relabels any skip reason as host cannot run, although its comment promises only host limit reasons. No current spaced target is shown to skip for another reason, so nothing goes wrong today.
+- **Fix:** Inspect the skip reason and skip only for the named host limits. Add a control case whose reason is not a host limit and assert that it does not skip as host cannot run.
+
+### L205. Synthetic long root child envs set HOME but not USERPROFILE (S4)
+
+- **Source:** `r8el/F-C1c-3`
+- **Where:** `tests/test_performance_user.py:507-508`; `tests/test_performance_user.py:530-531`
+- **Problem:** Both new child envs override only HOME, not USERPROFILE. On Windows a lock file is left under the real profile. There is no POSIX failure.
+- **Fix:** Set USERPROFILE to the fixture directory alongside HOME in both envs. Assert that both keys are set.
+
+### L206. Platform guard walker recognises only the literal _hostcase spelling (S4)
+
+- **Source:** `r8emd/F-C1c-2`
+- **Where:** `tests/test_platform_guards.py:900`
+- **Problem:** The walker recognises only the literal _hostcase. attribute spelling. A bare imported helper or an aliased module name is ignored. No current must-pass target uses those spellings, so the gap is latent.
+- **Fix:** Resolve bare imports and import aliases for _hostcase helpers before checking the call. Add walker cases for the bare and aliased spellings.
+
+### L207. Calculator case 2 exactly tiers rule omits the revert exclusion (S4)
+
+- **Source:** `r8emd/F-C3-1`
+- **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:407-413`
+- **Problem:** The exactly the tiers whose full ladder they cover rule leaves out the revert exclusion in the case 2 offer check. A covered tier can be left out because its own track refuses a printed model. The next sentence qualifies the outcome, so nobody is led to a wrong action.
+- **Fix:** Qualify the rule to covering tiers whose own track does not refuse them. Add a doc and parity test with a covered but revert excluded tier.
+
+### L208. Retire message joins an empty host list with a double space (S4)
+
+- **Source:** `r8ehi/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack.py:3103-3104`
+- **Problem:** The new nothing to retire message joins the detected hosts without a guard. With no host detected it reads in the configuration with a double space. This is cosmetic and leads nobody to a wrong action.
+- **Fix:** Omit the host phrase or name a default configuration when no host was detected. Add a retire test against a home with no host directories asserting that no double space appears.
+
+### L209. Calculator controller error sentence overstates the nested helper hint (S4)
+
+- **Source:** `r8ehi/F-P4a2-2`
+- **Where:** `skills/optimax/references/calculator.md:87`; `skills/optimax/scripts/dispatch_guard.py:1725-1727`
+- **Problem:** The sentence says the deny names the off and doctor commands. The nested helper branch names only doctor and says to report to the lead. This is a wording gap and no wrong action follows.
+- **Fix:** Qualify the sentence so the nested helper case names doctor only. Add a doc test asserting that qualification.
+
+### L210. Ladder export tests write locks in the real profile on Windows (S4)
+
+- **Source:** `r8ehi/F-PXb-3`
+- **Where:** `tests/test_ladder.py:801-804`; `skills/optimax/scripts/performance.py:1100`
+- **Problem:** These in-process Engine writes patch neither HOME nor USERPROFILE. On Windows a lock file is left under the real profile. This is a static trace only.
+- **Fix:** Patch HOME and USERPROFILE to a temp home for these Engine writes. Assert that both keys are patched.
+
+### L211. Calculator refusal sentence omits the tier floor check that runs first (S4)
+
+- **Source:** `r8ehi/F-C3-1`
+- **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:806-808`; `skills/optimax/scripts/ladder.py:841-844`
+- **Problem:** The sentence says a list without the current rung or a higher one is refused and the refusal names that rung. The floor check runs first when no listed step reaches the tier floor. That happens only when the host supports no rung at the tier floor, and the refusal still explains the problem.
+- **Fix:** Qualify the sentence so the floor case is stated before the naming refusal. Add a doc test pinning the qualified sentence.
+
+### L212. Retired tier view set in case 1 wrongly excludes the tier in case 2 (S4)
+
+- **Source:** `r8exh/F-P1-1`
+- **Where:** `skills/optimax/scripts/performance.py:2040-2047`; `skills/optimax/scripts/ladder.py:259-260`; `skills/optimax/references/calculator.md:64`
+- **Problem:** A retired tier view set to None in case 1 is reused in case 2. That leaves out a tier that prepare would accept with every supported rung listed. No printed tier is refused by prepare, so only the offer is incomplete.
+- **Fix:** Rebuild the retired tier view for case 2 without the case 1 printed steps before applying the accept check. Add a parity test with a retired low tier asserting that case 2 offers it and prepare accepts it.
+
+### L213. Site follow-up summaries name only assessed helpers, not abandoned (S4)
+
+- **Source:** `r8exh/F-P4b-2`
+- **Where:** `site/content/help/limits.md:22`; `site/content/help/limits.md:34`; `site/content/docs/architecture.md:38`; `site/content/docs/index.md:20`; `site/content/help/what-is-optimax.md:68`; `site/content/docs/ledger-and-controller.md:105`
+- **Problem:** These new site lines say only assessed where the correct wording is assessed or abandoned. The correct action is the same in both cases, so this is wording only.
+- **Fix:** Say assessed or abandoned at each of these follow-up summaries. Add a doc test asserting that every site follow-up summary names abandoned beside assessed.
+
+### L214. Long path mkdir test calls only its own fake, not production code (S4)
+
+- **Source:** `r8exh/F-PXb-2`
+- **Where:** `tests/test_performance_user.py:547`; `tests/test_performance_user.py:563`
+- **Problem:** The test only calls the test-local fake it defines, so it can never fail on the production skip branch. What it covers is a test helper skip, not product behaviour, so nothing a user sees is wrong.
+- **Fix:** Drive the real long root path under the simulated long path host instead of calling the fake directly. Add a test that fails if the production winerror skip branch is removed.
+
+### L215. User template tests set no home for in-process Engine writes (S4)
+
+- **Source:** `r8exh/F-PXb-3`
+- **Where:** `tests/test_performance_user.py:569-570`; `skills/optimax/scripts/performance.py:1100`
+- **Problem:** This new test writes through Engine.set_enabled with no USERPROFILE redirect. On Windows a lock file is left under the real profile. No test fails.
+- **Fix:** Patch HOME and USERPROFILE to the fixture home for these Engine writes. Assert that both keys are patched.
+
+### L216. Calculator case 1 floor bracket omits the rung and revert check (S4)
+
+- **Source:** `r8exh/F-C3-1`
+- **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:346-349`
+- **Problem:** The case 1 bracket defines the offered tiers by a step at or above the tier floor alone. It leaves out the rung and revert check that can refuse such a tier. The later sentence covers the outcome, so nobody is misled.
+- **Fix:** Qualify the bracket to tiers those steps reach and whose own track accepts. Add a doc and parity test with a floor reached but rung excluded tier.
+
+### L217. Four hook enumerations in calculator and policy name only three hooks (S4)
+
+- **Source:** `r8emx/F-P4a2-1`
+- **Where:** `skills/optimax/references/calculator.md:259`; `skills/optimax/references/policy.md:160`; `hooks/hooks.json:30`
+- **Problem:** Both texts say the plugin ships four read-only hooks, then name only SessionStart, PreToolUse, and Stop. The fourth registered hook is UserPromptSubmit. This is wording only and leads to no wrong action.
+- **Fix:** Name UserPromptSubmit in both enumerations. Add a doc test asserting that each enumeration names all four hooks.
+
+### L218. Offer parity sweep never checks the templates printed by on (S4)
+
+- **Source:** `r8emx/F-PXb-2`
+- **Where:** `tests/test_performance_controller.py:3067`; `tests/test_performance_controller.py:3454`; `tests/test_performance_controller.py:3505`; `skills/optimax/scripts/performance.py:2886`
+- **Problem:** The limits list names on among the checked template printers. The parity sweep discards every set_enabled result and checks only the direct templates call and the guard example. Production is correct today because both call sites pass the same rows.
+- **Fix:** Assert the templates returned by on and set_enabled on shaped ledgers, in addition to the direct templates call and the guard. Add a shaped on parity test through the on result.
+
+### L219. Activation user command tests set HOME but not USERPROFILE (S4)
+
+- **Source:** `r8emx/F-PXb-3`
+- **Where:** `tests/test_activation_user.py:814`; `tests/test_activation_user.py:836-841`; `skills/optimax/scripts/activation.py:222`; `skills/optimax/scripts/activation.py:2115`
+- **Problem:** This new file sets HOME without USERPROFILE in the in-process patch and in the child envs. On Windows Path.home is not the fixture home, so the fixture home behaviour can pass untested. This is a static trace only.
+- **Fix:** Set USERPROFILE to the fixture home alongside HOME in both envs. Assert that both keys are set.
+
+### L220. Ladder docstring names a revert helper prepare never calls (S4)
+
+- **Source:** `r8emx/F-C1a-1`
+- **Where:** `skills/optimax/scripts/ladder.py:205`; `skills/optimax/scripts/performance.py:3056`; `skills/optimax/scripts/performance.py:3120`
+- **Problem:** The docstring names performance._refuse_model_revert as the refusal prepare uses. That helper has no caller, and prepare calls ladder.accept directly. This is a stale cross-reference with no behaviour change.
+- **Fix:** Point the docstring at the direct ladder.accept call that prepare makes. Add a doc anchor test asserting that every performance name referenced in ladder docstrings resolves to a called function.
+
+### L221. Platform guard walker misses skips in tearDown and cleanup callbacks (S4)
+
+- **Source:** `r8emx/F-C1c-1`
+- **Where:** `tests/test_platform_guards.py:860-864`
+- **Problem:** The reachable set adds only setUpClass and setUp nodes. A skip in tearDown, tearDownClass, a helper called only from tearDown, or an addCleanup callback escapes the walker. No must-pass class has a tearDown today, so this is latent and distinct from the setUp helper gap.
+- **Fix:** Add tearDown and tearDownClass nodes and expand callbacks registered with addCleanup. Add synthetic must-pass targets that skip in tearDown and in a cleanup callback.
+
+### L222. Calculator placeholder clause omits revert excluded covering tiers (S4)
+
+- **Source:** `r8emx/F-C3-1`
+- **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:407-416`
+- **Problem:** Placeholder models are printed whenever no case 2 tier passes the subset and accept checks, including when every covering tier is revert excluded. The sentence says placeholders appear only when the models cover none. Nothing printed is refused by prepare, so only the stated fallback condition is wrong.
+- **Fix:** Qualify the clause to placeholder models when no tier qualifies, for covering or revert excluded reasons. Add a doc and code test with covering models whose tiers are all revert excluded.
 
 ## Could do later (hardening and test coverage)
 
