@@ -217,6 +217,7 @@ HOST_QUOTING = (
     ("test_performance_controller", "TemplateTests",
      "test_status_prints_no_prepare_or_receipt_templates_for_a_recorded_legacy_session"),
     ("test_performance_user", "DashSessionCommandTests", "test_the_printed_commands_parse_with_performance_py"),
+    ("test_platform_guards", "StaticPlatformChecks", "test_printed_commands_returns_one_argv_per_printed_command"),
 )
 
 # --- context-stack tests that need a symlink, a POSIX shell child, POSIX permission bits or a POSIX quoting rule
@@ -2037,36 +2038,21 @@ class StaticPlatformChecks(unittest.TestCase):
         self.assertEqual(_hostcase.printed_commands(two)[1][-1], "alice")
         self.assertEqual(_hostcase.printed_commands("no commands here"), [])
 
+    SHLEX_EXEMPT = {
+        "test_activation_user.py": {"test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say", "test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user", "controller"},
+        "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths", "test_the_guard_never_starts_a_process_to_find_an_id"},
+        "test_identity.py": {"test_it_runs_exactly_one_global_config_read_from_the_home_directory", "test_no_home_means_no_command", "git_returns"},
+        "test_stack_probe.py": {"test_context_mode_wrapper_version_is_read_from_package_next_to_entry", "test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole"},
+        "test_ledger_sync.py": {"test_retry_classifier_ignores_hook_output_rejections_and_client_errors"},
+        "test_performance_user.py": {"check_printed_commands_parse_with_performance_py"},
+        "test_doc_commands.py": {"test_repo_wide_stack_command_contract"},
+        "test_stack_cli.py": {"write_exe", "test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
+    }
+
     def test_printed_commands_use_host_aware_shell_helpers(self):
         # These calls exercise POSIX shell fixtures, a POSIX-specific quote implementation,
         # documentation examples, or stack's separately tested rerun quoting.
-        exempt = {
-            "test_activation_user.py": {"test_nothing_is_resolved_and_no_process_starts_when_the_hook_has_nothing_to_say", "test_the_guard_form_never_starts_git", "test_git_is_still_consulted_for_matching_when_gh_names_a_user", "controller"},
-            "test_dispatch_guard.py": {"test_quote_helper_for_windows_paths", "test_the_guard_never_starts_a_process_to_find_an_id"},
-            "test_identity.py": {"test_it_runs_exactly_one_global_config_read_from_the_home_directory", "test_no_home_means_no_command", "git_returns"},
-            "test_stack_probe.py": {"test_context_mode_wrapper_version_is_read_from_package_next_to_entry", "test_p4b_r1_10_a_wrapper_entry_path_with_a_space_resolves_whole"},
-            "test_ledger_sync.py": {"test_retry_classifier_ignores_hook_output_rejections_and_client_errors"},
-            "test_performance_user.py": {"check_printed_commands_parse_with_performance_py"},
-            "test_doc_commands.py": {"test_repo_wide_stack_command_contract"},
-            "test_stack_cli.py": {"write_exe", "test_json_body_carries_the_requirement_and_the_rerun_command", "test_the_rerun_prefers_python313_then_312_then_311_found_on_path", "test_the_rerun_is_shell_quoted", "test_the_rerun_falls_back_to_python311_when_no_new_python_is_on_path", "test_the_toml_rerun_command_ignores_a_relative_path_entry"},
-        }
-        found = []
-        for path in sorted(HERE.glob("*.py")):
-            if path.name == "_hostcase.py":
-                continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
-                if function.name in exempt.get(path.name, set()):
-                    continue
-                for call in ast.walk(function):
-                    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-                        continue
-                    owner = call.func.value
-                    if (call.func.attr in ("quote", "split") and
-                        ((isinstance(owner, ast.Name) and owner.id == "shlex") or
-                         (isinstance(owner, ast.Attribute) and owner.attr == "shlex"))):
-                        found.append("%s:%d %s" % (path.name, call.lineno, function.name))
-        self.assertEqual([], found, "Use _hostcase for printed command expectations and parsing")
+        self.assertEqual([], self._shlex_ban_offenders(), "Use _hostcase for printed command expectations and parsing")
 
     def test_a_printed_command_is_not_compared_with_a_posix_only_quote(self):
         wanted = lambda s: re.search(r"assert(?:Not)?In\([^\n]*shlex\.quote\(", s) is not None
@@ -2081,6 +2067,145 @@ class StaticPlatformChecks(unittest.TestCase):
                 if "assertTrue(marker.exists()" not in source:
                     found.append("%s:%d %s.%s" % (path.name, node.lineno, cls, node.name))
         self.assertEqual([], found)
+
+
+    def _shlex_ban_offenders(self, files=None):
+        found = []
+        for path in sorted(HERE.glob("*.py")) if files is None else files:
+            if path.name == "_hostcase.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                if function.name in self.SHLEX_EXEMPT.get(path.name, set()):
+                    continue
+                for call in ast.walk(function):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                        owner = call.func.value
+                        if (call.func.attr in ("quote", "split", "join") and
+                            ((isinstance(owner, ast.Name) and owner.id == "shlex") or
+                             (isinstance(owner, ast.Attribute) and owner.attr == "shlex"))):
+                            found.append("%s:%d %s" % (path.name, call.lineno, function.name))
+                    if isinstance(call, ast.ImportFrom) and call.module == "shlex":
+                        found.append("%s:%d %s" % (path.name, call.lineno, function.name))
+        return found
+
+    def test_shlex_exemptions_still_hold_a_shlex_call(self):
+        stale = []
+        for path in sorted(HERE.glob("*.py")):
+            names = self.SHLEX_EXEMPT.get(path.name)
+            if not names:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            by_name = {}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    by_name.setdefault(node.name, []).append(node)
+            for name in sorted(names):
+                nodes = by_name.get(name, [])
+                holds = False
+                for function in nodes:
+                    for call in ast.walk(function):
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                            owner = call.func.value
+                            if call.func.attr in ("quote", "split", "join") and (
+                                    (isinstance(owner, ast.Name) and owner.id == "shlex") or
+                                    (isinstance(owner, ast.Attribute) and owner.attr == "shlex")):
+                                holds = True
+                        if isinstance(call, ast.ImportFrom) and call.module == "shlex":
+                            holds = True
+                if not holds:
+                    stale.append("%s:%s" % (path.name, name))
+        self.assertEqual([], stale, "Stale shlex exemptions (remove them): %s" % (stale,))
+
+    def test_shlex_ban_catches_join_and_from_import(self):
+        # Positive control: the expanded ban flags shlex.join and `from shlex import ...`.
+        with tempfile.TemporaryDirectory() as directory:
+            bad = Path(directory) / "test_bad.py"
+            bad.write_text("import shlex\n\n"
+                           "def check_a():\n    shlex.join(['x'])\n\n"
+                           "def check_b():\n    from shlex import quote\n    quote('x')\n",
+                           encoding="utf-8")
+            found = self._shlex_ban_offenders(files=[bad])
+            self.assertEqual(len(found), 2, found)
+
+    def test_no_fixed_dialect_command_is_parsed_as_host_dialect(self):
+        posix_word = re.compile(r"'[^'\n]*[ /][^'\n]*'")
+        found = []
+        for path in sorted(HERE.glob("*.py")):
+            if path.name == "_hostcase.py":
+                continue
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(path))
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                deco = " ".join(ast.get_source_segment(source, d) or "" for d in function.decorator_list)
+                if "posix_only" in deco or "needs_posix_shell" in deco:
+                    continue
+                body = ast.get_source_segment(source, function) or ""
+                has_host_call = False
+                for call in ast.walk(function):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                        if call.func.attr in ("split", "printed_commands") and isinstance(call.func.value, ast.Name) and call.func.value.id == "_hostcase":
+                            has_host_call = True
+                        if call.func.attr == "run_command":
+                            has_host_call = True
+                if not has_host_call:
+                    continue
+                if "is_windows" in body and "patch" in body:
+                    continue
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and posix_word.search(node.value):
+                        found.append("%s:%d %s" % (path.name, node.lineno, function.name))
+                    if isinstance(node, ast.Call) and any(k.arg == "windows" for k in node.keywords):
+                        found.append("%s:%d %s" % (path.name, node.lineno, function.name))
+                    if isinstance(node, ast.Call):
+                        segment = ast.get_source_segment(source, node) or ""
+                        if ("_WINDOWS" in segment or "sys.platform" in segment) and "patch" in segment:
+                            found.append("%s:%d %s" % (path.name, node.lineno, function.name))
+        self.assertEqual([], found, "Fixed-dialect text parsed as host dialect (pin is_windows or mark posix_only): %s" % (found,))
+
+    def test_hostcase_join_round_trips_hostile_words_on_both_dialects(self):
+        import _hostcase
+        self.assertTrue(hasattr(_hostcase, "join"), "_hostcase.join must exist")
+        hostile = ["plain", "a b", "a\tb", 'a"b', "trailing\\", 'a\\"b', "", "it's", "$HOME", "`cmd`", "back\\slash", "C:\\path\\"]
+        for windows, oracle in ((False, "posix"), (True, "windows")):
+            with mock.patch.object(_hostcase, "is_windows", return_value=windows):
+                joined = _hostcase.join(hostile)
+                if oracle == "posix":
+                    import shlex as _stdlib_shlex
+                    expected = _stdlib_shlex.split(joined)
+                else:
+                    self.assertEqual(hostile, _hostcase.split(joined))
+                    continue
+                self.assertEqual(hostile, expected)
+                self.assertEqual(hostile, _hostcase.split(joined))
+
+    def test_windows_split_matches_documented_c_runtime_examples(self):
+        import _hostcase
+        cases = [
+            ('"a b c" d e', ["a b c", "d", "e"]),
+            (r'"ab\"c" "\\" d', ['ab"c', "\\", "d"]),
+            (r'a\\\b d"e f"g h', [r"a\\\b", "de fg", "h"]),
+            (r'a\\\"b c d', ['a\\"b', "c", "d"]),
+            (r'a\\\\"b c" d e', [r"a\\b c", "d", "e"]),
+        ]
+        with mock.patch.object(_hostcase, "is_windows", return_value=True):
+            for text, expected in cases:
+                with self.subTest(text=text):
+                    self.assertEqual(expected, _hostcase.split(text))
+
+    def test_session_holder_targets_pass_on_a_windows_like_host_with_a_spaced_parent(self):
+        # W2: SessionHolderUserTests targets that build commands through controller()/run_command
+        # must pass under windows=True with a spaced temporary parent. The symlink target skips
+        # under the simulation (no symlinks can be made), so it is not required to pass here.
+        import test_activation_user as _sau
+        methods = [name for name in dir(_sau.SessionHolderUserTests) if name.startswith("test_")
+                   and name != "test_neither_holder_scan_follows_a_directory_or_ledger_link"]
+        with tempfile.TemporaryDirectory(prefix="spaced parent ") as parent:
+            with mock.patch.object(tempfile, "tempdir", parent):
+                for method in methods:
+                    with self.subTest(test=method):
+                        found = outcome(run_isolated("test_activation_user", "SessionHolderUserTests", method, windows=True))
+                        self.assertEqual(found, "passed", "%s on a Windows-like host with a spaced parent: %s" % (method, found))
 
 
 class CliBooleanAdviceScanTests(unittest.TestCase):
