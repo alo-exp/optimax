@@ -846,19 +846,19 @@ a, ai = r(); time.sleep(1); b, bi = r()
 print("%.1f" % (100.0 * (1 - (bi - ai) / max(1, b - a))))' 2>/dev/null || echo 0;;
   esac
 }
-cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, print the PICPUWIN average; 1 and no output when cpu.lock cannot be taken
+cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, set CPUAVG to the PICPUWIN average (runs in-process, no output); 1 when cpu.lock cannot be taken
   local f=$PISTATE/cpu.samples t last v
   mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock" || return 1; t=$(date +%s)
   last=$(tail -1 "$f" 2>/dev/null | cut -d' ' -f1); case $last in ''|*[!0-9]*) last=0;; esac
   if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
   [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
-  awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f"
+  CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f")
   ulk "$PISTATE/cpu.lock"
 }
 cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate); 2 when cpu.lock cannot be taken
-  local a g; a=$(cpu_avg); [ $? = 0 ] || return 2; CPUAVG=$a
+  local g; cpu_avg || return 2
   g=$(cat "$PISTATE/cpu.gate" 2>/dev/null); [ -n "$g" ] || g=open
-  if [ "$a" -ge "$PICPUHI" ]; then g=closed; elif [ "$a" -lt "$PICPULO" ]; then g=open; fi
+  if [ "$CPUAVG" -ge "$PICPUHI" ]; then g=closed; elif [ "$CPUAVG" -lt "$PICPULO" ]; then g=open; fi
   echo $g > "$PISTATE/cpu.gate.tmp.$$" && mv -f "$PISTATE/cpu.gate.tmp.$$" "$PISTATE/cpu.gate"
   [ $g = open ]
 }
