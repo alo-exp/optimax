@@ -5228,6 +5228,197 @@ for _sigtab_name in TERM XFSZ USR2; do
 done
 unset _sigtab_name _sigtab_phase_name
 
+t_signal_term_in_reexec_records_killed() {
+  # r5k cycle 1 (exha/F-P1-4): TERM during the python re-exec step must be
+  # recorded by a watcher started before the re-exec: .exit 137, .stop
+  # ended/killed/KILL naming the pirun pid, previous .exit 0 gone, no lock.
+  # A python3 shim parks only on the re-exec call (its -c text has execv);
+  # every other python3 call passes through to the real python3. The shim
+  # is exec'd by pirun, so its pid is the pirun pid; it clears any TERM
+  # trap and the test checks none is installed, then sends TERM to that
+  # recorded pid only and releases the park.
+  local o="$C/out" bg="" ppid="" rc=98 hit=0 seen=0 lockgone=0 i=0 realpy=""
+  realpy=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(/usr/bin/python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null);; esac
+  printf '0\n' > "$o.exit"
+  printf '%s\n' '{"state": "ended", "pid": 424242, "started": "t0", "ended": "t1", "exit": 0, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0}' > "$o.stop"
+  mkdir -p "$C/reexecbin"
+  cat > "$C/reexecbin/python3" <<EOSHIM
+#!/bin/bash
+set -u
+case "\$*" in
+  *execv*)
+    trap - TERM 2>/dev/null
+    trap -p TERM > "$C/reexec.trap" 2>/dev/null
+    echo \$\$ > "$C/reexec.pid"
+    : > "$C/reexec.hit"
+    _ri=0
+    while [ ! -e "$C/reexec.go" ] && [ \$_ri -lt 600 ]; do sleep 0.05; _ri=\$(( _ri+1 )); done
+    ;;
+esac
+exec "$realpy" "\$@"
+EOSHIM
+  chmod +x "$C/reexecbin/python3"
+  set -m
+  PATH="$C/reexecbin:$PATH" runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -e "$C/reexec.hit" ]; then hit=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(cat "$C/reexec.pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  echo "     reexec term: hit=$hit ppid=$ppid bg=$bg exit_at_park=$(cat $o.exit 2>/dev/null)"
+  check "reexec term: python re-exec step parked with pirun pid" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  check "reexec term: shim has no TERM trap (default action)" '[ -e "$C/reexec.trap" ] && [ ! -s "$C/reexec.trap" ]' "$o"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/reexec.go"
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 150 ] && [ -n "$ppid" ]; do
+    if [ "$(cat $o.exit 2>/dev/null)" = 137 ] && [ "$(field $o pid 2>/dev/null)" = "$ppid" ]; then seen=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  i=0
+  while [ $i -lt 100 ]; do [ ! -e "$o.lock" ] && { lockgone=1; break; }; sleep 0.2; i=$((i+1)); done
+  set +m
+  echo "     reexec term: rc=$rc seen=$seen lockgone=$lockgone ppid=$ppid exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null)"
+  check "reexec term: pirun died by TERM (rc 143)" '[ "$rc" = 143 ]' "$o"
+  check "reexec term: .exit 137 (watcher record, old 0 gone)" '[ "$seen" = 1 ] && [ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+  check "reexec term: .stop ended pid is pirun pid exit 137 killed KILL" '[ "$(field $o state)" = ended ] && [ "$(field $o pid)" = "$ppid" ] && [ "$(field $o exit)" = 137 ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = KILL ]' "$o"
+  check "reexec term: .exit and .stop agree" '[ "$(cat $o.exit 2>/dev/null)" = "$(field $o exit)" ] && [ -n "$(field $o exit)" ]' "$o"
+  check "reexec term: no lock dir remains" '[ "$lockgone" = 1 ] && [ ! -e "$o.lock" ]' "$o"
+}
+
+t_reexec_single_lock_single_watcher() {
+  # r5k cycle 2: pass 2 must not take the lock again, must not start a
+  # second watcher and must not clear again. A python3 shim logs each
+  # `watch` verb call (with its STARTED argument) and passes through to
+  # the real python3. A normal fake-pi run must show exactly one watch
+  # call, end 0 with .exit/.stop agreeing, no lock left, and the .stop
+  # started value equal to the value the watcher was given (STARTED
+  # carried across the re-exec). Characterization on HEAD: a single
+  # watch call and agreeing records already hold there, so the watcher
+  # count alone is not red; STARTED equality is what the carry fixes.
+  local rc=0 i=0 nwatch=0 wstarted="" dstarted="" realpy=""
+  realpy=
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(/usr/bin/python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null);; esac
+  mkdir -p "$C/watchbin"
+  cat > "$C/watchbin/python3" <<EOSHIM
+#!/bin/bash
+set -u
+case "\${5:-}" in
+  watch)
+    printf '%s\n' "\${8:-}" >> "$C/watchcalls.log"
+    ;;
+esac
+exec "$realpy" "\$@"
+EOSHIM
+  chmod +x "$C/watchbin/python3"
+  PATH="$C/watchbin:$PATH" runp --prompt finish >"$C/run.log" 2>&1; rc=$?
+  nwatch=0; [ -f "$C/watchcalls.log" ] && nwatch=$(wc -l < "$C/watchcalls.log" | tr -d ' ')
+  wstarted=""; [ -f "$C/watchcalls.log" ] && wstarted=$(head -1 "$C/watchcalls.log")
+  dstarted=$(field "$C/out" started 2>/dev/null)
+  i=0
+  while [ $i -lt 50 ] && [ -e "$C/out.lock" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     reexec single: rc=$rc nwatch=$nwatch wstarted=$wstarted dstarted=$dstarted exit=$(cat $C/out.exit 2>/dev/null) stop=$(cat $C/out.stop 2>/dev/null)"
+  check "reexec single: run ends 0 finished" '[ "$rc" = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
+  check "reexec single: exactly one watcher started" '[ "$nwatch" = 1 ]' "$C/out"
+  check "reexec single: .stop started equals watcher STARTED (carried across re-exec)" '[ -n "$wstarted" ] && [ "$wstarted" = "$dstarted" ]' "$C/out"
+  check "reexec single: .exit and .stop agree 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
+  check "reexec single: no lock left" '[ ! -e "$C/out.lock" ]' "$C/out"
+  check "reexec single: no PIRUN_STARTED leak to pi" '[ ! -s "$FAKELOG.reexec" ] || ! grep -q PIRUN_STARTED "$FAKELOG.reexec" 2>/dev/null' "$C/out"
+}
+
+t_reexec_signal_before_exec_not_lost() {
+  # r5k cycle 3: a TERM caught by pass 1's deferred trap between the
+  # watcher call and the exec must not be lost by the exec. Deterministic
+  # park: a BASH_ENV DEBUG hook parks the shell at the `unset
+  # _paths_slots...` command, which runs after the lock pid write, the
+  # synchronous watcher call and the .paths write, and before the
+  # re-exec. The hook is installed only for pass 1 (PIRUN_REEXEC unset);
+  # pass 2 has PIRUN_REEXEC=1 and does not park. The carried signal is
+  # replayed in pass 2 (sig_replay), so the run ends 143 killed TERM
+  # through fin, .exit/.stop agree, pi never starts, no lock left.
+  # New-path coverage: on HEAD the park command does not exist (the
+  # re-exec precedes it), so the hook never fires there.
+  local o="$C/out" bg="" ppid="" rc=98 hit=0 i=0
+  rm -f "$FAKELOG" "$FAKELOG.all"
+  cat > "$C/beforeexec.hook" <<EOSH
+_bepark() {
+  [ "\${PIRUN_REEXEC:-}" = 1 ] && return
+  case "\$BASH_COMMAND" in
+    "unset _paths_slots _paths_state _paths_holds"*)
+      mkdir "$C/beforeexec.once" 2>/dev/null || return
+      echo \$\$ > "$C/beforeexec.pid"
+      : > "$C/beforeexec.hit"
+      _bi=0
+      while [ ! -e "$C/beforeexec.go" ] && [ \$_bi -lt 600 ]; do sleep 0.05; _bi=\$(( _bi+1 )); done
+      ;;
+  esac
+}
+trap _bepark DEBUG
+EOSH
+  export BASH_ENV="$C/beforeexec.hook"
+  set -m
+  runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  i=0
+  while [ $i -lt 100 ]; do
+    if [ -e "$C/beforeexec.hit" ]; then hit=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(cat "$C/beforeexec.pid" 2>/dev/null)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  echo "     before exec: hit=$hit ppid=$ppid bg=$bg lockpid=$(cat $o.lock/pid 2>/dev/null)"
+  check "before exec: pass 1 parked after watcher, before re-exec" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  check "before exec: lock pid is the parked pirun pid" '[ "$(cat $o.lock/pid 2>/dev/null)" = "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/beforeexec.go"
+  if _wait_bg "$bg" 150; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=99; fi
+  i=0
+  while [ $i -lt 100 ]; do [ ! -e "$o.lock" ] && break; sleep 0.2; i=$((i+1)); done
+  set +m
+  unset BASH_ENV
+  echo "     before exec: rc=$rc exit=$(cat $o.exit 2>/dev/null) stop=$(cat $o.stop 2>/dev/null) fakelog=$([ -f "$FAKELOG.all" ] && echo yes || echo no)"
+  check "before exec: run ends 143 (carried TERM replayed)" '[ "$rc" = 143 ]' "$o"
+  check "before exec: .exit 143" '[ "$(cat $o.exit 2>/dev/null)" = 143 ]' "$o"
+  check "before exec: .stop ended exit 143 killed TERM pid is pirun pid" '[ "$(field $o state)" = ended ] && [ "$(field $o exit)" = 143 ] && [ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = TERM ] && [ "$(field $o pid)" = "$ppid" ]' "$o"
+  check "before exec: .exit and .stop agree" '[ "$(cat $o.exit 2>/dev/null)" = "$(field $o exit)" ] && [ -n "$(field $o exit)" ]' "$o"
+  check "before exec: pi never started (no fake pi log)" '[ ! -e "$FAKELOG.all" ] && [ ! -e "$FAKELOG" ]' "$o"
+  check "before exec: no lock left" '[ ! -e "$o.lock" ]' "$o"
+}
+
+t_doc_reexec_after_lock_watcher() {
+  # r5k cycle 4 (docs), style of t_doc_reexec_signal_rule: the header
+  # (lines 1-120) and README say the lock and the watcher are taken
+  # before the re-exec, so a signal during the re-exec is recorded as
+  # 137 killed KILL and the old record is cleared.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hdr rtext
+  [ -f "$readme" ] || { check "doc reexec order: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc reexec order: pirun.sh exists" 'false' ""; return; }
+  hdr=$(sed -n '1,120p' "$pirun" | sed 's/^# //' | tr '\n' ' ')
+  rtext=$(cat "$readme")
+  check "doc reexec order: header says lock before re-exec" 'printf "%s" "$hdr" | grep -qiE "lock[^.]*before[^.]*re-exec|before the re-exec[^.]*lock"' ""
+  check "doc reexec order: header says watcher before re-exec" 'printf "%s" "$hdr" | grep -qiE "watcher[^.]*before[^.]*re-exec|before the re-exec[^.]*watcher"' ""
+  check "doc reexec order: header says signal during re-exec recorded 137 killed KILL" 'printf "%s" "$hdr" | grep -qiE "during the re-exec[^.]*137[^.]*killed[^.]*KILL|during the python[^.]*137[^.]*killed[^.]*KILL"' ""
+  check "doc reexec order: header says old record cleared before re-exec" 'printf "%s" "$hdr" | grep -qiE "old record[^.]*cleared[^.]*re-exec|clears?[^.]*old[^.]*before[^.]*re-exec"' ""
+  check "doc reexec order: README says lock before re-exec" 'printf "%s" "$rtext" | grep -qiE "lock[^.]*before[^.]*re-exec|before the re-exec[^.]*lock"' ""
+  check "doc reexec order: README says watcher before re-exec" 'printf "%s" "$rtext" | grep -qiE "watcher[^.]*before[^.]*re-exec|before the re-exec[^.]*watcher"' ""
+  check "doc reexec order: README says signal during re-exec recorded 137 killed KILL" 'printf "%s" "$rtext" | grep -qiE "during the re-exec[^.]*137[^.]*killed[^.]*KILL|during the python[^.]*137[^.]*killed[^.]*KILL"' ""
+  check "doc reexec order: README says old record cleared before re-exec" 'printf "%s" "$rtext" | grep -qiE "old record[^.]*cleared[^.]*re-exec|clears?[^.]*old[^.]*before[^.]*re-exec"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
