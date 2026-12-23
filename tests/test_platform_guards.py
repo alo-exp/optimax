@@ -8,6 +8,7 @@ starts a child process or reads os.name at import time.
 """
 import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 import ast
+import builtins
 import importlib
 import os
 from pathlib import Path
@@ -585,16 +586,86 @@ def child_dialect_findings(filename, source, allowed=None):
     Two offences, read only through the AST (never a substring of the body):
     - a parse pinned to POSIX (the `_posix_words` shape): `is_windows` patched to False around `_hostcase.split`,
       unless the function pins the product side too (a `windows=` keyword or a win32/nt/_WINDOWS patch);
-    - in a function that reads a product child's output (`cli`, `ok`, `run_guard`, `denial`, `stop_reason`,
-      `block`, the in-process `_decide`, or `subprocess` naming SCRIPT/GUARD/PERFORMANCE), a string constant with a
+    - in a function that reads a product child's output, a string constant with a
       --root/--user/--session/--session-id/--parent-thread/--run-id flag followed by an unquoted literal value
       (a `%s`/`{}` hole filled by `_hostcase.quote`/`expected_root`/`child_split` is not literal), unless the
       function itself branches on the child's dialect (it calls `child_split`/`child_is_windows`; a helper that does
       is not enough, since the literal is still in this function). A Windows-skip decorator (`posix_only`, `needs_posix_shell`) takes a function out of scope.
-    `allowed` maps (file, function) to a reason (default `_CHILD_DIALECT_ALLOWED`)."""
+    Reach. A function reads child output when it calls a reader (`cli`, `ok`, `run_guard`, `denial`, `stop_reason`,
+    `block`, the in-process `_decide`), or `subprocess.run`/`Popen`/`check_output` whatever the first argument is
+    (a literal list, a name, an attribute or a call), or `subprocess.check_call`/`call` naming SCRIPT/GUARD/PERFORMANCE.
+    In-scope status then spreads from such a function to every same-file function that calls it, transitively, through
+    `self`-calls (the enclosing class's methods and its same-file ancestors'), module-level helpers and nested helpers.
+    A call target the scan cannot resolve (a bare name that is no same-file function, import, builtin or module-level
+    alias, a name bound to a variable, a subscript or call used as the callable, or a reader-named method on a
+    computed receiver) likewise puts its caller in scope: unreachable evidence fails closed. Other attribute calls
+    resolve through the same graph (or not at all); they are never in scope by themselves, since the receiver's type
+    is not evidence that the child ran. `allowed` maps (file, function) to a reason (default `_CHILD_DIALECT_ALLOWED`)."""
     allowed = _CHILD_DIALECT_ALLOWED if allowed is None else allowed
     tree = ast.parse(source, filename=filename)
-    functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    # Same-file call graph. `functions` keeps walk order for a stable report; class membership and
+    # same-file bases resolve `self`/`super()` calls without guessing across files.
+    functions = []
+    func_class = {}
+    class_by_name = {}
+
+    def visit(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                class_by_name.setdefault(child.name, []).append(child)
+                visit(child, stack + (child,))
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.append(child)
+                func_class[id(child)] = stack[-1] if stack else None
+                visit(child, stack)
+            else:
+                visit(child, stack)
+
+    visit(tree, ())
+
+    def ancestors(class_node):
+        seen = []
+        seen_ids = set()
+
+        def bases_of(node):
+            found = []
+            for base in node.bases:
+                name = base.attr if isinstance(base, ast.Attribute) else (base.id if isinstance(base, ast.Name) else None)
+                if name:
+                    found.extend(class_by_name.get(name, []))
+            return found
+
+        frontier = bases_of(class_node) if class_node is not None else []
+        while frontier:
+            following = []
+            for candidate in frontier:
+                if id(candidate) in seen_ids:
+                    continue
+                seen_ids.add(id(candidate))
+                seen.append(candidate)
+                following.extend(bases_of(candidate))
+            frontier = following
+        return seen
+
+    ancestor_ids = {}
+
+    def inherited_ids(class_node):
+        if class_node is None:
+            return set()
+        if id(class_node) not in ancestor_ids:
+            ancestor_ids[id(class_node)] = {id(item) for item in ancestors(class_node)}
+        return ancestor_ids[id(class_node)]
+
+    methods = {}
+    module_functions = {}
+    all_by_name = {}
+    for function in functions:
+        all_by_name.setdefault(function.name, []).append(function)
+        owner = func_class[id(function)]
+        if owner is None:
+            module_functions.setdefault(function.name, []).append(function)
+        else:
+            methods.setdefault((id(owner), function.name), []).append(function)
     skipped = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -605,6 +676,134 @@ def child_dialect_findings(filename, source, allowed=None):
                 skipped.update(id(item) for item in ast.walk(node))
     calls_of = {id(f): [n for n in ast.walk(f) if isinstance(n, ast.Call)] for f in functions}
     branching = {id(f) for f in functions if any(_child_call_name(c) in _CHILD_BRANCHES for c in calls_of[id(f)])}
+    imported = set()
+    assigned = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add((alias.asname or alias.name).split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imported.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for part in ast.walk(target):
+                    if isinstance(part, ast.Name):
+                        assigned.add(part.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            assigned.add(node.target.id)
+
+    def local_names(function):
+        names = set()
+        arguments = function.args
+        for argument in list(arguments.posonlyargs) + list(arguments.args) + list(arguments.kwonlyargs):
+            names.add(argument.arg)
+        if arguments.vararg:
+            names.add(arguments.vararg.arg)
+        if arguments.kwarg:
+            names.add(arguments.kwarg.arg)
+        for node in ast.walk(function):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                names.add(node.id)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not function:
+                names.add(node.name)
+        return names
+
+    def self_names(function):
+        names = {"self", "cls"}
+        positional = list(function.args.posonlyargs) + list(function.args.args)
+        if positional:
+            names.add(positional[0].arg)
+        return names
+
+    def resolve(call, function, locals_):
+        # Same-file callees one call edge away. An empty result means "no same-file target found";
+        # `unresolvable` below decides, separately, whether that empty result fails closed.
+        target = call.func
+        owner = func_class[id(function)]
+        if isinstance(target, ast.Name):
+            if target.id in locals_:
+                return []
+            found = list(module_functions.get(target.id, []))
+            for candidate in all_by_name.get(target.id, []):
+                if func_class[id(candidate)] is None and candidate not in found:
+                    found.append(candidate)
+            return found
+        if isinstance(target, ast.Attribute):
+            if isinstance(target.value, ast.Name) and target.value.id in self_names(function):
+                if owner is None:
+                    return list(all_by_name.get(target.attr, []))
+                found = list(methods.get((id(owner), target.attr), []))
+                for ancestor_id in inherited_ids(owner):
+                    found.extend(methods.get((ancestor_id, target.attr), []))
+                return found
+            if (isinstance(target.value, ast.Call) and isinstance(target.value.func, ast.Name)
+                    and target.value.func.id == "super" and owner is not None):
+                found = []
+                for ancestor_id in inherited_ids(owner):
+                    found.extend(methods.get((ancestor_id, target.attr), []))
+                return found
+        return []
+
+    def unresolvable(call, function, locals_):
+        # Fail closed only where the target is a bare name the file does not bind to a same-file
+        # function, an import, a builtin or a module-level alias, or where the callable itself is
+        # computed (a variable, a subscript, a call result). A plain attribute call is resolved by
+        # name through the graph above and never seeds scope on its own: the receiver's type is
+        # not evidence that the in-process printer ran. A `super()` receiver resolves to the
+        # same-file ancestors above.
+        target = call.func
+        if isinstance(target, ast.Name):
+            if target.id in locals_:
+                return True
+            return (target.id not in module_functions and target.id not in imported
+                    and target.id not in assigned and target.id not in dir(builtins))
+        if isinstance(target, ast.Attribute):
+            if isinstance(target.value, (ast.Subscript, ast.Call)):
+                if (isinstance(target.value, ast.Call) and isinstance(target.value.func, ast.Name)
+                        and target.value.func.id == "super"):
+                    return False
+                # A computed receiver (`make().cli()`) whose method carries a reader name cannot be
+                # cleared; a chained ordinary call (`text.replace(...)`, `w[3].endswith(...)`) is not
+                # evidence the child ran, so it never seeds scope by itself.
+                return target.attr in _CHILD_READERS
+            return False
+        return isinstance(target, (ast.Subscript, ast.Call))
+
+    seeds = set()
+    callees = {id(f): set() for f in functions}
+    for function in functions:
+        locals_ = local_names(function)
+        for call in calls_of[id(function)]:
+            for target in resolve(call, function, locals_):
+                if target is not function:
+                    callees[id(function)].add(id(target))
+            subprocess_call = (isinstance(call.func, ast.Attribute)
+                               and isinstance(call.func.value, ast.Name) and call.func.value.id == "subprocess")
+            if _child_call_name(call) in _CHILD_READERS:
+                seeds.add(id(function))
+            elif subprocess_call and call.func.attr in ("run", "Popen", "check_output"):
+                seeds.add(id(function))
+            elif (subprocess_call and call.func.attr in ("check_call", "call")
+                    and any(isinstance(n, ast.Name) and n.id in _CHILD_SCRIPTS for n in ast.walk(call))):
+                seeds.add(id(function))
+            if unresolvable(call, function, locals_):
+                seeds.add(id(function))
+    # Spread in-scope the way the docstring promises: from a child-reading helper to its callers.
+    callers = {id(f): set() for f in functions}
+    for caller_id, targets in callees.items():
+        for target_id in targets:
+            callers[target_id].add(caller_id)
+    in_scope = set(seeds)
+    frontier = list(seeds)
+    while frontier:
+        following = []
+        for target_id in frontier:
+            for caller_id in callers.get(target_id, ()):
+                if caller_id not in in_scope:
+                    in_scope.add(caller_id)
+                    following.append(caller_id)
+        frontier = following
     found = []
     for function in functions:
         if id(function) in skipped or (filename, function.name) in allowed:
@@ -619,11 +818,7 @@ def child_dialect_findings(filename, source, allowed=None):
                         for k in c.keywords)]
         if pins and not product_pinned and any(_hostcase_call(c, ("split",)) for c in calls):
             found.extend("%s:%d %s" % (filename, c.lineno, function.name) for c in pins)
-        reads = any(_child_call_name(c) in _CHILD_READERS for c in calls) or any(
-            isinstance(c.func, ast.Attribute) and c.func.attr in ("run", "Popen", "check_output", "check_call", "call")
-            and isinstance(c.func.value, ast.Name) and c.func.value.id == "subprocess"
-            and any(isinstance(n, ast.Name) and n.id in _CHILD_SCRIPTS for n in ast.walk(c)) for c in calls)
-        if not reads or id(function) in branching:
+        if id(function) not in in_scope or id(function) in branching:
             continue
         nodes = list(ast.walk(function))
         parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
@@ -641,6 +836,7 @@ def child_dialect_findings(filename, source, allowed=None):
                 found.append("%s:%d %s" % (filename, node.lineno, function.name))
                 break
     return found
+
 
 class PrintedPathScanTests(unittest.TestCase):
     r"""No printed-command pattern may find a path word by its characters.
@@ -2445,7 +2641,7 @@ class StaticPlatformChecks(unittest.TestCase):
         )
         self.assertEqual(child_dialect_findings("test_synth.py", opaque, allowed={}),
                          ["test_synth.py:4 test_unresolvable", "test_synth.py:7 test_variable",
-                          "test_synth.py:12 test_via_opaque_helper"])
+                          "test_synth.py:11 test_via_opaque_helper"])
 
     def test_dialect_mix_scan_flags_string_patch_targets_and_paths_with_n(self):
         synth = (
