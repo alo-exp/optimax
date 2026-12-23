@@ -265,6 +265,59 @@ def fixture_hazards(source):
     return hazards
 
 
+class PrintedPathScanTests(unittest.TestCase):
+    r"""No printed-command pattern may find a path word by its characters.
+
+    A quoted path with a space is one shell word, so `\S`, `[^ ]` or `[^\s]` right after a
+    path-bearing flag, or right before an escaped file name, stops at the space inside it.
+    Parse the words instead (`_hostcase.split` / `_hostcase.printed_commands`) or match the
+    exact quoted word (`_hostcase.quote` / `_hostcase.expected_root`).
+    """
+
+    def violations(self, filename, source):
+        helper = globals().get("printed_path_findings")
+        self.assertIsNotNone(helper, "printed_path_findings must exist next to PrintedRootScanTests")
+        return helper(filename, source)
+
+    def test_scan_rejects_a_weak_path_match(self):
+        bad = (
+            'self.assertRegex(text, r"performance\\.py --root \\S+ --session sess-123 status")',
+            'self.assertRegex(text, r"--root (\\S+)")',
+            'self.assertRegex(text, r"--root [^\\s]+ --home [^ ]+")',
+            'self.assertRegex(text, r"--projects-dir=\\S+")',
+            'self.assertRegex(text, r"--gateway-log (\\S+)")',
+            'self.assertRegex(text, r"python3 -I -B \\S*activation\\.py clear-default")',
+            'self.assertRegex(text, r"\\S*[\\w.-]+\\.py")',
+            're.findall(r"--session-file \\S+", text)',
+            're.search(r"--home \\S+", text)',
+            'pattern = re.compile(r"--project \\S+")',
+        )
+        for snippet in bad:
+            with self.subTest(snippet=snippet):
+                self.assertTrue(self.violations("example.py", "def t(self):\n    %s\n" % snippet), snippet)
+
+    def test_scan_ignores_a_weak_match_for_a_non_path_flag(self):
+        good = (
+            'self.assertNotRegex(text, r"--user \\S+ --session sess-123 status")',
+            're.sub(r" --since \\S+$", "", line)',
+            'self.assertRegex(text, r"--session \\S+ --platform \\S+")',
+            'self.assertRegex(text, r"--scope \\S+ --task-name \\S+")',
+            're.compile(r"python3((?:\\s+-[A-Za-z]+)*)\\s+(-m\\s+unittest|(?:\\S*/)?build_release\\.py)")',
+            're.compile(r\'python3((?:\\s+-\\w+)*)\\s+"?[^\\s"]*/scripts/[\\w.-]+\\.py\\b\')',
+            'self.assertRegex(text, r"--project-root <project-root>")',
+            'self.assertNotRegex(text, re.escape("--root ") + r"\\S+")',
+        )
+        for snippet in good:
+            with self.subTest(snippet=snippet):
+                self.assertEqual(self.violations("example.py", "def t(self):\n    %s\n" % snippet), [], snippet)
+
+    def test_regex_constants_do_not_match_a_path_by_its_characters(self):
+        violations = []
+        for path in sorted(HERE.glob("test_*.py")):
+            violations.extend(self.violations(path.name, path.read_text(encoding="utf-8")))
+        self.assertEqual(violations, [])
+
+
 class PrintedRootScanTests(unittest.TestCase):
     def test_printed_command_assertions_use_expected_root(self):
         # Reviewed exceptions are keyed by file and line, with a reason.
