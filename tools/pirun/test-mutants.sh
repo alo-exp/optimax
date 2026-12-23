@@ -124,6 +124,13 @@ check "mutant gate: second killer failing still KILLED" 'grep -q "^KILLED good-s
 grc=$(run_gate "${ROOT:?}/g-mixed.out" "${gdir:?}/good-killed.patch" "${gdir:?}/good-survived.patch" "${gdir:?}/badpatch.patch")
 check "mutant gate: mixed run summary counts" 'grep -qx "killed=1 bad=1 survived=1" "${ROOT:?}/g-mixed.out"'
 check "mutant gate: mixed run exits non-zero" '[ "$grc" != 0 ]'
+# --- A: relative patch paths resolve against the caller cwd, not the gate copy ---
+grc=$(cd "${ROOT:?}" && perl -e 'alarm 20; exec @ARGV' "$GATE" --tests "$FAKE" patches/good-killed.patch >"${ROOT:?}/g-rel.out" 2>&1; echo $?)
+check "mutant gate: relative patch path gives same verdict as absolute (KILLED)" 'grep -q "^KILLED good-killed.patch" "${ROOT:?}/g-rel.out"'
+check "mutant gate: relative patch path exits 0" '[ "$grc" = 0 ]'
+grc=$(cd "${ROOT:?}" && perl -e 'alarm 20; exec @ARGV' "$GATE" --tests "$FAKE" patches/no-such.patch >"${ROOT:?}/g-rel-missing.out" 2>&1; echo $?)
+check "mutant gate: missing relative patch is BADPATCH" 'grep -q "^BADPATCH no-such.patch" "${ROOT:?}/g-rel-missing.out" && [ "$grc" != 0 ]'
+
 check "mutant gate: never mentions test-pirun" '! grep -q "test-pirun" "${ROOT:?}/g-killed.out"'
 
 echo "pass=$pass fail=$fail"
