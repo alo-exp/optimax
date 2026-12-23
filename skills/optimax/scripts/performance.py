@@ -4053,7 +4053,7 @@ def _stray_ledger(directory, user, primary=None):
                 Engine._row_key(old) == Engine._row_key(new) for old, new in zip(rows, ours)):
             return None
     return dict(path=str(path), pending_runs=pending,
-                hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % directory)
+                hint="not migrated; to assess runs recorded there rerun with --exact-root --root %s" % _shell_word(directory))
 
 
 def _unknown_run_text(root, given, user, verb="assess", run_id=None, base=None):
@@ -4070,8 +4070,8 @@ def _unknown_run_text(root, given, user, verb="assess", run_id=None, base=None):
     if stray is not None:
         pending = "?" if stray["pending_runs"] is None else stray["pending_runs"]
         return ("%s; a ledger left at %s holds %s pending run(s): to %s runs recorded there rerun with "
-                "--exact-root --root %s" % (text, stray["path"], pending, verb, given))
-    return "%s; if the run was recorded under %s, rerun with --exact-root --root %s" % (text, given, given)
+                "--exact-root --root %s" % (text, stray["path"], pending, verb, _shell_word(given)))
+    return "%s; if the run was recorded under %s, rerun with --exact-root --root %s" % (text, given, _shell_word(given))
 
 
 def _command_root(argument, command, exact):

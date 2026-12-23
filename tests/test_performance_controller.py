@@ -256,7 +256,7 @@ class RootNormalisationTests(ControllerCase):
         self.assertEqual(len(done.stderr.strip().splitlines()), 1)
         self.assertIn("unknown run_id", done.stderr)
         self.assertIn(str(self.ledger(sub, "u1")), done.stderr)
-        self.assertIn("--exact-root --root %s" % sub, done.stderr)
+        self.assertIn("--exact-root --root " + performance._shell_word(sub), done.stderr)
         self.assertIn(str(repo), done.stderr)
 
     def test_abandon_from_a_subdirectory_names_the_stray_ledger_and_exact_root(self):
@@ -269,7 +269,7 @@ class RootNormalisationTests(ControllerCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(len(done.stderr.strip().splitlines()), 1)
         self.assertIn("not in this ledger", done.stderr)
-        self.assertIn("--exact-root --root %s" % sub, done.stderr)
+        self.assertIn("--exact-root --root " + performance._shell_word(sub), done.stderr)
         self.assertIn(str(self.ledger(sub, "u1")), done.stderr)
         self.assertIn(str(repo), done.stderr)
         self.assertNotIn("another project", done.stderr)
@@ -297,7 +297,7 @@ class RootNormalisationTests(ControllerCase):
         self.assertIn("is not in this ledger", text)
         self.assertIn("the owner check could not finish", text)
         self.assertIn(str(self.ledger(sub, "u1")), text)
-        self.assertIn("--exact-root --root %s" % sub, text)
+        self.assertIn("--exact-root --root " + performance._shell_word(sub), text)
         self.assertNotIn("another project", text)
 
     def test_unknown_run_from_a_subdirectory_without_a_stray_ledger_still_names_exact_root(self):
