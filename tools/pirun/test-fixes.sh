@@ -752,6 +752,7 @@ t_doc_exit_matches_records() {
   [ -f "$readme" ] || { check "doc exit matches: readme exists" 'false' ""; return; }
   check "doc exit matches: .exit, stop exit and pirun exit always agree" 'grep -qiE "\\.exit.*always agree|always agree" "$readme"' ""
   check "doc exit matches: also when a signal arrives while the report is written" 'grep -qiE "signal arrives while the report|while the report is being written" "$readme"' ""
+  check "doc exit matches: killed by fault or KILL has no own exit code, watcher writes 137" 'grep -qiE "no exit code of its own" "$readme" && grep -qiE "fault[^.]*137|137[^.]*fault" "$readme"' ""
 }
 
 t_report_runs_before_exit_written() {
@@ -1100,15 +1101,17 @@ t_signal_timing_other_signals_recorded() {
 }
 
 t_doc_signals_trapped() {
-  local readme=$HERE/README.md pirun=$HERE/pirun.sh sig rline hline missing=""
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh sig rline hline missing="" term=""
+  term=$(sed -n 's/^SIGTAB_TERM="\([^"]*\)".*/\1/p' "$pirun" | head -1)
+  [ -n "$term" ] || term="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
   rline=$(grep "are trapped" "$readme" 2>/dev/null | head -1)
   hline=$(grep "are trapped" "$pirun" 2>/dev/null | head -1)
-  for sig in TERM INT HUP QUIT USR1 USR2 ALRM PIPE; do
+  for sig in $term; do
     printf '%s' "$rline" | grep -qw -- "$sig" || missing="$missing readme:$sig"
     printf '%s' "$hline" | grep -qw -- "$sig" || missing="$missing header:$sig"
   done
-  check "doc signals: README paragraph names all eight trapped" '[ -n "$rline" ] && ! printf "%s" "$missing" | grep -q "readme:"' ""
-  check "doc signals: pirun.sh header names all eight trapped" '[ -n "$hline" ] && ! printf "%s" "$missing" | grep -q "header:"' ""
+  check "doc signals: README paragraph names exactly the trapped group" '[ -n "$rline" ] && ! printf "%s" "$missing" | grep -q "readme:"' ""
+  check "doc signals: pirun.sh header names exactly the trapped group" '[ -n "$hline" ] && ! printf "%s" "$missing" | grep -q "header:"' ""
   [ -n "$missing" ] && echo "     missing:$missing"
   return 0
 }
@@ -3081,9 +3084,11 @@ t_doc_ignored_signals_stay_ignored() {
 }
 
 t_doc_reexec_signal_rule() {
-  local readme=$HERE/README.md pirun=$HERE/pirun.sh rtext htext
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rtext htext fault="" sig
   [ -f "$readme" ] || { check "doc reexec rule: readme exists" 'false' ""; return; }
   [ -f "$pirun" ] || { check "doc reexec rule: pirun.sh exists" 'false' ""; return; }
+  fault=$(sed -n 's/^SIGTAB_FAULT="\([^"]*\)".*/\1/p' "$pirun" | head -1)
+  [ -n "$fault" ] || fault="ILL TRAP EMT FPE BUS SEGV SYS"
   rtext=$(grep "are written on every ending" "$readme" | head -1)
   htext=$(sed -n '1,30p' "$pirun" | tr '\n' ' ')
   check "doc reexec rule: README says INT and QUIT handled even when ignored at start" 'printf "%s" "$rtext" | grep -qiE "INT[^.]*QUIT[^.]*handled[^.]*ignor"' ""
@@ -3092,8 +3097,14 @@ t_doc_reexec_signal_rule() {
   check "doc reexec rule: header says PIPE and XFSZ reset to default" 'printf "%s" "$htext" | grep -qiE "PIPE[^.]*XFSZ[^.]*reset[^.]*default"' ""
   check "doc reexec rule: README says other ignored signals stay ignored" 'printf "%s" "$rtext" | grep -qiE "other signal[^.]*ignored[^.]*stays ignored"' ""
   check "doc reexec rule: header says other ignored signals stay ignored" 'printf "%s" "$htext" | grep -qiE "other signal[^.]*ignored[^.]*stays ignored"' ""
-  check "doc reexec rule: README says XFSZ not trapped recorded 137 killed KILL by watcher" 'printf "%s" "$rtext" | grep -qiE "XFSZ[^.]*not trapped[^.]*watcher[^.]*137[^.]*killed[^.]*KILL"' ""
-  check "doc reexec rule: header says XFSZ not trapped recorded 137 killed KILL by watcher" 'printf "%s" "$htext" | grep -qiE "XFSZ[^.]*not trapped[^.]*watcher[^.]*137[^.]*killed[^.]*KILL"' ""
+  for sig in $fault; do
+    check "doc reexec rule: README says $sig takes default action" 'printf "%s" "$rtext" | grep -qw -- "$sig"' ""
+    check "doc reexec rule: header says $sig takes default action" 'printf "%s" "$htext" | grep -qw -- "$sig"' ""
+  done
+  check "doc reexec rule: README says fault signals are recorded 137 killed KILL by watcher" 'printf "%s" "$rtext" | grep -qiE "default action[^.]*137[^.]*killed[^.]*KILL|137[^.]*killed[^.]*KILL[^.]*default action"' ""
+  check "doc reexec rule: header says fault signals are recorded 137 killed KILL by watcher" 'printf "%s" "$htext" | grep -qiE "default action[^.]*137[^.]*killed[^.]*KILL|137[^.]*killed[^.]*KILL[^.]*default action"' ""
+  check "doc reexec rule: README says stop and discard groups take default action" 'printf "%s" "$rtext" | grep -qiE "TSTP[^.]*TTIN[^.]*TTOU[^.]*default action|default action[^.]*TSTP[^.]*TTIN[^.]*TTOU"' ""
+  check "doc reexec rule: header says stop and discard groups take default action" 'printf "%s" "$htext" | grep -qiE "TSTP[^.]*TTIN[^.]*TTOU[^.]*default action|default action[^.]*TSTP[^.]*TTIN[^.]*TTOU"' ""
   check "doc reexec rule: README does not say ignore state cannot be learned" '! printf "%s" "$rtext" | grep -qi "cannot be learned"' ""
   check "doc reexec rule: header does not say ignore state cannot be learned" '! printf "%s" "$htext" | grep -qi "cannot be learned"' ""
   check "doc reexec rule: README does not say signal other than INT stays ignored" '! printf "%s" "$rtext" | grep -qi "signal other than INT"' ""
@@ -3911,6 +3922,260 @@ t_testlib_clean_holds() {
   check "clean holds: two lines fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
   rm -f "${PIHOLDS:?}/codex_m1"
 }
+
+# --- sigtab (r5c cycle 1): fault signals are not trapped; the watcher records them ---
+_sigtab_run() {  # _sigtab_run NAME MODE
+  local sig=$1 mode=$2 o=$C/out_$1 bg ppid childpid rc i gone
+  set -m
+  runp --out "$o" --prompt slow >"$C/run_$sig.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(field "$o" child)
+    [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigtab $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -"$sig" "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$o.exit" ]; do sleep 0.2; i=$((i+1)); done
+  gone=0
+  i=0
+  while [ $i -lt 75 ]; do
+    if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     sigtab $sig: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) reason=$(field "$o" reason) signal=$(field "$o" signal) stop_exit=$(field "$o" exit) gone=$gone"
+  if [ "$mode" = fault ]; then
+    check "sigtab $sig: .exit 137" '[ "$(cat $o.exit 2>/dev/null)" = 137 ]' "$o"
+    check "sigtab $sig: .stop exit 137" '[ "$(field $o exit)" = 137 ]' "$o"
+    check "sigtab $sig: reason killed" '[ "$(field $o reason)" = killed ]' "$o"
+    check "sigtab $sig: signal KILL" '[ "$(field $o signal)" = KILL ]' "$o"
+  else
+    num=$(kill -l "$sig"); want=$((128+num))
+    check "sigtab $sig: .exit $want" '[ "$(cat $o.exit 2>/dev/null)" = "$want" ]' "$o"
+    check "sigtab $sig: pirun rc $want" '[ "$rc" = "$want" ]' "$o"
+    check "sigtab $sig: .stop exit equals .exit" '[ "$(field $o exit)" = "$(cat $o.exit 2>/dev/null)" ]' "$o"
+    check "sigtab $sig: reason killed" '[ "$(field $o reason)" = killed ]' "$o"
+    check "sigtab $sig: signal $sig" '[ "$(field $o signal)" = "$sig" ]' "$o"
+  fi
+  check "sigtab $sig: child gone within 15s" '[ "$gone" = 1 ]' "$o"
+  set +m
+}
+
+t_sigtab_no_trap_ignore() {
+  local bad=""
+  bad=$(grep -v '^[[:space:]]*#' "$HERE/pirun.sh" | grep -F "trap ''" || true)
+  bad="$bad$(grep -v '^[[:space:]]*#' "$HERE/pirun.sh" | grep -F 'trap ""' || true)"
+  check "sigtab no_trap_ignore: no trap-ignore in pirun.sh code" '[ -z "$bad" ]' ""
+  [ -n "$bad" ] && echo "     found: $bad"
+  return 0
+}
+
+t_sigtab_report_child_dispositions() {
+  local bg ppid childpid rc i bad="" sig
+  cat > "$C/extract.py" <<EOSEOF
+import subprocess, sys
+out = subprocess.run(["bash", "-c", "trap -p"], capture_output=True, text=True)
+open("$C/trapdump.txt", "w").write(out.stdout + out.stderr)
+print("report-done")
+EOSEOF
+  set -m
+  runp --out "$C/orep" --report "$C/extract.py" --prompt slow >"$C/runrep.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(field "$C/orep" child)
+    [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/orep" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigtab report child: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/orep"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ]; do
+    [ -e "$C/orep.exit" ] && [ -e "$C/trapdump.txt" ] && break
+    i=$((i+1)); sleep 0.2
+  done
+  i=0
+  while [ $i -lt 50 ] && [ ! -e "$C/trapdump.txt" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     sigtab report child: trapdump=$(cat "$C/trapdump.txt" 2>/dev/null | tr '\n' ';')"
+  for sig in HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 ILL TRAP EMT FPE BUS SEGV SYS TSTP TTIN TTOU URG CONT CHLD IO WINCH INFO KILL STOP; do
+    if printf '%s' "$(cat "$C/trapdump.txt" 2>/dev/null)" | grep -q "trap -- '' SIG$sig"; then bad="$bad $sig"; fi
+    if printf '%s' "$(cat "$C/trapdump.txt" 2>/dev/null)" | grep -q "trap -- '' $sig"; then bad="$bad $sig"; fi
+  done
+  check "sigtab report child: no table signal ignored in report child" '[ -z "$bad" ]' "$C/orep"
+  [ -n "$bad" ] && echo "     ignored:$bad"
+  check "sigtab report child: .exit 143" '[ "$(cat $C/orep.exit 2>/dev/null)" = 143 ]' "$C/orep"
+  set +m
+}
+
+t_sigtab_second_term_during_shutdown() {
+  local bg ppid childpid rc i
+  set -m
+  runp --out "$C/osecond" --prompt slowterm >"$C/runsecond.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(field "$C/osecond" child)
+    [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$C/osecond" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigtab second term: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/osecond"
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  sleep 1
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/osecond.exit" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     sigtab second term: rc=$rc exit=$(cat "$C/osecond.exit" 2>/dev/null) reason=$(field "$C/osecond" reason) signal=$(field "$C/osecond" signal)"
+  check "sigtab second term: .exit 143 once" '[ "$(cat $C/osecond.exit 2>/dev/null)" = 143 ]' "$C/osecond"
+  check "sigtab second term: pirun rc 143" '[ "$rc" = 143 ]' "$C/osecond"
+  check "sigtab second term: reason killed signal TERM" '[ "$(field $C/osecond reason)" = killed ] && [ "$(field $C/osecond signal)" = TERM ]' "$C/osecond"
+  set +m
+}
+
+_sigtab_passive() {  # _sigtab_passive NAME GROUP(stop|discard): signal during pi; run completes 0/finished
+  local sig=$1 grp=$2 o=$C/out_$1 bg ppid childpid rc i st seenT
+  set -m
+  runp --out "$o" --prompt slowfinish >"$C/run_$sig.log" 2>&1 &
+  bg=$!
+  echo "$bg" >> "$C/pids"
+  childpid=
+  i=0
+  while [ $i -lt 100 ]; do
+    childpid=$(field "$o" child)
+    [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  ppid=$(field "$o" pid)
+  [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  [ -n "$childpid" ] && echo "$childpid" >> "$C/pids"
+  check "sigtab $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -"$sig" "$ppid" 2>/dev/null
+  if [ "$grp" = stop ]; then
+    i=0; st=
+    while [ $i -lt 15 ]; do
+      st=$(ps -o stat= -p "$ppid" 2>/dev/null | tr -d ' ')
+      sleep 0.2; i=$((i+1))
+    done
+    echo "     sigtab $sig: stat=$st (informational; job control may mask T)"
+    kill -CONT "$ppid" 2>/dev/null
+  fi
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$o.exit" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     sigtab $sig: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) reason=$(field "$o" reason)"
+  check "sigtab $sig: .exit 0" '[ "$(cat $o.exit 2>/dev/null)" = 0 ]' "$o"
+  check "sigtab $sig: pirun rc 0" '[ "$rc" = 0 ]' "$o"
+  check "sigtab $sig: reason finished" '[ "$(field $o reason)" = finished ]' "$o"
+  set +m
+}
+
+_sigtab_phase() {  # _sigtab_phase NAME PHASE(slotwait|hold|report)
+  local sig=$1 phase=$2 num want o=$C/out_${sig}_$2 bg ppid rc i dummy
+  num=$(kill -l "$sig"); want=$((128+num))
+  set -m
+  if [ "$phase" = slotwait ]; then
+    PIHARDCAP=1 runp --out "$o" --retry-on '"finalError":"503' --tries 3 --backoff 3 --prompt flaky >"$C/run.log" 2>&1 &
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    i=0
+    while [ $i -lt 100 ] && ! grep -q "retry in" "$o.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$o" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    sleep 600 &
+    dummy=$!
+    echo "$dummy" >> "$C/pids"
+    if [ ! -e "$PISLOTS/s1" ]; then
+      mkdir "$PISLOTS/s1" 2>/dev/null
+      printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+      printf 'ember\n' > "$PISLOTS/s1/pool"
+    fi
+    i=0
+    while [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+  elif [ "$phase" = hold ]; then
+    PIHARDCAP=1 runp --out "$o" --hold-on ALL_TARGETS_SKIPPED --hold 3 --max-hold 60 --tries 3 --prompt cap >"$C/run.log" 2>&1 &
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    i=0
+    while [ $i -lt 100 ] && ! grep -q "hold until" "$o.model" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$o" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+    sleep 600 &
+    dummy=$!
+    echo "$dummy" >> "$C/pids"
+    if [ ! -e "$PISLOTS/s1" ]; then
+      mkdir "$PISLOTS/s1" 2>/dev/null
+      printf '%s\n' "$dummy" > "$PISLOTS/s1/pid"
+      printf 'ember\n' > "$PISLOTS/s1/pool"
+    fi
+    i=0
+    while [ $i -lt 15 ] && kill -0 "$ppid" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  else
+    cat > "$C/slow_${sig}.py" <<PYEOF2
+import time
+open("$C/rep_${sig}.started", "w").write("started\n")
+time.sleep(6)
+print("done")
+PYEOF2
+    runp --out "$o" --report "$C/slow_${sig}.py" --prompt finish >"$C/run.log" 2>&1 &
+    bg=$!
+    echo "$bg" >> "$C/pids"
+    i=0
+    while [ $i -lt 100 ] && [ ! -e "$C/rep_${sig}.started" ]; do sleep 0.2; i=$((i+1)); done
+    ppid=$(field "$o" pid)
+    [ -n "$ppid" ] && echo "$ppid" >> "$C/pids"
+  fi
+  check "sigtab $sig $phase: pirun pid seen" '[ -n "$ppid" ]' "$o"
+  [ -n "$ppid" ] && kill -"$sig" "$ppid" 2>/dev/null
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$o.exit" ]; do sleep 0.2; i=$((i+1)); done
+  echo "     sigtab $sig $phase: rc=$rc exit=$(cat "$o.exit" 2>/dev/null) reason=$(field "$o" reason) signal=$(field "$o" signal)"
+  check "sigtab $sig $phase: .exit $want" '[ "$(cat $o.exit 2>/dev/null)" = "$want" ]' "$o"
+  check "sigtab $sig $phase: pirun rc $want" '[ "$rc" = "$want" ]' "$o"
+  check "sigtab $sig $phase: .stop exit equals .exit" '[ "$(field $o exit)" = "$(cat $o.exit 2>/dev/null)" ]' "$o"
+  check "sigtab $sig $phase: reason killed signal $sig" '[ "$(field $o reason)" = killed ] && [ "$(field $o signal)" = "$sig" ]' "$o"
+  if [ -n "$dummy" ]; then kill "$dummy" 2>/dev/null; wait "$dummy" 2>/dev/null; rm -rf "$PISLOTS/s1"; fi
+  assert_clean "$o" "$want"
+  set +m
+}
+
+for _sigtab_name in ILL TRAP EMT FPE BUS SEGV SYS; do
+  eval "t_sigtab_${_sigtab_name}() { _sigtab_run ${_sigtab_name} fault; }"
+done
+for _sigtab_name in HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2; do
+  eval "t_sigtab_${_sigtab_name}() { _sigtab_run ${_sigtab_name} term; }"
+done
+for _sigtab_name in TSTP TTIN TTOU; do
+  eval "t_sigtab_${_sigtab_name}() { _sigtab_passive ${_sigtab_name} stop; }"
+done
+for _sigtab_name in URG CONT CHLD IO WINCH INFO; do
+  eval "t_sigtab_${_sigtab_name}() { _sigtab_passive ${_sigtab_name} discard; }"
+done
+for _sigtab_name in TERM XFSZ USR2; do
+  for _sigtab_phase_name in slotwait hold report; do
+    eval "t_sigtab_${_sigtab_name}_${_sigtab_phase_name}() { _sigtab_phase ${_sigtab_name} ${_sigtab_phase_name}; }"
+  done
+done
+unset _sigtab_name _sigtab_phase_name
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc

@@ -138,6 +138,8 @@ case $m in
   length) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}';;
   fail) echo boom >&2; exit 3;;
   slow) trap '[ -n "${FAKECOUNT:-}" ] && echo term >> $FAKECOUNT.sig; exit 143' TERM; echo '{"type":"tool_execution_start"}'; for i in $(seq 1 300); do sleep 0.2; done;;
+  slowterm) _st_n=0; trap '_st_n=$((_st_n+1)); [ -n "${FAKECOUNT:-}" ] && echo term$_st_n >> $FAKECOUNT.sig; [ $_st_n -lt 2 ] && return 0; exit 143' TERM; echo '{"type":"tool_execution_start"}'; for i in $(seq 1 300); do sleep 0.2; done;;
+  slowfinish) echo '{"type":"tool_execution_start"}'; sleep 3; echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   orphan) (sleep 1234) </dev/null >/dev/null 2>&1 & [ -n "${FAKECOUNT:-}" ] && echo $! > "$FAKECOUNT.orphan"; echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}';;
   slowpid) trap '[ -n "${FAKECOUNT:-}" ] && echo term >> $FAKECOUNT.sig; exit 143' TERM; [ -n "${FAKECOUNT:-}" ] && echo $$ > "$FAKECOUNT.pid"; echo '{"type":"tool_execution_start"}'; for i in $(seq 1 300); do sleep 0.2; done;;
   flaky) if [ $n = 1 ]; then echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1; fi
