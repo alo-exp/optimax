@@ -202,7 +202,7 @@ def model_revert(requested, current, history):
     """Whether `requested` reverts the family whose current id is `current` and whose
     earlier stored ids on this track are `history`: the requested id differs from the
     current one (spelling aside) and equals an earlier one. The one comparison
-    `prepare` refuses (performance._refuse_model_revert); the templates share it, so a
+    `prepare` refuses (through `ladder.accept`); the templates share it, so a
     tier is offered only when `prepare` with exactly the printed models would accept it."""
     if not isinstance(requested, str) or not isinstance(current, str):
         return False
