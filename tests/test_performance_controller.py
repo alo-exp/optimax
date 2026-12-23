@@ -6152,7 +6152,7 @@ class PrintedCommandOutputTests(ControllerCase):
         git(checkout, "worktree", "add", "-q", "-b", "side2", str(worktree))
         result = json.loads(self.cli(worktree, "u1", "s2", "sync").stdout)
         note = result["linked_worktree_note"]
-        tail = note.split("--root ", 1)[1]
+        tail = note.split("--root ", 1)[1].split(" (the primary checkout ", 1)[0]
         words = self._posix_words(tail)
         self.assertEqual(words[0], str(checkout))
 

@@ -875,8 +875,18 @@ def _network_failure(result, push=False):
                for line in (item.strip() for item in result.stderr.splitlines()))
 
 
-def _detail(text, limit=600):
-    return " ".join(str(text).split())[-limit:]
+_DETAIL_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _detail(text):
+    """One line of engine text, with nothing else changed.
+
+    Only the control characters are replaced (with a space): they are the ones
+    that cannot appear in a printed path (activation._PATH_TEXT), so a quoted
+    path word in the text survives whole -- double spaces, NBSP, U+0085,
+    U+2028 and U+2029 included -- and no length limit cuts inside a command.
+    """
+    return _DETAIL_CONTROL.sub(" ", str(text))
 
 
 def _git_diagnostic(text):
@@ -3784,11 +3794,7 @@ class Engine:
             return result
 
         if requested_root is not None:
-            # Not through refuse/_detail: _detail collapses whitespace, which would split a quoted path.
-            result.update(status="refused")
-            result["reasons"].append("root_not_primary_checkout")
-            result["detail"] = ROOT_NOT_PRIMARY % _shell_word(self.root)
-            return result
+            return refuse("root_not_primary_checkout", ROOT_NOT_PRIMARY % _shell_word(self.root))
         repo, why, detail = self._repository()
         if repo is None:
             return refuse(why, detail)
@@ -4399,7 +4405,7 @@ def main(argv=None):
     except (OSError, UnicodeError, ValueError, NotImplementedError, RuntimeError, csv.Error) as error:
         # RuntimeError includes RecursionError (a deeply nested ledger row or request) and the "could not
         # determine home directory" lookup failure.
-        print("error: " + " ".join((str(error) or type(error).__name__).splitlines()), file=sys.stderr)
+        print("error: " + _detail(str(error) or type(error).__name__), file=sys.stderr)
         return 1
     except TypeError:
         # Python's own text ("... missing 3 required positional arguments ...") means nothing to the user.
