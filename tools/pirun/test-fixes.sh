@@ -3828,7 +3828,7 @@ t_testlib_clean_catches() {
   _clean_fixture 6; pfx=$_clean_pfx; mkdir -p "$PISLOTS/s99"; printf '%s\n' "$dead" > "$PISLOTS/s99/pid"; printf 'codex_m1\n' > "$PISLOTS/s99/pool"
   _clean_capture "$pfx"; _clean_expect "slot and lock owners" "$pfx"
   rm -rf "${PISLOTS:?}/s99"
-  _clean_fixture 7; pfx=$_clean_pfx; mkdir -p "${PIHOLDS:?}"; printf '%s\n' "$dead" > "$PIHOLDS/codex_m1"
+  _clean_fixture 7; pfx=$_clean_pfx; mkdir -p "${PIHOLDS:?}"; printf 'abc\n' > "$PIHOLDS/codex_m1"
   _clean_capture "$pfx"; _clean_expect "holds" "$pfx"
   rm -f "${PIHOLDS:?}/codex_m1"
   _clean_fixture 8; pfx=$_clean_pfx
@@ -3876,6 +3876,40 @@ t_testlib_park_parent_dies() {
   while [ $i -lt 30 ]; do kill -0 "$spid" 2>/dev/null || { gone=1; break; }; sleep 0.1; i=$((i+1)); done
   check "park parent dies: shim gone within 3s" '[ "$gone" = 1 ]' "$C/o2"
   check "park parent dies: cpu.lock NOT created by shim" '[ ! -e "$PISTATE/cpu.lock" ]' "$C/o2"
+}
+
+t_testlib_clean_holds() {
+  local rc pfx _cp _cf _nf
+  runp --out "$C/base" --prompt finish >/dev/null 2>&1; rc=$?
+  check "clean holds: base run rc 0" '[ $rc = 0 ]' "$C/base"
+  mkdir -p "${PIHOLDS:?}"
+  printf '%s\n' "$(( $(date +%s) + 3600 ))" > "${PIHOLDS:?}/codex_m1"
+  _clean_capture "$C/base"
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
+  check "clean holds: live epoch hold passes" '[ "$_cp" = 7 ] && [ "$_cf" = 0 ]' "$C/base"
+  rm -f "${PIHOLDS:?}/codex_m1"
+  _clean_fixture 71; pfx=$_clean_pfx; printf 'abc\n' > "${PIHOLDS:?}/codex_m1"
+  _clean_capture "$pfx"
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
+  _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
+  check "clean holds: abc fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
+  rm -f "${PIHOLDS:?}/codex_m1"
+  _clean_fixture 72; pfx=$_clean_pfx; : > "${PIHOLDS:?}/codex_m1"
+  _clean_capture "$pfx"
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
+  _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
+  check "clean holds: empty fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
+  rm -f "${PIHOLDS:?}/codex_m1"
+  _clean_fixture 73; pfx=$_clean_pfx; printf '5\n6\n' > "${PIHOLDS:?}/codex_m1"
+  _clean_capture "$pfx"
+  _cp=$(awk '$1=="CLEANP"{print $2}' "$C/cap.txt" 2>/dev/null)
+  _cf=$(awk '$1=="CLEANP"{print $3}' "$C/cap.txt" 2>/dev/null)
+  _nf=$(grep -c '^FAIL clean:' "$C/cap.txt" 2>/dev/null)
+  check "clean holds: two lines fails" '[ "$_nf" = 1 ] && [ "$_cp" = 6 ] && [ "$_cf" = 1 ] && grep -q "^FAIL clean: holds" "$C/cap.txt"' "$pfx"
+  rm -f "${PIHOLDS:?}/codex_m1"
 }
 
 main() {
