@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 39 | 218 | 7 | 264 |
+| S4 Low | 39 | 226 | 7 | 272 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -1985,6 +1985,62 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `skills/optimax/references/calculator.md:64`; `skills/optimax/scripts/ladder.py:407-416`
 - **Problem:** Placeholder models are printed whenever no case 2 tier passes the subset and accept checks, including when every covering tier is revert excluded. The sentence says placeholders appear only when the models cover none. Nothing printed is refused by prepare, so only the stated fallback condition is wrong.
 - **Fix:** Qualify the clause to placeholder models when no tier qualifies, for covering or revert excluded reasons. Add a doc and code test with covering models whose tiers are all revert excluded.
+
+### L223. Status tracks omit a dropped family's current model id (S4)
+
+- **Source:** `r9el/F-C1a-1`
+- **Where:** `skills/optimax/scripts/performance.py:2130`; `skills/optimax/scripts/performance.py:1641`; `skills/optimax/scripts/performance.py:1673`; `skills/optimax/scripts/ladder.py:685-688`; `CHANGELOG.md:219`
+- **Problem:** Status prints the stored track and its stored `models` map. When a later row drops a family from that map, status shows no current id for that family. The revert refusal tells the user to pass the current id from status, but the refusal itself prints that id, so nobody is led to a wrong action.
+- **Fix:** Build the status `tracks` models from the `track_view` current ids when rows are available, not from the stored map alone. Add a dropped-family test asserting that every current id named by a refusal appears in status `tracks[].models`.
+
+### L224. Exact-root tests build the expected word with the quoter under test (S4)
+
+- **Source:** `r9el/F-C1a-2`
+- **Where:** `tests/test_performance_controller.py:262`; `tests/test_performance_controller.py:275`; `tests/test_performance_controller.py:303`; `skills/optimax/scripts/performance.py:4077-4078`
+- **Problem:** These tests build the expected `--exact-root --root` text with `performance._shell_word`, the same function that prints it. If that function returned the path raw, both sides would change together and the tests would still pass. A spaced-root test checks the printed root independently, so no broken behaviour goes uncaught.
+- **Fix:** Build the expected word independently of `_shell_word`, as the spaced-root test at `tests/test_performance_controller.py:321-349` does. Change these three assertions so a raw-returning quoter makes them fail.
+
+### L225. Spelling match misses a family dropped from the stored models map (S4)
+
+- **Source:** `r9ehi/F-P1-2`
+- **Where:** `skills/optimax/scripts/performance.py:3086`; `skills/optimax/scripts/performance.py:3012`; `skills/optimax/references/calculator.md:73`
+- **Problem:** `_known_model_ids` consults only the last stored models map. When a family was dropped from that map, a spelling variant of its current id is stored as given, with no `reported_model_ids`. This goes against the calculator rule that ids are matched to the stored spelling before storage. The replay shows no new epoch and no revert trip, so nobody is led to a wrong action.
+- **Fix:** Make `_known_model_ids` consult the `track_view` current ids, as `prepare` does at `performance.py:3012`, not only the last stored map. Add a dropped-family test with a spelling variant asserting the stored id is the current id and `reported_model_ids` names the variant.
+
+### L226. Platforms Codex follow-up lead clause omits abandoned runs (S4)
+
+- **Source:** `r9ehi/F-P4a2-1`
+- **Where:** `skills/optimax/references/platforms.md:78`; `skills/optimax/scripts/dispatch_guard.py:1408-1409`; `skills/optimax/scripts/dispatch_guard.py:1869-1870`
+- **Problem:** The lead clause names only an assessed run. The guard also denies an abandoned helper's follow-up and prints the abandoned text. The second clause covers the abandoned case, so this is wording only.
+- **Fix:** Say assessed or abandoned run in the lead clause at `platforms.md:78`. Add a doc test asserting that paragraph names abandoned beside assessed.
+
+### L227. Overlong hook fallback prints a bare performance.py command (S4)
+
+- **Source:** `r9emx/F-P2b-1`
+- **Where:** `skills/optimax/scripts/activation.py:1951`; `skills/optimax/scripts/activation.py:1818`; `skills/optimax/SKILL.md:129`
+- **Problem:** The overlong fallback text prints a bare `performance.py --root <project-root> --session <session> status` command, with placeholders and no `python3 -I -B` prefix or script path. It comes after an instruction to load the skill first, which says to run every script as `python3 -I -B`, so nobody is led to a wrong action.
+- **Fix:** Print the full `python3 -I -B` status command with a script path, as the other hook commands do. Extend the overlong-text test at `tests/test_activation_user.py:1799` to assert the fallback contains `python3 -I -B` and a script path.
+
+### L228. Platforms Codex hook list omits SessionStart as a registered hook (S4)
+
+- **Source:** `r9emx/F-P4a2-1`
+- **Where:** `skills/optimax/references/platforms.md:68`; `skills/optimax/references/platforms.md:82`; `hooks/hooks.json:4`
+- **Problem:** The paragraph lists three hooks the file registers: `PreToolUse`, `UserPromptSubmit` and `Stop`. It does not name `SessionStart` as registered, although the preceding sentence names `SessionStart` as a supported event. The same file says there are four hooks, so this is wording only.
+- **Fix:** Name `SessionStart` among the hooks the same file registers at `platforms.md:68`. Add a doc test asserting that paragraph states all four hooks are registered.
+
+### L229. Track view docstring says an invalid current gives an empty view (S4)
+
+- **Source:** `r9emx/F-C1a-1`
+- **Where:** `skills/optimax/scripts/ladder.py:565-567`; `skills/optimax/scripts/ladder.py:590-596`; `tests/test_ladder.py:838-842`
+- **Problem:** The docstring says a `current` that is not a mapping with a string `model_id` leaves the tier out with an empty view. The code instead falls back to the last scanned row with a string family and model id. The tests pin that fallback behaviour, so this is docstring only.
+- **Fix:** Reword the docstring sentence to describe the last scanned row fallback for an invalid `current`. Add a docstring assertion beside the fallback test pinning the corrected wording.
+
+### L230. Comments call _family_model_ids the shared track-view path (S4)
+
+- **Source:** `r9emx/F-C1a-2`
+- **Where:** `skills/optimax/scripts/performance.py:1990-1991`; `skills/optimax/scripts/dispatch_guard.py:787`; `skills/optimax/scripts/performance.py:2044`; `skills/optimax/scripts/performance.py:3012`; `tests/test_performance_controller.py:3529`
+- **Problem:** The comment and the guard docstring name `_family_model_ids` as the shared path. Production calls `track_view` directly in the templates and in `prepare`. The helper is called only from the test at line 3529, so this is a stale comment only.
+- **Fix:** Point both comments at the direct `track_view` calls production makes. Add a scan test that fails while either comment names `_family_model_ids` as the shared path.
 
 ## Could do later (hardening and test coverage)
 
