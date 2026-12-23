@@ -213,7 +213,15 @@ def model_revert(requested, current, history):
                for earlier in history or ())
 
 
-def _accept_prepareable(host, tier, models, steps, policy_version, view, current_step_marker):
+def tier_or_level_of(role, tier, advice_level):
+    """The (`accept` tier_or_level, floor) pair for `role`: the executor tier with
+    no explicit floor (`accept` derives it), or, for an Advisor, its null tier
+    with the level's advice floor (exactly as `prepare` calls `accept`)."""
+    return (tier, None) if role == "executor" else (None, ADVICE_FLOORS[advice_level])
+
+
+def _accept_prepareable(host, tier, models, steps, policy_version, view, current_step_marker,
+                        role="executor", advice_level=None):
     """Whether `ladder.accept` accepts this tier with exactly `models`/`steps`.
 
     The one acceptance rule the templates share with `prepare` (QA09-A3-
@@ -240,10 +248,11 @@ def _accept_prepareable(host, tier, models, steps, policy_version, view, current
       check, exactly as `prepare`; a live view's revert over every
       printed family runs first, then its rung from the current step).
     """
+    _tol, _floor = tier_or_level_of(role, tier, advice_level)
     if current_step_marker == "absent" and view == "absent":
         try:
-            accept(None, "executor", host, tier, models, list(steps),
-                   version=policy_version)
+            accept(None, role, host, _tol, models, list(steps),
+                   version=policy_version, advice_level=advice_level, floor=_floor)
         except (ValueError, KeyError, TypeError, IndexError):
             return False
         return True
@@ -259,8 +268,8 @@ def _accept_prepareable(host, tier, models, steps, policy_version, view, current
         # still goes through `accept` when a current step is present.
         if type(current_step_marker) is int:
             try:
-                accept((current_step_marker, {}, {}), "executor", host, tier, models,
-                       list(steps), version=policy_version)
+                accept((current_step_marker, {}, {}), role, host, _tol, models,
+                       list(steps), version=policy_version, advice_level=advice_level, floor=_floor)
             except (ValueError, KeyError, TypeError, IndexError):
                 return False
             return True
@@ -276,8 +285,8 @@ def _accept_prepareable(host, tier, models, steps, policy_version, view, current
         if current_step_marker == "absent":
             return True
         try:
-            accept(view, "executor", host, tier, models, list(steps),
-                   version=policy_version)
+            accept(view, role, host, _tol, models, list(steps),
+                   version=policy_version, advice_level=advice_level, floor=_floor)
         except (ValueError, KeyError, TypeError, IndexError):
             return False
         return True
@@ -294,15 +303,15 @@ def _accept_prepareable(host, tier, models, steps, policy_version, view, current
         # supported rung; the rung itself is never judged for
         # placeholder steps.
         try:
-            accept((live_step, current_ids, history), "executor", host, tier, models,
-                   list(range(len(track_ladder(policy_version, host, "executor", tier)))),
-                   version=policy_version)
+            accept((live_step, current_ids, history), role, host, _tol, models,
+                   list(range(len(track_ladder(policy_version, host, role, tier)))),
+                   version=policy_version, advice_level=advice_level, floor=_floor)
         except (ValueError, KeyError, TypeError, IndexError):
             return False
         return True
     try:
-        accept((live_step, current_ids, history), "executor", host, tier, models,
-               list(steps), version=policy_version)
+        accept((live_step, current_ids, history), role, host, _tol, models,
+               list(steps), version=policy_version, advice_level=advice_level, floor=_floor)
     except (ValueError, KeyError, TypeError, IndexError):
         return False
     return True
@@ -410,12 +419,18 @@ def executor_template(runs, platform=None, policy_version=POLICY_VERSION, curren
 _ADVISOR_TEMPLATE_LEVELS = ("medium", "high", "super_high")
 
 
-def _prepareable_advisor_levels(host, models, steps, policy_version):
+def _prepareable_advisor_levels(host, models, steps, policy_version, view="absent"):
     """The advice levels that `prepare` accepts with exactly these models and steps on
     `host` under `policy_version`, in that order: every step is an index into the
     Advisor ladder, the families at those steps are keys of `models` with nonempty
-    string ids, and the largest step reaches the level's floor (ADVICE_FLOORS).
-    An empty list when the printed models or steps are malformed or no level qualifies."""
+    string ids, the largest step reaches the level's floor (ADVICE_FLOORS), and --
+    when `view` is given -- `ladder.accept` on the Advisor track accepts the printed
+    models and steps for that level (case 1's rung, and its revert, included).
+    An empty list when the printed models or steps are malformed or no level qualifies.
+    `view` is the Advisor track view in `accept`'s form ((step, current_ids, history)
+    for a live track, ("retired", source) for a retired one, None when it cannot be
+    proved), or "absent" when the caller passed no view (run-only callers keep the
+    historical checks alone, routed through `accept` on a fresh track)."""
     if host not in ("claude", "codex") or not isinstance(models, dict):
         return []
     if not isinstance(steps, list) or not steps or any(type(step) is not int for step in steps):
@@ -430,26 +445,43 @@ def _prepareable_advisor_levels(host, models, steps, policy_version):
     # `prepare` validates every model value, not only those at a listed step.
     if not model_values_ok(models):
         return []
-    return [level for level in _ADVISOR_TEMPLATE_LEVELS if max(steps) >= ADVICE_FLOORS[level]]
+    return [level for level in _ADVISOR_TEMPLATE_LEVELS
+            if max(steps) >= ADVICE_FLOORS[level]
+            and _accept_prepareable(host, None, models, steps, policy_version, view,
+                                    "absent" if view == "absent" else (view[1].get("step") if isinstance(view, tuple) and len(view) == 2 and view[0] == "retired" and isinstance(view[1], dict) else (view[0] if isinstance(view, tuple) and view else 0)),
+                                    role="advisor", advice_level=level)]
 
 
-def advisor_template(runs, platform=None, policy_version=POLICY_VERSION):
+def advisor_template(runs, platform=None, policy_version=POLICY_VERSION, advisor_view="absent"):
     """The Advisor template's (models, available_steps, advice_level placeholder,
     complexity placeholder) for one platform.
 
     `runs` are this platform's Advisor runs, oldest first, each a mapping with
     `models`, `available_steps` and `policy_version` keys; `platform` selects the
     runs on that platform (already filtered runs pass None). Exactly the Advisor
-    mirror of `executor_template`, so the two rules cannot drift:
+    mirror of `executor_template`, so the two rules cannot drift. `advisor_view`,
+    when given, is the Advisor track's view in `accept`'s form -- `(step,
+    current_ids, history)` for a live track on this ledger, or `("retired",
+    source)` when the platform has only a retired Advisor track (None when the
+    track cannot be proved); cases 1 and 2 then offer a level only when
+    `ladder.accept` on that view accepts the printed models and steps, as
+    `prepare` refuses it otherwise (a retired view gets no revert check, exactly
+    as `prepare`, and case 2 never judges the rung for placeholder steps). A
+    level left out in case 1 is not offered with other complexities either: the
+    complexities are restricted to the offered levels, and when no level is
+    left the template falls through to case 2, then to case 3.
 
     1. If a current-policy Advisor run exists, the newest one's models and steps with
        exactly the advice levels (medium, high, super_high) those models and steps
        can prepare as printed, and `complexity` restricted to {low, medium} plus each
        of {high, super_high} that is an offered level (complexity maps to the advice
        floor). Steps are not None. If no level qualifies, fall through to case 2.
-    2. Otherwise the latest run's models, but only when they cover the full
-       current-policy (`policy_version`) Advisor ladder, with placeholder steps
-       (None) and all three levels (and all four complexities).
+    2. Otherwise the latest run's models, offering exactly the levels whose
+       printed models `accept` -- judged as printed, so the revert check runs
+       but the rung is not judged for placeholder steps -- when they cover the
+       full current-policy (`policy_version`) Advisor ladder, with placeholder
+       steps (None) and all complexities the offered levels reach. If no level
+       survives, fall through to case 3.
     3. If the latest models do not cover the full Advisor ladder (or there is no
        run, or the latest models are not a dict), placeholder models with all
        three levels, all four complexities and placeholder steps.
@@ -462,7 +494,7 @@ def advisor_template(runs, platform=None, policy_version=POLICY_VERSION):
             continue
         models, steps = run.get("models"), run.get("available_steps")
         host = platform if platform is not None else run.get("platform")
-        levels = _prepareable_advisor_levels(host, models, steps, policy_version)
+        levels = _prepareable_advisor_levels(host, models, steps, policy_version, advisor_view)
         if levels:
             complexities = ["low", "medium"] + [level for level in ("high", "super_high") if level in levels]
             return models, steps, "<%s>" % "|".join(levels), "<%s>" % "|".join(complexities)
@@ -473,7 +505,14 @@ def advisor_template(runs, platform=None, policy_version=POLICY_VERSION):
     if isinstance(models, dict) and host in ("claude", "codex") and model_values_ok(models):
         ladder = track_ladder(policy_version, host, "advisor")
         if {family for family, _effort in ladder} <= models.keys():
-            return models, None, "<medium|high|super_high>", "<low|medium|high|super_high>"
+            all_steps = list(range(len(ladder)))
+            levels = [level for level in _ADVISOR_TEMPLATE_LEVELS
+                      if _accept_prepareable(host, None, models, all_steps, policy_version,
+                                              advisor_view, "absent",
+                                              role="advisor", advice_level=level)]
+            if levels:
+                complexities = ["low", "medium"] + [level for level in ("high", "super_high") if level in levels]
+                return models, None, "<%s>" % "|".join(levels), "<%s>" % "|".join(complexities)
     return {"<family>": "<model id>"}, None, "<medium|high|super_high>", "<low|medium|high|super_high>"
 
 

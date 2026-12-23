@@ -1948,8 +1948,51 @@ class Engine:
             # Advisor-template rule (newest current Advisor run, else the latest run's
             # models only when they cover the full Advisor ladder, else placeholders),
             # so an older run's models are never prefilled for a level they cannot fill.
+            # The Advisor track view cases 1 and 2 judge against (QA10-A4-advisor,
+            # r7exh/F-C1a-1): (step, current ids, history over every family any row
+            # of the track ever stored) for a live track, ("retired", source) for a
+            # retired-only track (no revert check, exactly as `prepare`), or None
+            # when it cannot be proved -- so a printed model id the track already
+            # left leaves its level out, in case 2 as in case 1. Without `rows` no
+            # view is built (state-only callers keep the historical checks alone).
+            # `state`/`rows` here are the post-adoption copy `_templates` built when
+            # the ledger was unadopted, so a v6 track shows as retired, exactly as
+            # `prepare` sees it after adopting.
             advisor_runs = [run for run in runs if run["platform"] == platform and run["role"] == "advisor"]
-            models, steps, levels, complexities = advisor_template(advisor_runs, platform, POLICY_VERSION)
+            view = "absent"
+            if rows is not None and platform in ("claude", "codex"):
+                key = (platform, "advisor", None)
+                source = state.get("tracks", {}).get(key)
+                if source is not None:
+                    stored = source.get("models") if isinstance(source.get("models"), dict) else {}
+                    families = set(stored)
+                    if isinstance(source.get("family"), str):
+                        families.add(source["family"])
+                    for _row in rows:
+                        if _row["event_type"] not in ("transition", "launch"):
+                            continue
+                        _data = _row["data"]
+                        if (_data.get("platform"), _data.get("role"), _data.get("tier")) != (platform, "advisor", None):
+                            continue
+                        _stored = _data.get("models")
+                        if isinstance(_stored, dict):
+                            families.update(_stored)
+                        if isinstance(_data.get("family"), str):
+                            families.add(_data["family"])
+                    current_ids, history = {}, {}
+                    for family in families:
+                        ids = _family_model_ids(rows, source, family)
+                        if not ids:
+                            continue
+                        history[family] = ids
+                        current_ids[family] = (source.get("model_id") if family == source.get("family")
+                                               and isinstance(source.get("model_id"), str) else ids[-1])
+                    view = (source.get("step"), current_ids, history)
+                elif state.get("retired", {}).get(key) is not None:
+                    view = ("retired", state["retired"][key])
+                else:
+                    view = "absent"
+            models, steps, levels, complexities = advisor_template(advisor_runs, platform, POLICY_VERSION, view)
             return (_json(models), (_json(steps) if steps is not None else unknown_steps),
                     levels, complexities)
 
