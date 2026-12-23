@@ -837,7 +837,11 @@ def recommend(request, *, ledger_replay=False):
     if current not in supported:
         higher = [step for step in supported if step > current]
         if not higher:
-            raise ValueError("current rung unavailable and no supported higher rung")
+            current_family, current_effort = ladder[current]
+            raise ValueError("current rung unavailable and no supported higher rung: "
+                             f"current rung {current} ({current_family} {current_effort}) unavailable; "
+                             f"include rung {current} or higher in available_steps "
+                             "if the host supports it")
         selected, reason = higher[0], "context_floor_raised" if current < floor else "capability_fallback"
     elif average is None:
         reason = "insufficient_evidence"
