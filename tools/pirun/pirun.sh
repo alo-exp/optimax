@@ -14,9 +14,10 @@
 #   PREFIX.report.md     python3 EXTRACT.py PREFIX.events.jsonl, when --report is given (also after a kill;
 #                        no report.md when the run failed before pi started (usage or launch failure);
 #                        .exit and .stop are still written)
-#   PREFIX.stop          JSON: state running|ended, pid, started, ended, exit, reason, signal, tries,
-#                        holds, held_secs, last_event, last_stop_reason, final_error
-#   PREFIX.exit          the exit code, written last, so its presence means everything else is in place
+#   PREFIX.stop          JSON: state running|ending|ended, pid, started, ended, exit, reason, signal, tries,
+#                        holds, held_secs, last_event, last_stop_reason, final_error, report_error
+#   PREFIX.exit          the exit code, written last, so its presence means everything else is in place;
+#                        ending can last up to the report bound; .exit, written last, is the signal that the record is final
 #   PREFIX.paths       absolute PISLOTS/PISTATE/PIHOLDS for this run, left in place after the run
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
@@ -61,7 +62,8 @@
 # Admission (live rule, owner 2026-12-16: no core-count cap; sustained CPU use and the model pool decide):
 #   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS, checked under one Mac-wide lock.
 #   Pools: the model's quota pool is pool_of(MODEL): "omniroute/" is dropped, the Ember aliases (ember-1.1-free,
-#   muse-code/muse-ember*) share pool "ember", PIPOOLS (a file of "GLOB POOL" lines) can add more; else the model
+#   *muse-ember*, and any muse-code/ model whose name contains ember) share pool "ember", PIPOOLS (a file of
+#   "GLOB POOL" lines) can add more; else the model
 #   with non [A-Za-z0-9._-] as "_". Holds (PIHOLDS/<pool>) and limits are per pool.
 #   Per-pool AIMD-t (state PISTATE/pools/<pool>: "cap last_increase last_error last_seen"): a pool starts at
 #   PIPOOLSTART (default 3) runs at once, gains 1 per PIPOOLSTEP (default 300) s while it has a running lane and no

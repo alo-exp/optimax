@@ -1,0 +1,12 @@
+# killer: t_doc_usage_block_report_error
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -15,7 +15,7 @@
+ #                        no report.md when the run failed before pi started (usage or launch failure);
+ #                        .exit and .stop are still written)
+ #   PREFIX.stop          JSON: state running|ending|ended, pid, started, ended, exit, reason, signal, tries,
+-#                        holds, held_secs, last_event, last_stop_reason, final_error, report_error
++#                        holds, held_secs, last_event, last_stop_reason, final_error
+ #   PREFIX.exit          the exit code, written last, so its presence means everything else is in place;
+ #                        ending can last up to the report bound; .exit, written last, is the signal that the record is final
+ #   PREFIX.paths       absolute PISLOTS/PISTATE/PIHOLDS for this run, left in place after the run

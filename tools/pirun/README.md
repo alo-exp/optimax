@@ -64,7 +64,7 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 `.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written. The exception is a pirun killed by a fault signal or by `KILL`: it has no exit code of its own, and the watcher writes 137 instead.
 
 
-The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. With `report_error`, `report.md` holds what the extract printed before it stopped. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`. While a hold is open it also has `hold_start` (epoch seconds) and `hold_cap` (seconds); when no hold is open both are `null`. The ended record has neither `hold_start` nor `hold_cap`.
+The `.stop` record is JSON. Fields: `state` (`running`, `ending` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. With `report_error`, `report.md` holds what the extract printed before it stopped. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. Apart from that between-tries case, the reason and the `last_*`/`final_error` fields are decided by the LAST try (an empty last try after an earlier try wrote events ends as a launch failure, no report); this is distinct from the ends-between-tries rule above. A running record also has `try`, `child` and `slot`. While a hold is open it also has `hold_start` (epoch seconds) and `hold_cap` (seconds); when no hold is open both are `null`. The ended record has neither `hold_start` nor `hold_cap`. While `ending`, the finalizer releases the slot and writes the report; it can last up to the report bound, and `.exit`, written last, is the signal that the record is final.
 
 ## Stop reasons
 
@@ -92,7 +92,7 @@ The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `star
 | 75 | Hold budget exhausted (`quota-exhausted` or `capacity-exhausted`). The piheavy queue also uses 75. |
 | 65 | Launch failed (`sandbox-exec` bad profile), with no events written. |
 | 71 | Launch failed (`sandbox-exec` nested or denied), with no events written. |
-| 99 | Never reported by `pirun`. The spawned wrapper exits 99 without starting pi when its parent `pirun` is already gone; the watcher then writes 137 for that run. |
+| 99 | Never made by `pirun` itself. The spawned wrapper exits 99 without starting pi when its parent `pirun` is already gone; the watcher then writes 137 for that run. A pi exit 99 passes through like any other code (reason `error`, or the stop-reason map when pi wrote a stop reason). |
 | 124 | Timeout. |
 | 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created, or a lock that cannot be taken at all because its dir cannot be made), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
 | 126 | Launch failed (the command exists but cannot run). |
@@ -107,7 +107,7 @@ Admission is per model pool, decided by the CPU gate. `PICAP` is ignored. `pirun
 
 An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together, checked under one Mac-wide lock. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
 
-Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `muse-code/muse-ember*`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
+Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `*muse-ember*`, and any `muse-code/` model whose name contains `ember`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
 
 Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOOLSTART` (default 3) runs at once. It gains 1 per `PIPOOLSTEP` (default 300) seconds while it has a running lane and no recent error. The most is `PIPOOLMAX` (default 12). A `--retry-on` error halves the limit, to at least 1. A hold freezes growth. A pool unused for `PIPOOLIDLE` (default 3600) seconds starts again at `PIPOOLSTART`. A wait for room logs `pool wait <pool> cap=<n>` in `PREFIX.model`. When the pool's lock cannot be taken after an error, the limit is not changed and `pool state not updated: cannot take lock <dir> <time>` is logged in `PREFIX.model`; the run goes on.
 
