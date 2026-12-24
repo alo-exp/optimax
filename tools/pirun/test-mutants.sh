@@ -88,6 +88,10 @@ case "${1:-}" in
     echo "$!" > "${PIRUN_DECOY_LEAKPID:?}.tmp" && mv "${PIRUN_DECOY_LEAKPID:?}.tmp" "${PIRUN_DECOY_LEAKPID:?}"
     _gi=0; while [ ! -e "${PIRUN_DECOY_GO:?}" ] && [ "$_gi" -lt 300 ]; do sleep 0.1; _gi=$((_gi+1)); done
     echo "FAIL $1 :: fake decoy-leak failure"; echo "pass=0 fail=1"; exit 1;;
+  t_fake_park) python3 -I -B -c 'import os,sys; os.execv("/bin/sleep", [sys.argv[1], "60"])' "fx-gate-park-child" </dev/null >/dev/null 2>&1 &
+    echo "$!" > "${PIRUN_PARK_DIR:?}/child.pid"; pwd -P > "${PIRUN_PARK_DIR:?}/pwd"
+    echo "$$" > "${PIRUN_PARK_DIR:?}/pid.tmp" && mv "${PIRUN_PARK_DIR:?}/pid.tmp" "${PIRUN_PARK_DIR:?}/pid"
+    wait; echo "FAIL $1 :: fake parked failure"; echo "pass=0 fail=1"; exit 1;;
   *) echo "ok   $1"; echo "pass=1 fail=0"; exit 0;;
 esac
 FAKEEOF
@@ -231,6 +235,36 @@ check "mutant gate: decoy d3 (PID token right, STARTED not a timestamp) survives
 check "mutant gate: decoy d5 (PID and STARTED right, PREFIX not under pirun-case) survives" '[ "$d5al" = 1 ]'
 check "mutant gate: real-shaped watcher of the leaked pirun is killed (control)" '[ "$wal" = 0 ]'
 check "mutant gate: leaked pirun killed" '[ "$pal" = 0 ]'
+
+# --- E: a gate killed mid-run removes its copy and kills the in-flight killer ---
+# The fake killer parks (waits), records its own pid, its child's pid and its
+# pwd -P (the gate copy dir) under a dir this test controls. The test sends TERM
+# to the gate (pid of the perl wrapper that exec'd it), then checks that the copy
+# dir is gone, the killer and its child are dead, and the gate exits 143.
+export PIRUN_PARK_DIR="${ROOT:?}/park"; mkdir -p "${PIRUN_PARK_DIR:?}"
+rm -f "${PIRUN_PARK_DIR:?}"/*
+mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-park.patch" t_fake_park
+perl -e 'alarm 40; exec @ARGV' "$GATE" --tests "$FAKE" "${gdir:?}/good-park.patch" >"${ROOT:?}/g-park.out" 2>&1 &
+ppid_gate=$!
+i=0; while [ "$i" -lt 200 ] && [ ! -s "${PIRUN_PARK_DIR:?}/pid" ]; do sleep 0.1; i=$((i+1)); done
+pk_pid=$(cat "${PIRUN_PARK_DIR:?}/pid" 2>/dev/null); pk_child=$(cat "${PIRUN_PARK_DIR:?}/child.pid" 2>/dev/null); pk_dir=$(cat "${PIRUN_PARK_DIR:?}/pwd" 2>/dev/null)
+case $pk_pid in ''|*[!0-9]*) pk_pid=;; esac; case $pk_child in ''|*[!0-9]*) pk_child=;; esac
+if [ -n "$pk_child" ]; then printf '%s\n' "$pk_child" > "${DECOY:?}/pkchild.pid"; printf '%s\n' '^fx-gate-park-child 60$' > "${DECOY:?}/pkchild.pat"; fi
+pk_up=0; [ -n "$pk_pid" ] && [ -n "$pk_child" ] && kill -0 "$pk_pid" 2>/dev/null && [ "$(alive_of pkchild)" = 1 ] && case $pk_dir in /private/tmp/fx-mutant-gate.*) [ -d "$pk_dir" ] && pk_up=1;; esac
+check "mutant gate trap: parked killer, its child and the gate copy dir exist before TERM" '[ "$pk_up" = 1 ]'
+kill -TERM "$ppid_gate" 2>/dev/null
+wait "$ppid_gate" 2>/dev/null; prc=$?
+pk_dir_gone=1; case $pk_dir in /private/tmp/fx-mutant-gate.*) [ -e "$pk_dir" ] && pk_dir_gone=0;; *) pk_dir_gone=0;; esac
+pk_pid_dead=1; [ -n "$pk_pid" ] && kill -0 "$pk_pid" 2>/dev/null && pk_pid_dead=0
+pk_child_dead=1; [ "$(alive_of pkchild)" = 1 ] && pk_child_dead=0
+echo "     gate-trap: gate rc=$prc killer=$pk_pid child=$pk_child dir=$pk_dir"
+check "mutant gate trap: TERMed gate removed its copy dir" '[ "$pk_dir_gone" = 1 ]'
+check "mutant gate trap: TERMed gate killed the in-flight killer" '[ "$pk_pid_dead" = 1 ]'
+check "mutant gate trap: TERMed gate killed the killer child" '[ "$pk_child_dead" = 1 ]'
+check "mutant gate trap: TERMed gate exits with the signal status (143)" '[ "$prc" = 143 ]'
+# test-owned cleanup of what a failing gate left behind (recorded paths and pids only)
+[ "$pk_pid_dead" = 1 ] || kill -KILL "$pk_pid" 2>/dev/null
+case $pk_dir in /private/tmp/fx-mutant-gate.*) [ -d "$pk_dir" ] && rm -rf "${pk_dir:?}";; esac
 kill_decoys
 echo "pass=$pass fail=$fail"
 [ $fail = 0 ]
