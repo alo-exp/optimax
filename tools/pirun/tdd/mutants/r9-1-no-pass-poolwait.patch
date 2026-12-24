@@ -1,0 +1,11 @@
+# killer: t_admission_recheck_r1c
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -962,7 +962,6 @@
+   mkdir -p "$PISLOTS" 2>/dev/null || launch_failed 125 "cannot create slot dir $PISLOTS"
+   mkdir -p "$PISTATE/pools" 2>/dev/null || launch_failed 125 "cannot create state dir $PISTATE/pools"
+   while :; do
+-    _held_before=$HELD; pool_wait; [ "$HELD" != "$_held_before" ] && gate_lastlog=
+     _gaterc=0; cpu_open; _gaterc=$?
+     if [ $_gaterc = 2 ]; then launch_failed 125 "cannot take lock $PISTATE/cpu.lock"; fi
+     if [ $_gaterc != 0 ]; then

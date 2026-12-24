@@ -46,7 +46,7 @@
 # --hold-on wins over --retry-on when both match. The Pi slot is free while holding.
 # Holds are shared by every run in the same pool: PIHOLDS (default ~/.local/state/pirun/holds) holds one file
 # per pool (see Admission) with the epoch the hold ends; writers only move it later, atomically
-# (temp file + mv). Before every try a run waits out its pool's hold, counting it against --max-hold.
+# (temp file + mv). Before every try a run waits out its pool's hold, counting it against --max-hold. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
 # A hold, and a wait for the pool's hold, are logged to PREFIX.model as
 #   "try K ended on <code>; hold until <ISO> (quota|capacity) <now>"   (<code> is the leading 3 digits of the try's
 #                                                                      final_error, or "a hold" if it has none)
@@ -60,7 +60,7 @@
 # capped at hold_cap (the same cap rule as held_add).
 #
 # Admission (live rule, owner 2026-12-16: no core-count cap; sustained CPU use and the model pool decide):
-#   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS, checked under one Mac-wide lock.
+#   PICAP is ignored (logged once in PREFIX.model). PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS, checked under one Mac-wide lock. That lock is taken only by runs that set PIHARDCAP, so the cap holds only among capped runs.
 #   Pools: the model's quota pool is pool_of(MODEL): "omniroute/" is dropped, the Ember aliases (ember-1.1-free,
 #   *muse-ember*, and any muse-code/ model whose name contains ember) share pool "ember", PIPOOLS (a file of
 #   "GLOB POOL" lines) can add more; else the model
@@ -938,10 +938,19 @@ cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reope
   echo $g > "$PISTATE/cpu.gate.tmp.$$" && mv -f "$PISTATE/cpu.gate.tmp.$$" "$PISTATE/cpu.gate"
   [ $g = open ]
 }
-start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start; 2 when starts.lock cannot be taken (PSF.lock released)
-  local f=$PISTATE/starts t n
+start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start; 2 when starts.lock cannot be taken (PSF.lock released); 3 when a pool hold appeared during the waits (admission re-validation, before the stamp)
+  local f=$PISTATE/starts t n _pe _rn _rtot _sn
   if ! lk "$PISTATE/starts.lock"; then ulk "$PSF.lock"; return 2; fi
-  t=$(date +%s)
+  if [ -n "$HOLDON" ] && [ -f "$POOLFILE" ]; then
+    _pe=$(cat "$POOLFILE" 2>/dev/null); case $_pe in ''|*[!0-9-]*) _pe=;; esac
+    if [ -n "$_pe" ] && [ "$_pe" -gt "$(date +%s)" ]; then ulk "$PISTATE/starts.lock"; return 3; fi
+  fi
+  [ "$(cat "$PISTATE/cpu.gate" 2>/dev/null)" = closed ] && { ulk "$PISTATE/starts.lock"; return 4; }
+  _rc=$(slots_count); _rn=${_rc% *}; _rtot=${_rc#* }
+  if [ "$_rn" -ge "$PCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 5; fi
+  if [ -n "${PIHARDCAP:-}" ] && [ "$_rtot" -ge "$PIHARDCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 6; fi
+  t=$(date +%s); _sn=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $_sn in ''|*[!0-9]*) _sn=0;; esac
+  if [ "$_sn" -ge "$PISTARTS" ]; then ulk "$PISTATE/starts.lock"; return 7; fi
   [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   n=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $n in ''|*[!0-9]*) n=0;; esac
   if [ "$n" -lt "$PISTARTS" ]; then echo "$t" >> "$f"; ulk "$PISTATE/starts.lock"; return 0; fi
@@ -949,10 +958,11 @@ start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wi
 }
 launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take a slot
-  local gate_reason= gate_lastlog= t c n tot i d ok
+  local gate_reason= gate_lastlog= t c n tot i d ok _held_before
   mkdir -p "$PISLOTS" 2>/dev/null || launch_failed 125 "cannot create slot dir $PISLOTS"
   mkdir -p "$PISTATE/pools" 2>/dev/null || launch_failed 125 "cannot create state dir $PISTATE/pools"
   while :; do
+    _held_before=$HELD; pool_wait; [ "$HELD" != "$_held_before" ] && gate_lastlog=
     _gaterc=0; cpu_open; _gaterc=$?
     if [ $_gaterc = 2 ]; then launch_failed 125 "cannot take lock $PISTATE/cpu.lock"; fi
     if [ $_gaterc != 0 ]; then
@@ -975,12 +985,17 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
     if [ "$n" -lt "$PCAP" ] && { [ -z "${PIHARDCAP:-}" ] || [ "$tot" -lt "$PIHARDCAP" ]; }; then
       start_ok; _startrc=$?
       if [ $_startrc = 2 ]; then [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; launch_failed 125 "cannot take lock $PISTATE/starts.lock"; fi
+      if [ $_startrc = 3 ]; then [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; ulk "$PSF.lock"; continue; fi
+      if [ $_startrc = 4 ]; then gate_reason=cpu; fi
+      if [ $_startrc = 5 ]; then gate_reason=pool; n=$REASON_N; tot=$REASON_TOT; fi
+      if [ $_startrc = 6 ]; then gate_reason=hardcap; n=$REASON_N; tot=$REASON_TOT; fi
       if [ $_startrc = 0 ]; then
         i=1; while :; do d=$PISLOTS/s$i; SIGQ=1; if mkdir "$d" 2>/dev/null; then SLOT=$d; echo $$ > "$d/pid"; sig_replay; echo "$POOL" > "$d/pool"; break; fi; if [ ! -e "$d" ]; then sig_replay; [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; ulk "$PSF.lock"; launch_failed 125 "cannot create slot dir $d"; fi; sig_replay; i=$((i+1)); done
         ok=1
-      else
+      elif [ $_startrc != 4 ] && [ $_startrc != 5 ] && [ $_startrc != 6 ] && [ $_startrc != 7 ]; then
         gate_reason=starts
       fi
+      if [ $_startrc = 7 ]; then gate_reason=starts; fi
     elif [ "$n" -ge "$PCAP" ]; then
       gate_reason=pool
     else
@@ -994,6 +1009,7 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
         pool) echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model";;
         hardcap) echo "hardcap wait cap=$PIHARDCAP running=$tot $(now)" >> "$OUT.model";;
         starts) echo "starts wait max=$PISTARTS per=${PICPUSTEP}s $(now)" >> "$OUT.model";;
+        cpu) echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model";;
       esac
       gate_lastlog=$gate_reason
     fi

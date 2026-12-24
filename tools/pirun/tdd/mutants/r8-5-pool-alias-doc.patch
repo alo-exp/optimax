@@ -1,12 +1,11 @@
 # killer: t_doc_pool_alias_ember_rule
 --- a/tools/pirun/README.md
 +++ b/tools/pirun/README.md
-@@ -107,7 +107,7 @@
+@@ -107,6 +107,6 @@
  
- An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together, checked under one Mac-wide lock. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
+ An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together, checked under one Mac-wide lock. That lock is taken only by runs that set PIHARDCAP, so the cap holds only among capped runs. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
  
 -Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `*muse-ember*`, and any `muse-code/` model whose name contains `ember`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
 +Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `muse-code/muse-ember*`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
  
  Each pool has an AIMD-t limit in `PISTATE/pools/<pool>`. A pool starts at `PIPOOLSTART` (default 3) runs at once. It gains 1 per `PIPOOLSTEP` (default 300) seconds while it has a running lane and no recent error. The most is `PIPOOLMAX` (default 12). A `--retry-on` error halves the limit, to at least 1. A hold freezes growth. A pool unused for `PIPOOLIDLE` (default 3600) seconds starts again at `PIPOOLSTART`. A wait for room logs `pool wait <pool> cap=<n>` in `PREFIX.model`. When the pool's lock cannot be taken after an error, the limit is not changed and `pool state not updated: cannot take lock <dir> <time>` is logged in `PREFIX.model`; the run goes on.
- 

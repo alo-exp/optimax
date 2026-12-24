@@ -1,7 +1,7 @@
 # killer: t_gate_wait_lines_once_per_reason
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -963,7 +963,7 @@
+@@ -1002,7 +1002,7 @@
      [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"
      ulk "$PSF.lock"
      [ $ok = 1 ] && return 0

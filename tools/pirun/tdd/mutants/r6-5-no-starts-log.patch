@@ -1,12 +1,12 @@
 # killer: t_gate_wait_lines_once_per_reason
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -967,7 +967,7 @@
+@@ -1006,7 +1006,7 @@
        case $gate_reason in
          pool) echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model";;
          hardcap) echo "hardcap wait cap=$PIHARDCAP running=$tot $(now)" >> "$OUT.model";;
 -        starts) echo "starts wait max=$PISTARTS per=${PICPUSTEP}s $(now)" >> "$OUT.model";;
 +        starts) : ;;
+         cpu) echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model";;
        esac
        gate_lastlog=$gate_reason
-     fi

@@ -105,7 +105,7 @@ Other codes pass through from pi. A signal gives 128 plus the signal number.
 
 Admission is per model pool, decided by the CPU gate. `PICAP` is ignored. `pirun` logs once in `PREFIX.model` when `PICAP` is set.
 
-An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together, checked under one Mac-wide lock. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
+An optional hard cap is `PIHARDCAP`. If set, it limits all live slots in `PISLOTS` together, checked under one Mac-wide lock. That lock is taken only by runs that set PIHARDCAP, so the cap holds only among capped runs. For `PISTARTS`, `PIWAIT` and `PIHARDCAP`, a value below 1 counts as 1.
 
 Pools come from the model. The `omniroute/` prefix is dropped. The Ember aliases (`ember-1.1-free`, `*muse-ember*`, and any `muse-code/` model whose name contains `ember`) share pool `ember`. A `PIPOOLS` file of `GLOB POOL` lines can add more pools. Any other model is its own pool, with each non `[A-Za-z0-9._-]` character replaced by `_`.
 
@@ -121,7 +121,7 @@ A reclaim takes a `.reap.<name>` guard dir next to the dir it removes (`$(dirnam
 
 A slot whose pid cannot be signalled for lack of permission (EPERM, "Operation not permitted") is treated as live; only "No such process" (ESRCH) means the owner is gone.
 
-`pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name.
+`pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name. `pislot.sh` ignores the cap and its lock, so the cap holds only among capped `pirun` runs.
 
 ### CPU gate
 
@@ -145,7 +145,7 @@ If the try's `finalError` says `resets at <ISO-8601 UTC>`, hold until then plus 
 
 A quota hold probes every `--hold` seconds even when the stated reset is later. A success clears the pool hold. A reset time already past holds 1 s.
 
-Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). Before every try a run waits out its pool's hold. That wait counts against `--max-hold`.
+Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). Before every try a run waits out its pool's hold. That wait counts against `--max-hold`. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
 
 With no `--hold-on`, `PIHOLDDEFAULT` (default 1) holds on a 429 with `resets at`, and on a 503 `all targets were skipped`. Set `PIHOLDDEFAULT=0` to turn this off.
 
