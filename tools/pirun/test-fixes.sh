@@ -6896,6 +6896,334 @@ FAKE2EOF
   check "events try: decoy o.try0x still present untouched" '[ -f "$C/ev/o.try0x.events.jsonl" ]' ""
 }
 
+
+_r645_count() { # _r645_count PATTERN FILE: print grep -c count (0 when file/pattern absent)
+  local _n=""
+  _n=$(grep -c "$1" "$2" 2>/dev/null || true)
+  case $_n in ''|*[!0-9]*) _n=0;; esac
+  printf '%s' "$_n"
+}
+
+_r645_stop() { # _r645_stop PREFIX BG: end a still-running recorded-bg run via its recorded pirun pid; no-op when already exited
+  local _pfx=$1 _bg=$2
+  case $_bg in ''|*[!0-9]*) return 0;; esac
+  if kill -0 "$_bg" 2>/dev/null; then
+    _stop_bg "$_pfx" "$_bg"
+  else
+    wait "$_bg" 2>/dev/null
+  fi
+  return 0
+}
+
+t_cpu_retain_samples_window_5000() {
+  # r6-4 cycle 1 RED: PISTATE/cpu.samples is Mac-wide; every run must retain
+  # it for one env-independent period (86400 s), not prune to its own window.
+  # Seed samples at now-700 with value 100 (inside a 5000 s window, outside
+  # the old 600 s prune). PICPUCMD prints 0 (the $C/cpu file).
+  # Row 1: a PICPUWIN=PICPUSTEP=5000 run must wait on the cpu hold.
+  # Row 2: a default-window (180/15) run on the same PISTATE runs first and
+  # finishes; it must not prune the seeded samples either, so the following
+  # 5000-window run still waits. This separates a constant retention from
+  # max(600, own WIN, STEP). Ten seeds outweigh the default run's one fresh
+  # 0 sample in the 5000 average.
+  local bg="" rc=0 i=0 waited=0 exited=0 now="" n=0
+  printf '0\n' > "$C/cpu"
+  mkdir -p "${PISTATE:?}"
+  now=$(date +%s)
+  : > "${PISTATE:?}/cpu.samples"
+  n=0; while [ $n -lt 3 ]; do printf '%s 100\n' "$((now-700))" >> "${PISTATE:?}/cpu.samples"; n=$((n+1)); done
+  rm -f "${PISTATE:?}/cpu.gate"
+  check "retain samples row1 setup: seeded now-700 samples" '[ "$(wc -l < "$PISTATE/cpu.samples" | tr -d " ")" = 3 ]' ""
+  ( export PICPUWIN=5000 PICPUSTEP=5000 PIWAIT=1; runp --out "$C/o1" --prompt finish >"$C/run1.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  i=0
+  while [ $i -lt 50 ]; do
+    if grep -q "cpu hold busy=100%" "$C/o1.model" 2>/dev/null; then waited=1; break; fi
+    if [ -e "$C/o1.exit" ]; then exited=1; break; fi
+    kill -0 "$bg" 2>/dev/null || { exited=1; break; }
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     retain samples row1: waited=$waited exited=$exited i=$i model=$(cat "$C/o1.model" 2>/dev/null | tr '\n' '|')"
+  check "retain samples row1: 5000-window run waits cpu hold busy=100%" '[ "$waited" = 1 ]' "$C/o1"
+  check "retain samples row1: no exit while cpu gate closed" '[ ! -e "$C/o1.exit" ]' "$C/o1"
+  check "retain samples row1: no slot taken while cpu gate closed" '_no_slots "$PISLOTS"' "$C/o1"
+  _r645_stop "$C/o1" "$bg"
+  now=$(date +%s)
+  : > "${PISTATE:?}/cpu.samples"
+  n=0; while [ $n -lt 10 ]; do printf '%s 100\n' "$((now-700))" >> "${PISTATE:?}/cpu.samples"; n=$((n+1)); done
+  rm -f "${PISTATE:?}/cpu.gate"
+  ( export PICPUWIN=180 PICPUSTEP=15 PIWAIT=1 PISTARTS=50; runp --out "$C/o2d" --prompt finish >"$C/run2d.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  i=0; while [ $i -lt 75 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then _r645_stop "$C/o2d" "$bg"; rc=99; else wait "$bg" 2>/dev/null; rc=$?; fi
+  check "retain samples row2 setup: default-window run finishes" '[ "$rc" = 0 ] && [ "$(field "$C/o2d" reason)" = finished ]' "$C/o2d"
+  waited=0; exited=0
+  ( export PICPUWIN=5000 PICPUSTEP=5000 PIWAIT=1; runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  i=0
+  while [ $i -lt 50 ]; do
+    if grep -q "cpu hold busy=" "$C/o2.model" 2>/dev/null; then waited=1; break; fi
+    if [ -e "$C/o2.exit" ]; then exited=1; break; fi
+    kill -0 "$bg" 2>/dev/null || { exited=1; break; }
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     retain samples row2: waited=$waited exited=$exited i=$i model=$(cat "$C/o2.model" 2>/dev/null | tr '\n' '|')"
+  check "retain samples row2: seeded samples survive default-window run, 5000-window run waits" '[ "$waited" = 1 ]' "$C/o2"
+  check "retain samples row2: no exit while cpu gate closed" '[ ! -e "$C/o2.exit" ]' "$C/o2"
+  check "retain samples row2: no slot taken while cpu gate closed" '_no_slots "$PISLOTS"' "$C/o2"
+  _r645_stop "$C/o2" "$bg"
+  return 0
+}
+
+
+t_cpu_retain_starts_window_5000() {
+  # r6-4 cycle 2 RED (starts half, Advisor E5): PISTATE/starts is Mac-wide;
+  # pruning it to 600 s deletes start stamps still inside a caller's
+  # 5000 s PICPUSTEP window, by that run or any other default-env run.
+  # Seed PISTATE/starts with 2 stamps at now-700, PISTARTS=2, PICPUSTEP=5000,
+  # CPU open (PICPUCMD prints 0). Row 1: the run must not start (no slot,
+  # no exit). Row 2: a default-env run first (PICPUSTEP=15 PISTARTS=50,
+  # finishes) on the same PISTATE, then the 5000-step run still must not
+  # start. Two stamps (not one) so the default run in row 2, whose own fresh
+  # stamp legitimately counts on both codes, cannot mask the seed prune:
+  # 600-code leaves only its own stamp (1<2, starts); retention keeps both
+  # seeds plus its stamp (3>=2, blocked). While blocked the run may log "starts wait" (cycle 4); this case
+  # asserts only the block (no exit, no slot), never the log text.
+  local bg="" rc=0 i=0 blocked=0 now="" n=0
+  printf '0\n' > "$C/cpu"
+  mkdir -p "${PISTATE:?}"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  now=$(date +%s); printf '%s\n%s\n' "$((now-700))" "$((now-700))" > "${PISTATE:?}/starts"
+  check "retain starts row1 setup: seeded now-700 stamps" '[ "$(wc -l < "$PISTATE/starts" | tr -d " ")" = 2 ]' ""
+  ( export PICPUSTEP=5000 PICPUWIN=5000 PISTARTS=2 PIWAIT=1; runp --out "$C/o1" --prompt finish >"$C/run1.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  blocked=0; i=0
+  while [ $i -lt 75 ]; do
+    if [ -e "$C/o1.exit" ]; then blocked=0; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    if [ "$(field "$C/o1" state 2>/dev/null)" = running ] && [ ! -e "$FAKELOG" ]; then blocked=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  # settle: a wrongly-started run writes FAKELOG/exit within ~1 s; re-check there
+  echo "     retain starts row1: blocked=$blocked i=$i model=$(cat "$C/o1.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/o1.exit" 2>/dev/null)"
+  i=0
+  while [ $i -lt 50 ]; do
+    if [ -e "$FAKELOG" ] || [ -e "$C/o1.exit" ]; then blocked=0; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  check "retain starts row1: still blocked after ~5s, no slot taken" '[ "$blocked" = 1 ] && [ ! -e "$C/o1.exit" ]' "$C/o1"
+  check "retain starts row1: no slot dir under PISLOTS" '_no_slots "$PISLOTS"' "$C/o1"
+  _r645_stop "$C/o1" "$bg"
+  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/o1.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  now=$(date +%s); printf '%s\n%s\n' "$((now-700))" "$((now-700))" > "${PISTATE:?}/starts"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  ( export PICPUSTEP=15 PICPUWIN=180 PISTARTS=50 PIWAIT=1; runp --out "$C/o2d" --prompt finish >"$C/run2d.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  i=0; while [ $i -lt 75 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then _r645_stop "$C/o2d" "$bg"; rc=99; else wait "$bg" 2>/dev/null; rc=$?; fi
+  check "retain starts row2 setup: default-env run finishes" '[ "$rc" = 0 ] && [ "$(field "$C/o2d" reason)" = finished ]' "$C/o2d"
+  rm -f "$FAKELOG" "$FAKELOG.all"
+  blocked=0
+  ( export PICPUSTEP=5000 PICPUWIN=5000 PISTARTS=2 PIWAIT=1; runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  i=0
+  while [ $i -lt 75 ]; do
+    if [ -e "$C/o2.exit" ]; then blocked=0; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    if [ "$(field "$C/o2" state 2>/dev/null)" = running ] && [ ! -e "$FAKELOG" ]; then blocked=1; break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  i=0
+  while [ $i -lt 50 ]; do
+    if [ -e "$FAKELOG" ] || [ -e "$C/o2.exit" ]; then blocked=0; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     retain starts row2: blocked=$blocked i=$i model=$(cat "$C/o2.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/o2.exit" 2>/dev/null)"
+  check "retain starts row2: seeded stamp survives default run, 5000-step run still blocked" '[ "$blocked" = 1 ] && [ ! -e "$C/o2.exit" ]' "$C/o2"
+  check "retain starts row2: no slot dir under PISLOTS" '_no_slots "$PISLOTS"' "$C/o2"
+  _r645_stop "$C/o2" "$bg"
+  return 0
+}
+
+
+t_env_cpu_window_range_refused() {
+  # r6-4 cycle 3 RED: PICPUWIN/PICPUSTEP above the env-independent retention
+  # (86400 s) are a usage error, exit 2, no slot taken; 86400 is accepted
+  # (fake finishes rc 0). Each over-range run goes in the background with a
+  # bounded wait so a wrongly-accepted value that parks fails fast.
+  local rc=0 err="" bg="" waited=0
+  err=$( ( export PICPUWIN=86401; runp --out "$C/out1" --prompt finish ) 2>&1 >/dev/null ); rc=$?
+  check "winrange WIN=86401: rc 2" '[ "$rc" = 2 ]' ""
+  check "winrange WIN=86401: usage names PICPUWIN and 86400" 'printf "%s" "$err" | grep -q "PICPUWIN" && printf "%s" "$err" | grep -q "86400"' ""
+  check "winrange WIN=86401: no slot dir left" '_no_slots "$PISLOTS"' ""
+  err=$( ( export PICPUSTEP=86401; runp --out "$C/out2" --prompt finish ) 2>&1 >/dev/null ); rc=$?
+  check "winrange STEP=86401: rc 2" '[ "$rc" = 2 ]' ""
+  check "winrange STEP=86401: usage names PICPUSTEP and 86400" 'printf "%s" "$err" | grep -q "PICPUSTEP" && printf "%s" "$err" | grep -q "86400"' ""
+  check "winrange STEP=86401: no slot dir left" '_no_slots "$PISLOTS"' ""
+  ( export PICPUWIN=86400 PICPUSTEP=86400; runp --out "$C/out3" --prompt finish >"$C/out3.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  waited=0; if _wait_bg "$bg" 75; then waited=1; fi
+  if [ "$waited" != 1 ]; then _r645_stop "$C/out3" "$bg"; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  [ "$waited" = 1 ] || rc=999
+  check "winrange 86400 accepted: run finishes rc 0" '[ "$waited" = 1 ] && [ "$rc" = 0 ] && [ "$(field "$C/out3" reason)" = finished ]' "$C/out3"
+  return 0
+}
+
+
+_r645_start_parked() { # _r645_start_parked OUTPREFIX: start one parked runp in bg (env already exported by caller); sets _r645_bg
+  park w sleep "2"
+  PATH=$(park_path) runp --out "$1" --timeout 30 --prompt finish >"$C/r645-run.log" 2>&1 &
+  _r645_bg=$!
+  bg_record "$_r645_bg"
+  return 0
+}
+_r645_expect_parked() { # _r645_expect_parked PREFIX: 0 when park w hit and no exit yet
+  park_wait w 15 && [ ! -e "$1.exit" ]
+}
+_r645_release_parked() { # _r645_release_parked PREFIX: release park w and let pass 2 elapse (PIWAIT=2 sleep + logic); the run stays blocked by design, caller TERMs it after the pass-2 checks
+  park_go w
+  sleep 3
+  return 0
+}
+_r645_clear_park() { # _r645_clear_park: drop w hit/go so the next row parks fresh
+  rm -f "${C:?}/park/w.hit" "${C:?}/park/w.go"
+  : > "$C/parkbin/sleep.parks"
+  return 0
+}
+
+t_gate_wait_lines_once_per_reason() {
+  # r6-5 cycle 4 RED: slot_take logs exactly one line per blocking reason:
+  # "cpu hold busy=.." (existing), "pool wait .." (existing), new
+  # "hardcap wait .." and "starts wait ..". Steady reason logs once across
+  # two wait passes: count lines at the pass-1 park, release, let one more
+  # PIWAIT pass elapse unparked, then count again before TERMing the run.
+  # Method (Advisor C): PIWAIT=2, park w sleep "2" parks the slot-wait
+  # sleep. Every run below is bounded by poll timeouts and recorded pids.
+  local rc=0 i=0 parked=0 holder="" now="" n=0
+  _r645_bg=""
+  # --- row cpu ---
+  printf '100\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  export PIWAIT=2 PICPUWIN=2 PICPUSTEP=1 PISTARTS=50; _r645_start_parked "$C/ocpu"
+  parked=0; if _r645_expect_parked "$C/ocpu"; then parked=1; fi
+  echo "     gatewait cpu pass1: parked=$parked model=$(cat "$C/ocpu.model" 2>/dev/null | tr '\n' '|')"
+  check "gatewait cpu: parked in slot wait (pass 1)" '[ "$parked" = 1 ]' "$C/ocpu"
+  check "gatewait cpu: one cpu hold line at pass 1" '[ "$(_r645_count "cpu hold busy=" "$C/ocpu.model")" = 1 ]' "$C/ocpu"
+  _r645_release_parked "$C/ocpu"
+  echo "     gatewait cpu pass2: count=$(_r645_count "cpu hold busy=" "$C/ocpu.model") model=$(cat "$C/ocpu.model" 2>/dev/null | tr '\n' '|')"
+  check "gatewait cpu: still exactly one cpu hold line after pass 2" '[ "$(_r645_count "cpu hold busy=" "$C/ocpu.model")" = 1 ]' "$C/ocpu"
+  check "gatewait cpu: no other wait lines" '[ "$(_r645_count "pool wait" "$C/ocpu.model")" = 0 ] && [ "$(_r645_count "hardcap wait" "$C/ocpu.model")" = 0 ] && [ "$(_r645_count "starts wait" "$C/ocpu.model")" = 0 ]' "$C/ocpu"
+  _r645_stop "$C/ocpu" "$_r645_bg"
+  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ocpu.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  _r645_clear_park
+  # --- row pool: PIPOOLSTART=1, one live slot in this pool ---
+  printf '0\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
+  sleep 60 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
+  printf '1 %s 0 %s\n' "$(date +%s)" "$(date +%s)" > "${PISTATE:?}/pools/codex_m1"
+  export PIWAIT=2 PICPUWIN=2 PICPUSTEP=1 PISTARTS=50 PIPOOLSTART=1 PIPOOLMAX=1; _r645_start_parked "$C/opool"
+  parked=0; if _r645_expect_parked "$C/opool"; then parked=1; fi
+  echo "     gatewait pool: parked=$parked model=$(cat "$C/opool.model" 2>/dev/null | tr '\n' '|')"
+  check "gatewait pool: parked in slot wait" '[ "$parked" = 1 ]' "$C/opool"
+  check "gatewait pool: one pool wait line" '[ "$(_r645_count "pool wait codex_m1" "$C/opool.model")" = 1 ]' "$C/opool"
+  _r645_release_parked "$C/opool"
+  check "gatewait pool: still exactly one pool wait line after pass 2" '[ "$(_r645_count "pool wait" "$C/opool.model")" = 1 ]' "$C/opool"
+  check "gatewait pool: no other wait lines" '[ "$(_r645_count "cpu hold" "$C/opool.model")" = 0 ] && [ "$(_r645_count "hardcap wait" "$C/opool.model")" = 0 ] && [ "$(_r645_count "starts wait" "$C/opool.model")" = 0 ]' "$C/opool"
+  _r645_stop "$C/opool" "$_r645_bg"
+  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/opool.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; i=$((i+1)); done
+  rm -rf "${PISLOTS:?}/s1"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  _r645_clear_park
+  rm -f "${PISTATE:?}/pools/codex_m1"
+  # --- row hardcap: PIHARDCAP=1, s1 held from another pool, pool room free ---
+  printf '0\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  mkdir -p "${PISLOTS:?}"
+  sleep 60 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'otherpool\n' > "${PISLOTS:?}/s1/pool"
+  export PIWAIT=2 PICPUWIN=2 PICPUSTEP=1 PISTARTS=50 PIHARDCAP=1; _r645_start_parked "$C/ohard"
+  parked=0; if _r645_expect_parked "$C/ohard"; then parked=1; fi
+  echo "     gatewait hardcap: parked=$parked model=$(cat "$C/ohard.model" 2>/dev/null | tr '\n' '|')"
+  check "gatewait hardcap: parked in slot wait" '[ "$parked" = 1 ]' "$C/ohard"
+  check "gatewait hardcap: one hardcap wait line naming cap and running" '[ "$(_r645_count "hardcap wait cap=1 running=1" "$C/ohard.model")" = 1 ]' "$C/ohard"
+  _r645_release_parked "$C/ohard"
+  check "gatewait hardcap: still exactly one hardcap wait line after pass 2" '[ "$(_r645_count "hardcap wait" "$C/ohard.model")" = 1 ]' "$C/ohard"
+  check "gatewait hardcap: no other wait lines" '[ "$(_r645_count "cpu hold" "$C/ohard.model")" = 0 ] && [ "$(_r645_count "pool wait" "$C/ohard.model")" = 0 ] && [ "$(_r645_count "starts wait" "$C/ohard.model")" = 0 ]' "$C/ohard"
+  _r645_stop "$C/ohard" "$_r645_bg"
+  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ohard.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; i=$((i+1)); done
+  rm -rf "${PISLOTS:?}/s1"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  unset PIHARDCAP
+  _r645_clear_park
+  # --- row starts: fresh stamps fill PISTARTS, cpu open, pool room free ---
+  printf '0\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  now=$(date +%s); printf '%s\n%s\n' "$now" "$now" > "${PISTATE:?}/starts"
+  export PIWAIT=2 PICPUWIN=2 PICPUSTEP=60 PISTARTS=2; _r645_start_parked "$C/ostarts"
+  parked=0; if _r645_expect_parked "$C/ostarts"; then parked=1; fi
+  echo "     gatewait starts: parked=$parked model=$(cat "$C/ostarts.model" 2>/dev/null | tr '\n' '|')"
+  check "gatewait starts: parked in slot wait" '[ "$parked" = 1 ]' "$C/ostarts"
+  check "gatewait starts: one starts wait line naming max and per" '[ "$(_r645_count "starts wait max=2 per=60s" "$C/ostarts.model")" = 1 ]' "$C/ostarts"
+  _r645_release_parked "$C/ostarts"
+  check "gatewait starts: still exactly one starts wait line after pass 2" '[ "$(_r645_count "starts wait" "$C/ostarts.model")" = 1 ]' "$C/ostarts"
+  check "gatewait starts: no other wait lines" '[ "$(_r645_count "cpu hold" "$C/ostarts.model")" = 0 ] && [ "$(_r645_count "pool wait" "$C/ostarts.model")" = 0 ] && [ "$(_r645_count "hardcap wait" "$C/ostarts.model")" = 0 ]' "$C/ostarts"
+  _r645_stop "$C/ostarts" "$_r645_bg"
+  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ostarts.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  _r645_clear_park
+  # --- row change: cpu gate closed (pass 1), then cpu file flips to 0 and
+  # starts stamps appear, so the reason changes cpu -> starts ---
+  printf '100\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  export PIWAIT=2 PICPUWIN=2 PICPUSTEP=60 PISTARTS=2; _r645_start_parked "$C/ochange"
+  parked=0; if _r645_expect_parked "$C/ochange"; then parked=1; fi
+  echo "     gatewait change pass1: parked=$parked model=$(cat "$C/ochange.model" 2>/dev/null | tr '\n' '|')"
+  check "gatewait change: parked cpu-blocked at pass 1" '[ "$parked" = 1 ] && [ "$(_r645_count "cpu hold busy=" "$C/ochange.model")" = 1 ] && [ "$(_r645_count "starts wait" "$C/ochange.model")" = 0 ]' "$C/ochange"
+  printf '0\n' > "$C/cpu"
+  now=$(date +%s); printf '%s\n%s\n' "$now" "$now" > "${PISTATE:?}/starts"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  park_go w
+  i=0; while [ $i -lt 75 ]; do
+    if [ "$(_r645_count "starts wait" "$C/ochange.model")" -ge 1 ]; then break; fi
+    kill -0 "$_r645_bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     gatewait change pass2: model=$(cat "$C/ochange.model" 2>/dev/null | tr '\n' '|') i=$i"
+  check "gatewait change: cpu line once and starts line once after reason change" '[ "$(_r645_count "cpu hold busy=" "$C/ochange.model")" = 1 ] && [ "$(_r645_count "starts wait" "$C/ochange.model")" = 1 ]' "$C/ochange"
+  _r645_stop "$C/ochange" "$_r645_bg"
+  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ochange.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  _r645_clear_park
+  return 0
+}
+
+
+t_doc_gate_wait_lines() {
+  # r6-5 cycle 5 RED (docs): header and README name all four slot-wait lines
+  # (cpu hold busy=.., pool wait .., hardcap wait .., starts wait ..) and the
+  # once-per-change-of-reason rule.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hdr="" rtext=""
+  hdr=$(sed -n '1,110p' "$pirun" | sed 's/^# //' | tr '\n' ' ')
+  rtext=$(awk '/^### CPU gate/,/^## Holds/' "$readme")
+  [ -n "$rtext" ] || rtext=$(cat "$readme")
+  check "doc gatewait: header names cpu hold line" 'printf "%s" "$hdr" | grep -q "cpu hold busy="' ""
+  check "doc gatewait: header names pool wait line" 'printf "%s" "$hdr" | grep -q "pool wait <pool> cap="' ""
+  check "doc gatewait: header names hardcap wait line" 'printf "%s" "$hdr" | grep -q "hardcap wait cap=" ' ""
+  check "doc gatewait: header names starts wait line" 'printf "%s" "$hdr" | grep -q "starts wait max=" ' ""
+  check "doc gatewait: header states once per change of reason" 'printf "%s" "$hdr" | grep -qiE "once per (change|new) (of )?reason|each change of reason|only when the reason changes|logs once.*reason"' ""
+  check "doc gatewait: header names 86400 retention for cpu.samples and starts" 'printf "%s" "$hdr" | grep -q "86400" && printf "%s" "$hdr" | grep -q "cpu.samples" && printf "%s" "$hdr" | grep -q "starts"' ""
+  check "doc gatewait: README names cpu hold line" 'printf "%s" "$rtext" | grep -q "cpu hold busy="' ""
+  check "doc gatewait: README names pool wait line" 'printf "%s" "$rtext" | grep -q "pool wait <pool> cap="' ""
+  check "doc gatewait: README names hardcap wait line" 'printf "%s" "$rtext" | grep -q "hardcap wait cap=<PIHARDCAP> running=<tot>"' ""
+  check "doc gatewait: README names starts wait line" 'printf "%s" "$rtext" | grep -q "starts wait max=<PISTARTS> per=<PICPUSTEP>s"' ""
+  check "doc gatewait: README states once per change of reason" 'printf "%s" "$rtext" | grep -qiE "once per (change|new) (of )?reason|each change of reason|only when the reason changes|logs once.*reason"' ""
+  check "doc gatewait: README names 86400 retention" 'printf "%s" "$rtext" | grep -q "86400" && printf "%s" "$rtext" | grep -q "cpu.samples"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
