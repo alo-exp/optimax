@@ -6758,6 +6758,144 @@ t_harness_cleanup_watch_needs_real_started() {
   echo "     cleanup watch started: killed own A=$a D=$d W=$w after the assertions"
 }
 
+
+t_out_clear_hostile_prefix() {
+  # r6-3 cycle 1 RED: _clear_run must remove this prefix's own stale try and
+  # report-tmp files even when the prefix path contains glob metacharacters,
+  # and must never remove a file that a raw glob built from that prefix would
+  # also match in some other directory.
+  local rc d="" out=""
+  d="$C/[abc] dir"; out="$d/o"
+  mkdir -p "${d:?}" "${C:?}/a dir"
+  : > "${d:?}/o.try9.events.jsonl"
+  : > "${d:?}/o.report.md.123.tmp"
+  : > "${C:?}/a dir/o.try3.events.jsonl"
+  check "clear hostile [abc] setup: own stale try seeded" '[ -f "$d/o.try9.events.jsonl" ]' ""
+  check "clear hostile [abc] setup: own stale report tmp seeded" '[ -f "$d/o.report.md.123.tmp" ]' ""
+  check "clear hostile [abc] setup: victim in a dir seeded" '[ -f "$C/a dir/o.try3.events.jsonl" ]' ""
+  ( runp --out "$out" --prompt finish ) > "$C/clear-abc.log" 2>&1; rc=$?
+  check "clear hostile [abc]: rc 0" '[ "$rc" = 0 ]' ""
+  check "clear hostile [abc]: reason finished" '[ "$(field "$out" reason)" = finished ]' ""
+  check "clear hostile [abc]: own stale o.try9.events.jsonl gone" '[ ! -e "$out.try9.events.jsonl" ]' ""
+  check "clear hostile [abc]: own stale o.report.md.123.tmp gone" '[ ! -e "$out.report.md.123.tmp" ]' ""
+  check "clear hostile [abc]: glob victim in a dir kept" '[ -e "$C/a dir/o.try3.events.jsonl" ]' ""
+  d="$C/star*dir"; out="$d/o"
+  mkdir -p "${d:?}" "${C:?}/starXYZdir"
+  : > "${d:?}/o.try4.events.jsonl"
+  : > "${C:?}/starXYZdir/o.try5.events.jsonl"
+  check "clear hostile star setup: own stale try seeded" '[ -f "$d/o.try4.events.jsonl" ]' ""
+  check "clear hostile star setup: decoy in starXYZdir seeded" '[ -f "$C/starXYZdir/o.try5.events.jsonl" ]' ""
+  ( runp --out "$out" --prompt finish ) > "$C/clear-star.log" 2>&1; rc=$?
+  check "clear hostile star: rc 0" '[ "$rc" = 0 ]' ""
+  check "clear hostile star: reason finished" '[ "$(field "$out" reason)" = finished ]' ""
+  check "clear hostile star: own stale o.try4.events.jsonl gone" '[ ! -e "$out.try4.events.jsonl" ]' ""
+  check "clear hostile star: decoy in starXYZdir kept" '[ -e "$C/starXYZdir/o.try5.events.jsonl" ]' ""
+  d="$C/q?dir"; out="$d/o"
+  mkdir -p "${d:?}" "${C:?}/qXdir"
+  : > "${d:?}/o.try4.events.jsonl"
+  : > "${C:?}/qXdir/o.try5.events.jsonl"
+  check "clear hostile q setup: own stale try seeded" '[ -f "$d/o.try4.events.jsonl" ]' ""
+  check "clear hostile q setup: decoy in qXdir seeded" '[ -f "$C/qXdir/o.try5.events.jsonl" ]' ""
+  ( runp --out "$out" --prompt finish ) > "$C/clear-q.log" 2>&1; rc=$?
+  check "clear hostile q: rc 0" '[ "$rc" = 0 ]' ""
+  check "clear hostile q: reason finished" '[ "$(field "$out" reason)" = finished ]' ""
+  check "clear hostile q: own stale o.try4.events.jsonl gone" '[ ! -e "$out.try4.events.jsonl" ]' ""
+  check "clear hostile q: decoy in qXdir kept" '[ -e "$C/qXdir/o.try5.events.jsonl" ]' ""
+  d="$C/sp ace"; out="$d/o"
+  mkdir -p "${d:?}"
+  : > "${d:?}/o.try4.events.jsonl"
+  : > "${d:?}/o.try1.x.events.jsonl"
+  check "clear hostile space setup: own stale try seeded" '[ -f "$d/o.try4.events.jsonl" ]' ""
+  check "clear hostile space setup: sibling decoy seeded" '[ -f "$d/o.try1.x.events.jsonl" ]' ""
+  ( runp --out "$out" --prompt finish ) > "$C/clear-space.log" 2>&1; rc=$?
+  check "clear hostile space: rc 0" '[ "$rc" = 0 ]' ""
+  check "clear hostile space: reason finished" '[ "$(field "$out" reason)" = finished ]' ""
+  check "clear hostile space: own stale o.try4.events.jsonl gone" '[ ! -e "$out.try4.events.jsonl" ]' ""
+  check "clear hostile space: sibling decoy o.try1.x.events.jsonl kept" '[ -e "$d/o.try1.x.events.jsonl" ]' ""
+}
+
+
+t_out_clear_sibling_prefix() {
+  # r6-3 cycle 2 RED: in a plain dir, only this prefix's own
+  # o.try<digits>.events.jsonl and o.report.md.<digits>.tmp are removed.
+  # Sibling-prefix files (o.try1.x main events, o.report.md.x tmp, a .keep
+  # suffix, a non-digit try suffix) are kept. An escape-only fix
+  # (glob.escape(p) with the old patterns) still deletes the siblings.
+  local rc o="$C/s/o"
+  mkdir -p "$C/s"
+  : > "$o.try1.x.events.jsonl"
+  : > "$o.report.md.x.tmp"
+  : > "$o.report.md.9.tmp.keep"
+  : > "$o.tryA.events.jsonl"
+  : > "$o.try2.events.jsonl"
+  check "clear sibling setup: o.try1.x sibling seeded" '[ -f "$o.try1.x.events.jsonl" ]' ""
+  check "clear sibling setup: o.report.md.x tmp seeded" '[ -f "$o.report.md.x.tmp" ]' ""
+  check "clear sibling setup: tmp.keep seeded" '[ -f "$o.report.md.9.tmp.keep" ]' ""
+  check "clear sibling setup: o.tryA seeded" '[ -f "$o.tryA.events.jsonl" ]' ""
+  check "clear sibling setup: own o.try2 seeded" '[ -f "$o.try2.events.jsonl" ]' ""
+  ( runp --out "$o" --prompt finish ) > "$C/clear-sibling.log" 2>&1; rc=$?
+  check "clear sibling: rc 0" '[ "$rc" = 0 ]' ""
+  check "clear sibling: reason finished" '[ "$(field "$o" reason)" = finished ]' ""
+  check "clear sibling: own o.try2.events.jsonl gone" '[ ! -e "$o.try2.events.jsonl" ]' ""
+  check "clear sibling: sibling o.try1.x.events.jsonl kept" '[ -e "$o.try1.x.events.jsonl" ]' ""
+  check "clear sibling: o.report.md.x.tmp kept" '[ -e "$o.report.md.x.tmp" ]' ""
+  check "clear sibling: o.report.md.9.tmp.keep kept" '[ -e "$o.report.md.9.tmp.keep" ]' ""
+  check "clear sibling: o.tryA.events.jsonl kept" '[ -e "$o.tryA.events.jsonl" ]' ""
+}
+
+t_out_events_file_picks_highest_real_try() {
+  # r6-3 cycle 3 (agreement, retrospective coverage if it already passes on
+  # HEAD, whose events_file already used listdir+isdigit): events_file
+  # ignores o.try1.x.events.jsonl and o.try0x.events.jsonl and picks the
+  # highest real o.try<k>. A custom fake archives try1 (503), then try2
+  # (assistant stop plus a 503 finalError, also archived by the retry loop);
+  # decoys with distinct finalErrors/length sit beside them. Pirun is
+  # SIGKILLed during the backoff after try2 is archived, when the main
+  # events file is absent, so the watcher finalizes through scan() ->
+  # events_file(). Highest real try (2) must win: last_stop_reason stop and
+  # final_error "503: overloaded", never the decoys.
+  local bg="" rc="" ppid="" i=0
+  mkdir -p "$C/ev"
+  cat > "$C/ev/fake2.sh" <<'FAKE2EOF'
+#!/bin/bash
+set -u
+_n=0
+if [ -f "${EVCOUNT:?}" ]; then _n=$(cat "${EVCOUNT:?}"); fi
+_n=$((_n+1)); printf '%s\n' "$_n" > "${EVCOUNT:?}"
+cat > /dev/null
+if [ "$_n" = 1 ]; then
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1
+fi
+if [ "$_n" = 2 ]; then
+  echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1
+fi
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+FAKE2EOF
+  chmod +x "$C/ev/fake2.sh"
+  ( export EVCOUNT="$C/ev/count"; runp --out "$C/ev/o" --pi "$C/ev/fake2.sh" --prompt flaky --retry-on 503 --tries 3 --backoff 1 ) > "$C/ev/run.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  i=0; while [ "$i" -lt 150 ] && [ ! -f "$C/ev/o.try2.events.jsonl" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=$(field "$C/ev/o" pid 2>/dev/null)
+  check "events try setup: retry archived o.try1.events.jsonl" '[ -f "$C/ev/o.try1.events.jsonl" ]' ""
+  check "events try setup: retry archived o.try2.events.jsonl" '[ -f "$C/ev/o.try2.events.jsonl" ]' ""
+  check "events try setup: pirun pid seen" 'case $ppid in ""|0|*[!0-9]*) false;; *) true;; esac' ""
+  : > "$C/ev/o.try1.x.events.jsonl"; printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}' '{"type":"auto_retry_end","success":false,"finalError":"999: decoy-x"}' > "$C/ev/o.try1.x.events.jsonl"
+  : > "$C/ev/o.try0x.events.jsonl"; printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}' '{"type":"auto_retry_end","success":false,"finalError":"888: decoy-0x"}' > "$C/ev/o.try0x.events.jsonl"
+  check "events try setup: decoys seeded late (after archives, before kill)" '[ -f "$C/ev/o.try1.x.events.jsonl" ] && [ -f "$C/ev/o.try0x.events.jsonl" ]' ""
+  case $ppid in ''|0|*[!0-9]*) :;; *) kill -KILL "$ppid" 2>/dev/null;; esac
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0; while [ "$i" -lt 150 ]; do case $(field "$C/ev/o" state 2>/dev/null) in ended) break;; *) :;; esac; sleep 0.2; i=$((i+1)); done
+  echo "     events try: bg rc=$rc pid=$ppid stop=$(cat "$C/ev/o.stop" 2>/dev/null)"
+  check "events try: watcher wrote ended record" '[ "$(field "$C/ev/o" state)" = ended ]' ""
+  check "events try: reason killed by watcher takeover" '[ "$(field "$C/ev/o" reason)" = killed ]' ""
+  check "events try: last_stop_reason stop (highest real try wins, decoys ignored)" '[ "$(field "$C/ev/o" last_stop_reason)" = stop ]' ""
+  check "events try: final_error is the real try2 503, not a decoy" '[ "$(field "$C/ev/o" final_error)" = "503: overloaded" ]' ""
+  check "events try: real o.try1 events file still present" '[ -f "$C/ev/o.try1.events.jsonl" ]' ""
+  check "events try: decoy o.try1.x still present untouched" '[ -f "$C/ev/o.try1.x.events.jsonl" ]' ""
+  check "events try: decoy o.try0x still present untouched" '[ -f "$C/ev/o.try0x.events.jsonl" ]' ""
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
