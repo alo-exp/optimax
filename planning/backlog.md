@@ -17,7 +17,7 @@ Severity is the triaged severity: S1 Critical, S2 High, S3 Medium, S4 Low. Line 
 | S1 Critical | 0 | 0 | 0 | 0 |
 | S2 High | 1 | 0 | 0 | 1 |
 | S3 Medium | 17 | 0 | 0 | 17 |
-| S4 Low | 40 | 236 | 7 | 283 |
+| S4 Low | 44 | 264 | 7 | 315 |
 
 The review reported four of the five "could do later" items as Medium. They are listed as Low here because they are hardening, not live defects.
 
@@ -490,6 +490,38 @@ The review reported four of the five "could do later" items as Medium. They are 
 - **Problem:** Every test job runs on ubuntu, so no CI run exercises the Windows command dialect in `tests/_hostcase.py`. The round-9 review found two Windows-only test failures this way in the host and quoting suites.
 - **Why deferred:** The coordinator decided on 2026-12-23 to add the job in 0.7.7 and not in 0.7.6, because a new CI job changes the 0.7.6 release scope.
 - **Fix:** Add a non-blocking windows-latest job in 0.7.7 that runs only `tests/test_platform_guards.py` and `tests/test_activation_user.py`, which split commands with `tests/_hostcase.py`. Add a workflow assertion that the job runs on windows-latest and stays non-blocking.
+
+### D59. Human plan lines print commands without quoting (S4)
+
+- **Source:** `r10ehi/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack.py:3254`; `skills/context-stack/scripts/stack.py:3283`; `skills/context-stack/scripts/stack.py:3320`; `skills/context-stack/scripts/stack.py:3338`; `skills/context-stack/SKILL.md:18`
+- **Problem:** The human `$` lines join argv with plain spaces and no quoting. A spaced path splits into extra words if copied. Action steps with no argv also print their description after `$`. The JSON argv stays exact, so this is display only.
+- **Why deferred:** The same lines are in 0.7.5 and 0.7.6 did not touch them, so they predate this release.
+- **Fix:** Quote argv host aware, as `stack.py:137` does for the TOML rerun, and do not print action steps as `$` commands. Add a test with a spaced bin path asserting each `$` line parses back to the JSON argv.
+
+### D60. Pages docs claim hashed names for fixed name font files (S4)
+
+- **Source:** `r10ehi/F-P4a1-2`
+- **Where:** `docs/GITHUB-PAGES.md:36`; `site/build.js:199`
+- **Problem:** The sentence says asset file names contain a hash of their content. Fonts and licence texts are copied under fixed package names with no hash. A font update at the same pinned version would not change those names.
+- **Why deferred:** The hashed names sentence is unchanged from 0.7.5, and the fixed name font copies are cosmetic for authors.
+- **Fix:** Limit the hashed names claim to the generated stylesheet, scripts and search indexes. Add a doc test that no fixed name asset is described as hashed.
+
+### D61. Activation header states the owner check for all preference files (S4)
+
+- **Source:** `r10emx/F-P2b-1`
+- **Where:** `skills/optimax/scripts/activation.py:26`; `skills/optimax/scripts/activation.py:453`; `skills/optimax/references/policy.md:156`
+- **Problem:** The header says preference files must be owned by the current uid. The code owner checks only the project file, and user preferences are exempt. A user file owned by another uid resolves normally, against the header.
+- **Why deferred:** The same header and code are in 0.7.5, and there is no evidence above Low.
+- **Fix:** Limit the header sentence to the project preference file. Add a doc test asserting the header names the project only scope.
+
+### D62. LeanCTX instruction plan reads through a symlink that apply refuses (S4)
+
+- **Source:** `r10emx/F-P3-1`
+- **Where:** `skills/context-stack/scripts/stack_hosts.py:1357`; `skills/context-stack/scripts/stack_hosts.py:1469`; `skills/context-stack/SKILL.md:18`
+- **Problem:** The plan reads a `CLAUDE.md` or `AGENTS.md` symlinked outside the home or host root. The outside lines reach the plan diff. Apply then refuses the same path as outside its host root.
+- **Why deferred:** The function is byte identical to 0.7.5, and 0.7.6 does not claim to change it.
+- **Fix:** Refuse an outside root target at plan stage, as apply does. Add a test with a symlinked instruction file outside the fake home asserting refusal and no outside marker in the plan.
 
 ## 0.7.6 Lows (fix in 0.7.7)
 
@@ -2053,6 +2085,7 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 ### L231. Dialect-mix scan misses helper, f-string and product-default text (S4)
 
 - **Source:** `sw10/F-SW-2`
+- **Also found by:** round 10 Medium rung (`r10emd/F-C1c-1`).
 - **Where:** `tests/test_platform_guards.py:479-480`; `tests/test_platform_guards.py:464`; `tests/test_platform_guards.py:477-478`; `tests/test_platform_guards.py:482-490`
 - **Problem:** The scan checks each function alone. Fixed-dialect text built in a helper, in an f-string, or by a product call that defaults to the host dialect is missed when the split is in another function. A function that mentions `is_windows` and `patch` anywhere is skipped whole, even for a split outside the pin. No real test file is shown using a missed shape, so this is a latent scanner gap.
 - **Fix:** Track the text across functions to the split site, or scan whole files for these shapes. Scope the pin exemption to splits inside the pin. Add scanner cases for helper-built text, an f-string split, a split after the pin block, and product-default text.
@@ -2119,6 +2152,202 @@ Each was found by the 0.7.6 review in code or docs that 0.7.6 changed, and triag
 - **Where:** `tests/test_platform_guards.py:540`; `tests/test_platform_guards.py:558`; `tests/test_activation_user.py:1059`; `skills/optimax/scripts/activation.py:1800`; `skills/optimax/scripts/performance.py:2774-2775`
 - **Problem:** The reason at line 558 cites activation.py lines 1465 and 1815, but its `on --user alice` check at line 1059 is printed at activation.py:1800. The reason at line 540 says activation prints the user, but the printer is performance.py:2774-2775. Both reasons are still true because the user is printed raw, so only the citations are wrong.
 - **Fix:** Add activation.py:1800 to the first reason and name performance.py:2774-2775 as the printer in the second. Add a check that each allow-list reason cites the line that prints the flag it excuses.
+
+### L241. Printed command helper loses a command with a backtick in its path (S4)
+
+- **Source:** `r10el/F-C1c-1`
+- **Where:** `tests/_hostcase.py:106`; `skills/optimax/scripts/activation.py:1487`
+- **Problem:** The span regex stops at a backtick inside a quoted path. For a root holding a backtick, `printed_commands` returns no commands. Replay observed an empty result for such a root. The product prints the path correctly inside a backtick span.
+- **Fix:** Make the span extraction allow a backtick inside a quoted path. Add a test with a backtick root expecting the single full argv.
+
+### L242. Child dialect scan skips every quoted flag value (S4)
+
+- **Source:** `r10emd/F-C1c-2`
+- **Where:** `tests/test_platform_guards.py:989`; `tests/test_performance_user.py:421`
+- **Problem:** Line 989 skips any flag value that starts with a quote, single or double. A POSIX single quoted literal such as `--root '/tmp/my repo'` passes the child scan unchecked. Existing quoted literals are printer pinned, so nothing breaks today.
+- **Fix:** Scan quoted flag values too, or pin them as the existing printer pinned cases are pinned. Add a scanner case with a single quoted `--root` literal in a child reading function asserting it is flagged.
+
+### L243. Stack deny line omits the unlisted tool instead of saying unavailable (S4)
+
+- **Source:** `r10ehi/F-P2a-2`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:688`; `skills/review-ladder/SKILL.md:47`; `skills/optimax/references/calculator.md:91`
+- **Problem:** With only one of graphify and leanctx listed, the printed stack line omits the other tool key. The docs say a tool the guard does not require says `unavailable`. The shorter line still passes the guard, so nothing is wrongly denied.
+- **Fix:** Always print the unlisted tool with `unavailable`. Add a test for each single listed case asserting the other key says `unavailable`.
+
+### L244. Ledger directory check folds case on a case sensitive volume (S4)
+
+- **Source:** `r10ehi/F-P2b-1`
+- **Where:** `skills/optimax/scripts/activation.py:742`; `skills/optimax/scripts/activation.py:735`
+- **Problem:** The check case folds the `model-perf` segment. A prefs path under a distinct `MODEL-PERF` directory is refused on a case sensitive volume, although that directory holds no ledger. This is a conservative refusal on a contrived path, with no wrong write.
+- **Fix:** Compare the segment exactly where the filesystem is case sensitive, or fold only when the names are the same directory. Add a test with a `MODEL-PERF` sibling path on a case sensitive filesystem expecting the write.
+
+### L245. Activation test backtick spans truncate at a backtick in the path (S4)
+
+- **Source:** `r10ehi/F-PXb-1`
+- **Where:** `tests/test_activation.py:793`; `tests/test_activation.py:816`; `skills/optimax/scripts/activation.py:1487`
+- **Problem:** The findall span stops at a backtick inside the quoted root. At line 793 the split raises on the unbalanced fragment. At line 816 the truncated fragment is checked instead of the real command. This needs a backtick in the checkout or temp path, with no product fault.
+- **Fix:** Extract the printed command backtick safe at both sites, or reuse a shared helper. Add a case with a backtick root expecting the one full status argv.
+
+### L246. Activation user command helper truncates at a backtick in the path (S4)
+
+- **Source:** `r10ehi/F-PXb-2`
+- **Where:** `tests/test_activation_user.py:891`; `skills/optimax/scripts/activation.py:1487`
+- **Problem:** The `commands` helper returns only the fragment before a backtick in the quoted root. Callers that filter for status then fail, and callers that run the fragment run a truncated command. This needs a backtick in the checkout or temp path, with no product fault.
+- **Fix:** Make the helper backtick safe. Add a test with a backtick root expecting the full command.
+
+### L247. Dispatch guard test helper truncates at a backtick in the path (S4)
+
+- **Source:** `r10ehi/F-PXb-3`
+- **Where:** `tests/test_dispatch_guard.py:72`; `tests/test_dispatch_guard.py:1604`; `skills/optimax/scripts/activation.py:1487`
+- **Problem:** Both the helper at line 72 and the direct findall at line 1604 truncate at a backtick in the project root. The two command checks then fail or never see the whole command. This needs a backtick in the root, with no product fault.
+- **Fix:** Use a backtick safe extraction at both sites. Add a case with a backtick root expecting two whole commands.
+
+### L248. Template test expects the raw script path instead of the placeholder (S4)
+
+- **Source:** `r10ehi/F-C1a-1`
+- **Where:** `tests/test_performance_controller.py:2199`; `skills/optimax/scripts/performance.py:2071`; `skills/optimax/scripts/activation.py:1482`
+- **Problem:** The script needle is `_hostcase.quote(str(SCRIPT))`, which never substitutes a placeholder. The product prints `<path>` for a script path over 300 characters or unsafe on Windows. The test then fails although the printed command is correct.
+- **Fix:** Build the script needle with the placeholder rule, as the root needle does through `expected_root`. Add a case with a long script path expecting the placeholder form.
+
+### L249. Doctor command test expects the raw script path instead of the placeholder (S4)
+
+- **Source:** `r10ehi/F-C1a-2`
+- **Where:** `tests/test_performance_controller.py:6276`; `tests/test_performance_controller.py:6298`; `skills/optimax/scripts/performance.py:1363`
+- **Problem:** The test binds the resolved script path verbatim and asserts it as the script word. The doctor printer can print `<path>` for a long or Windows unsafe script path. The test then fails although the printed command is correct. No failing run was observed.
+- **Fix:** Expect the placeholder form for such a path, as the printer prints it. Add a case with a long or unsafe script path expecting `<path>`.
+
+### L250. Child dialect scan exempts a whole function for one guarded branch (S4)
+
+- **Source:** `r10ehi/F-C1c-2`
+- **Where:** `tests/test_platform_guards.py:825`; `tests/test_platform_guards.py:974`
+- **Problem:** One guarded check marks the whole function as branching. Every literal in that function is then skipped, guarded or not. A bare literal beside a guarded one goes unchecked. No current test has that shape.
+- **Fix:** Exempt only the literals inside the guard, not the whole function. Add a scanner case with one guarded and one bare literal asserting the bare one is flagged.
+
+### L251. Stack deny prints a POSIX graph command with no Windows note (S4)
+
+- **Source:** `r10exh/F-P2a-1`
+- **Where:** `skills/optimax/scripts/dispatch_guard.py:685`; `skills/optimax/scripts/dispatch_guard.py:700`; `skills/review-ladder/SKILL.md:43`
+- **Problem:** `_stack_reason` takes no windows flag and prints `GRAPHIFY_OUT=graphify-out graphify update <copy> --no-cluster` on every host. On Windows PowerShell or cmd that form is parsed as a command name and fails. The docs note setting `GRAPHIFY_OUT` in the process environment on other shells.
+- **Fix:** Print the Windows form, or add the process environment note from `SKILL.md:43`. Add a Windows dialect test asserting the printed command parses with `GRAPHIFY_OUT` set.
+
+### L252. Agentmemory env plan reads through a symlink that apply refuses (S4)
+
+- **Source:** `r10exh/F-P3-2`
+- **Where:** `skills/context-stack/scripts/stack_install.py:1451`; `skills/context-stack/scripts/stack_install.py:1521`
+- **Problem:** The plan reads the `.env` file through a symlink to a file outside the home. Its lines reach the plan diff. Apply then refuses the same path as outside its authorized root. The user sees only their own file, and the refusal is a handled error.
+- **Fix:** Refuse a symlinked or outside root `.env` at plan stage, as apply does. Add a test with a symlinked `.env` outside the fake home asserting the plan refuses and shows no outside line.
+
+### L253. Consent update runs unlocked when POSIX flock fails (S4)
+
+- **Source:** `r10exh/F-P3-3`
+- **Where:** `skills/context-stack/scripts/stack_install.py:185`; `skills/context-stack/scripts/stack_install.py:160`; `CHANGELOG.md:403`
+- **Problem:** On POSIX a failed flock sets `fd` to None and the update runs with no lock. The Windows branch refuses instead. Two concurrent runs can overwrite each other and lose a consent change. Losing an update needs a filesystem without flock plus concurrent runs, shown only with a mocked flock.
+- **Fix:** Refuse the update when the POSIX lock cannot be taken, or reword the locked claim in the changelog. Add a test that forces flock to fail asserting refusal with consent unchanged.
+
+### L254. Codex fallback line omits the env only case (S4)
+
+- **Source:** `r10exh/F-P4a2-1`
+- **Where:** `skills/optimax/references/platforms.md:71`; `skills/optimax/references/platforms.md:84`
+- **Problem:** The fallback line names only the recorded under another id exception to `--source`. It leaves out the `auto:env` case where the hook prints `on` without `--source`. A reader following the line would run `on --source auto:env`, which the shell refuses. The qualified statement at line 84 is a workaround.
+- **Fix:** Add the `auto:env` branch to the fallback line at `platforms.md:71`. Add a doc test asserting that line mentions running without `--source` for `auto:env`.
+
+### L255. Drive prefix error quotes the normalized path, not the submitted entry (S4)
+
+- **Source:** `r10exh/F-P5-1`
+- **Where:** `skills/optimax/scripts/work_breakdown.py:143`; `skills/optimax/scripts/work_breakdown.py:145`; `skills/optimax/scripts/work_breakdown.py:141`
+- **Problem:** Line 143 normalizes the entry before line 145 formats it. For `src/../C:/x` the message quotes `C:/x` instead of the submitted entry. The first check at line 141 correctly quotes the original. The rejection is still correct, so this is cosmetic.
+- **Fix:** Quote the original entry in the second check, as the first check does. Add a test with `src/../C:/x` asserting the message names the submitted entry.
+
+### L256. Activation test expects the verbatim script path instead of the placeholder (S4)
+
+- **Source:** `r10exh/F-PXb-1`
+- **Where:** `tests/test_activation.py:657`; `skills/optimax/scripts/activation.py:1743`; `skills/optimax/scripts/activation.py:1482`
+- **Problem:** The test asserts the verbatim script path in the hook text. The hook prints `<path-to-optimax>/performance.py` for a path over 300 characters or unsafe on Windows. The needle then cannot match correct output.
+- **Fix:** Expect the placeholder form on such hosts. Add a case with a long script path expecting the placeholder.
+
+### L257. Dispatch guard test expects the verbatim script path on Windows (S4)
+
+- **Source:** `r10exh/F-PXb-2`
+- **Where:** `tests/test_dispatch_guard.py:2564`; `skills/optimax/scripts/dispatch_guard.py:1728`; `skills/optimax/scripts/dispatch_guard.py:1177`
+- **Problem:** The test expects `str(PERFORMANCE)` as the script word. On Windows the guard prints `<skill scripts dir>/performance.py` for a long or unsafe scripts path. POSIX long paths are unaffected. The test then fails although the guard output is correct.
+- **Fix:** Expect the placeholder form on Windows for such a path. Add a Windows case with a long scripts path expecting the placeholder.
+
+### L258. Receipt command test expects the verbatim script path instead of the placeholder (S4)
+
+- **Source:** `r10exh/F-PXb-3`
+- **Where:** `tests/test_performance_controller.py:1629`; `skills/optimax/scripts/performance.py:349`
+- **Problem:** The needle builds the receipt script with `_hostcase.quote`, which never substitutes a placeholder. The product prints `<skill scripts dir>/receipt.py` for a long or unsafe path. The needle then cannot match correct output.
+- **Fix:** Build the needle with the placeholder rule. Add a case with a long checkout path expecting the placeholder form.
+
+### L259. Relocate test matches the raw JSON spelling instead of the printed form (S4)
+
+- **Source:** `r10exh/F-C1a-1`
+- **Where:** `tests/test_performance.py:885`; `skills/optimax/scripts/performance.py:1383`
+- **Problem:** The check looks for the raw bound spelling inside the JSON text. The product prints it through `ensure_ascii` and `shlex.quote`. The needle is absent when the temp path holds a quote or a non ASCII name, although the printed command is correct.
+- **Fix:** Parse the printed relocate `--json` word and load the JSON, as the controller test does. Add a case with a quote or non ASCII temp path expecting the bound root.
+
+### L260. Dialect mix scan misses Windows double quoted text split unpinned (S4)
+
+- **Source:** `r10exh/F-C1c-2`
+- **Where:** `tests/test_platform_guards.py:465`; `tests/test_platform_guards.py:464`
+- **Problem:** The pattern detects only POSIX single quoted segments. A Windows double quoted spaced path split without a pin is never flagged. No current site breaks. This is the opposite dialect half of the pattern, which the earlier scan finding does not cover.
+- **Fix:** Add a Windows double quoted segment pattern beside the POSIX one. Add a scanner case with an unpinned split of a double quoted Windows path asserting it is flagged.
+
+### L261. Activation root test builds the needle from the raw other path (S4)
+
+- **Source:** `r10emx/F-PXb-1`
+- **Where:** `tests/test_activation.py:972`; `skills/optimax/scripts/activation.py:1745`
+- **Problem:** The needle quotes `str(other)` directly, which never substitutes a placeholder. The hook prints `<project-root>` for a path over 300 characters or unsafe on Windows. The needle then cannot match correct hook output.
+- **Fix:** Build the needle in the form the hook prints, placeholder included. Add a case with a long other root expecting the placeholder.
+
+### L262. Guard root needle requotes the bare Windows placeholder (S4)
+
+- **Source:** `r10emx/F-PXb-2`
+- **Where:** `tests/test_dispatch_guard.py:2685`; `tests/_hostcase.py:56`; `skills/optimax/scripts/dispatch_guard.py:1178`
+- **Problem:** `expected_root` returns the bare placeholder word on Windows. Quoting it gives a quoted placeholder, but the guard prints the bare form. For a long POSIX root in activation text, `expected_root` returns the full path while the hook prints the placeholder. The needle misses in both cases.
+- **Fix:** Match the printer form for each site instead of quoting `expected_root` blindly. Add cases for a Windows placeholder root and a long POSIX root expecting the printed form.
+
+### L263. Restore command test expects the verbatim repo path instead of the placeholder (S4)
+
+- **Source:** `r10emx/F-PXb-3`
+- **Where:** `tests/test_performance_controller.py:802`; `skills/optimax/scripts/performance.py:1370`; `skills/optimax/scripts/performance.py:194`
+- **Problem:** The expected restore line quotes the resolved repo path verbatim. The restore printer goes through `_shell_word`, which prints `<path>` for a long or unsafe path. The full line then cannot match correct output.
+- **Fix:** Build the expected repo word with the placeholder rule. Add a case with a long repo path expecting the placeholder form.
+
+### L264. Printed command test rejects every placeholder command (S4)
+
+- **Source:** `r10emx/F-PXb-4`
+- **Where:** `tests/test_activation_user.py:978`; `tests/test_activation_user.py:992`; `skills/optimax/scripts/activation.py:1745`
+- **Problem:** Both checks reject any printed command that holds an opening angle bracket. On a long or unsafe host the hook correctly prints `<project-root>` placeholders. The test fails although the output is correct and runnable after substitution.
+- **Fix:** Accept the documented placeholder forms, or skip the check when a placeholder is printed. Add a long path case asserting placeholder commands are handled as documented.
+
+### L265. Printed root scan skips needles built from other variables (S4)
+
+- **Source:** `r10emx/F-PXb-5`
+- **Where:** `tests/test_platform_guards.py:1065`; `tests/test_activation.py:972`
+- **Problem:** The gate looks only for `str(self.root)` or `str(root)` in the segment. A needle built from `str(other)` or from `expected_root(self.root)` is skipped before any check. The real site at `test_activation.py:972` is never checked. No product behaviour is wrong.
+- **Fix:** Widen the gate to flag root needles from any variable, or scan every printed command assertion. Add a scanner case with a `quote(str(other))` needle asserting a violation.
+
+### L266. Final texts bound is absolute under a long POSIX path (S4)
+
+- **Source:** `r10emx/F-PXb-6`
+- **Where:** `tests/test_dispatch_guard.py:1585`; `skills/optimax/scripts/dispatch_guard.py:1174`
+- **Problem:** The test bounds the deny text at 1700 characters outright. On POSIX the guard prints full paths with no placeholder, so a long temp or checkout path pushes correct text past the bound. This is a static trace with no replay.
+- **Fix:** Bound the text net of the fixture path lengths. Add a long path case asserting the bound still passes.
+
+### L267. Remedy command test expects the verbatim root instead of the placeholder (S4)
+
+- **Source:** `r10emx/F-C1a-1`
+- **Where:** `tests/test_performance_controller.py:5029`; `tests/test_performance_controller.py:5040`; `skills/optimax/scripts/performance.py:1363`; `skills/optimax/scripts/performance.py:194`
+- **Problem:** The parsed root token is compared to `str(new)` verbatim, and line 5040 rejects any placeholder on POSIX. The printer prints `<path>` for a root over 300 characters or unsafe on Windows. The test fails although the printed command is correct. This is a static trace.
+- **Fix:** Accept the placeholder form for such a root. Add a case with a long temp root expecting `<path>` in place of the verbatim root.
+
+### L268. Doctor command helper expects verbatim paths and the wrong root placeholder (S4)
+
+- **Source:** `r10emx/F-C1a-2`
+- **Where:** `tests/test_performance_controller.py:593`; `tests/test_performance_controller.py:596`; `skills/optimax/scripts/performance.py:1363`; `skills/optimax/scripts/performance.py:194`
+- **Problem:** The helper quotes the resolved script path verbatim, so it never matches a printed `<path>`. For the root it quotes `expected_root`, which gives `<project-root>`, while the doctor printer prints `<path>`. Both halves miss on a long or unsafe host. This is a static trace.
+- **Fix:** Build both words in the form `_script_command` prints, `<path>` included. Add a long checkout case asserting the message ends with the helper command.
 
 ## Could do later (hardening and test coverage)
 
