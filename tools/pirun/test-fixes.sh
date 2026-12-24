@@ -4074,6 +4074,32 @@ t_usage_parse_error_reused_out_records_exit() {
   check "reused parse2: .stderr names --bogus" 'grep -q -- "--bogus" "$C/out.stderr" 2>/dev/null' "$C/out"
 }
 
+t_usage_no_out_env_note_stderr_only() {
+  # r6-12 cycle 1 RED (ela/F-P1-1): with no --out, a bad default-group env
+  # var (PIREPORTTO=abc) on a usage failure must leave the cwd untouched
+  # (no .model or other PREFIX file) and put the note on stderr instead.
+  # On HEAD the unguarded append to "$OUT.model" creates ./.model.
+  # Control: the same bad var with --out still notes in PREFIX.model once.
+  local rc=0 before="" after="" scratch="" err=""
+  scratch="$C/noout-scratch"
+  mkdir -p "${scratch:?}"
+  : > "${scratch:?}/seed.txt"
+  before=$(cd "${scratch:?}" && ls -A1 | sort)
+  ( cd "${scratch:?}" && PIREPORTTO=abc "$PIRUN" >"$C/noout-run.out" 2>"$C/noout-run.err" ); rc=$?
+  after=$(cd "${scratch:?}" && ls -A1 | sort)
+  err=$(cat "$C/noout-run.err" 2>/dev/null)
+  check "no-out envnote: rc 2" '[ $rc = 2 ]' ""
+  check "no-out envnote: stderr carries the default-group note" 'printf "%s" "$err" | grep -q "PIREPORTTO=abc is not a whole number of at most 9 digits: using 300 "' ""
+  check "no-out envnote: stderr carries the usage message" 'printf "%s" "$err" | grep -q "missing a required option"' ""
+  check "no-out envnote: cwd gains no new files (no .model)" '[ "$before" = "$after" ] && [ ! -e "${scratch:?}/.model" ]' ""
+  check "no-out envnote: seed file untouched" '[ -f "${scratch:?}/seed.txt" ] && [ ! -s "${scratch:?}/seed.txt" ]' ""
+  ( export PIREPORTTO=abc; runp --out "$C/without" --prompt finish >"$C/without.log" 2>&1 ); rc=$?
+  check "no-out envnote control: --out rc 0" '[ $rc = 0 ]' "$C/without"
+  check "no-out envnote control: note in PREFIX.model exactly once" '[ "$(grep -c "^PIREPORTTO=abc is not a whole number of at most 9 digits: using 300 " "$C/without.model" 2>/dev/null || true)" = 1 ]' "$C/without"
+  check "no-out envnote control: no note on stderr" '! grep -q "PIREPORTTO=abc is not a whole" "$C/without.log" 2>/dev/null' "$C/without"
+  return 0
+}
+
 t_signal_timing_term_before_traps() {
   local bg rc i seen
   mkdir -p "$C/shim"
@@ -7950,6 +7976,29 @@ t_gate_wait_lines_once_per_reason() {
   return 0
 }
 
+
+t_doc_env_notes_no_out_stderr() {
+  # r6-12 cycle 2 RED (docs): dropped note goes to PREFIX.model with --out
+  # and to stderr with no --out. Pinned where: pirun.sh env_num comment
+  # (~:131-133), pirun.sh header default-group sentence, and the README
+  # Environment section (default-group rows, the "Default with a note"
+  # sentence, and the What-it-writes PREFIX.model row).
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh
+  local hdr="" envsec="" wrsec="" envnum=""
+  hdr=$(sed -n '1,120p' "${pirun:?}" | sed 's/^# //' | tr '\n' ' ')
+  envnum=$(sed -n '/^env_num_good()/,+2p' "${pirun:?}" | head -n 1)
+  envsec=$(awk '/^## Environment/,/^## Install and test/' "${readme:?}")
+  [ -n "${envsec:-}" ] || envsec=$(cat "${readme:?}")
+  wrsec=$(awk '/^## What it writes/,/^## Stop reasons/' "${readme:?}")
+  [ -n "${wrsec:-}" ] || wrsec=$(cat "${readme:?}")
+  check "doc envnotes no-out: header names stderr with no --out" 'printf "%s" "$hdr" | grep -qiE "stderr[^.]*no[^.]*--out|no[^.]*--out[^.]*stderr"' ""
+  check "doc envnotes no-out: header names PREFIX.model for the note" 'printf "%s" "$hdr" | grep -q "PREFIX.model"' ""
+  check "doc envnotes no-out: README Environment names stderr with no --out" 'printf "%s" "$envsec" | grep -qiE "stderr[^.]*no[^.]*--out|no[^.]*--out[^.]*stderr"' ""
+  check "doc envnotes no-out: README default-group rows name stderr with no --out" 'printf "%s" "$envsec" | grep -F "PIREPORTTO" | grep -qiE "stderr[^.]*no[^.]*--out|no[^.]*--out[^.]*stderr"' ""
+  check "doc envnotes no-out: README What-it-writes model row names stderr with no --out" 'printf "%s" "$wrsec" | grep "PREFIX.model" | grep -qiE "stderr[^.]*no[^.]*--out|no[^.]*--out[^.]*stderr"' ""
+  check "doc envnotes no-out: env_num comment names stderr with no --out" 'grep -qiE "stderr[^.]*no[^.]*--out|no[^.]*--out[^.]*stderr" "${pirun:?}"' ""
+  return 0
+}
 
 t_doc_gate_wait_lines() {
   # r6-5 cycle 5 RED (docs): header and README name all four slot-wait lines

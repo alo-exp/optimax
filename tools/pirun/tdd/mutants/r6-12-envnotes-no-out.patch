@@ -1,0 +1,12 @@
+# killer: t_usage_no_out_env_note_stderr_only
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -792,7 +792,7 @@
+ os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "${ORIGARGS[@]}"
+ fi
+ unset _REEXEC_PASS _CARRIED_STARTED _CARRIED_ENVNOTES
+-if [ -n "$_ENV_NOTES" ]; then if [ -n "$OUT" ]; then printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; else printf '%s\n' "$_ENV_NOTES" >&2; fi; _ENV_NOTES=; fi
++if [ -n "$_ENV_NOTES" ]; then printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; fi
+ [ -n "$_CARRIED_SIG" ] && SIGP=$_CARRIED_SIG; unset _CARRIED_SIG
+ if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
+ for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
