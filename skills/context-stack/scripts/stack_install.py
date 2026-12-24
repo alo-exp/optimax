@@ -7,12 +7,17 @@ data (argv lists); `run_plan` is the only executor and it refuses to run without
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
+import errno
+import functools
 import hashlib
+import inspect
 import io
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -22,14 +27,20 @@ import sys
 import tarfile
 import tempfile
 import time
+import warnings
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
 try:  # works as a package member and as a top-level script module
-    from . import stack_probe
+    from . import stack_probe, stack_redact
+    from . import stack_runtime as rt
+    from . import stack_toml
 except ImportError:  # pragma: no cover - exercised when scripts/ is on sys.path
     import stack_probe
+    import stack_redact
+    import stack_runtime as rt
+    import stack_toml
 
 TOOLS = ("graphify", "agentmemory", "context_mode", "leanctx", "rtk")
 CAPABILITIES = ("install", "wire")
@@ -67,40 +78,23 @@ def _home(home=None):
 
 
 def stack_home(home=None, env=None):
-    """Optimax-private state dir: $OPTIMAX_STACK_HOME or ~/.optimax/stack."""
-    override = (env if env is not None else os.environ).get("OPTIMAX_STACK_HOME")
-    return Path(override) if override else _home(home) / ".optimax" / "stack"
+    """Optimax-private state dir: $OPTIMAX_STACK_HOME or ~/.optimax/stack (one resolver, shared with stack_runtime)."""
+    return rt.state_dir(env if env is not None else os.environ, home)
 
 
 def consent_path(home=None, env=None):
     return stack_home(home, env) / "consent.json"
 
 
-def _utc_now(now=None):
+def utc_now(now=None):
     moment = now or datetime.datetime.now(datetime.timezone.utc)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _atomic_write(path, text, mode=0o600, private_dir=False):
-    path = Path(path)
-    if private_dir:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temp, mode)
-        os.replace(temp, str(path))
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
+atomic_write = _atomic_write = rt.atomic_write
+
+
+_utc_now = utc_now  # the short names stay for this module's own callers
 
 
 # =========================================================================== consent store
@@ -112,7 +106,7 @@ def _empty_consent():
 def load_consent(home=None, env=None):
     """Return the store contents; a missing or corrupt store reads as empty (fail closed)."""
     try:
-        data = json.loads(consent_path(home, env).read_text(encoding="utf-8"))
+        data = json.loads(stack_toml.read_utf8(consent_path(home, env)))
     except (OSError, ValueError):
         return _empty_consent()
     if not isinstance(data, dict) or data.get("schema") != CONSENT_SCHEMA:
@@ -121,23 +115,126 @@ def load_consent(home=None, env=None):
     for key in ("tools", "opt_ins", "licenses"):
         if isinstance(data.get(key), dict):
             base[key] = data[key]
+    # a wrongly shaped nested value reads as "not granted": drop what is not an object where one is expected
+    base["tools"] = {tool: {cap: rec for cap, rec in caps.items() if isinstance(rec, dict)}
+                     for tool, caps in base["tools"].items() if isinstance(caps, dict)}
+    for key in ("opt_ins", "licenses"):
+        base[key] = {name: rec for name, rec in base[key].items() if isinstance(rec, dict)}
     if isinstance(data.get("log"), list):
         base["log"] = data["log"]
     return base
 
 
+def _corrupt_copy_name(path):
+    """A ``consent.json.corrupt-<time>`` name that no earlier copy already uses (two in one second must both stay)."""
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    for attempt in range(1000):
+        name = path.with_name("consent.json.corrupt-%s%s" % (stamp, "" if attempt == 0 else "-%d" % attempt))
+        if not name.exists():
+            return name
+    return path.with_name("consent.json.corrupt-%s-%d" % (stamp, os.getpid()))
+
+
+def _drops_entries(data, loaded):
+    """True when ``load_consent`` left out something the file holds (a wrongly shaped entry)."""
+    for key in ("tools", "opt_ins", "licenses"):
+        if data.get(key, {}) != loaded[key]:
+            return True
+    return data.get("log", []) != loaded["log"]
+
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # not Windows
+    msvcrt = None
+
+
+@contextlib.contextmanager
+def _consent_lock(home, env):
+    """Exclusive lock for one read-modify-write of the consent store, so a concurrent writer cannot restore what
+    another just changed.  On POSIX the state folder itself is locked (no extra file appears in it); on Windows a
+    ``consent.json.lock`` file is; a Windows lock failure refuses the update. The POSIX and unsupported-platform
+    fallback is unchanged."""
+    root = rt.state_write_root(env, home)
+    folder = rt.contained_path(consent_path(home, env).parent, root)
+    fd = None
+    windows_lock = fcntl is None and msvcrt is not None
+    lock_name = "consent.json.lock"
+    try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if fcntl is not None:
+            fd = os.open(str(folder), os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        elif windows_lock:
+            lock_name = str(rt.contained_path(folder / lock_name, root))
+            fd = os.open(lock_name, os.O_RDWR | os.O_CREAT, 0o600)
+            os.lseek(fd, 0, os.SEEK_SET)
+            for attempt in range(10):
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    # The CRT reports a byte-range lock conflict as EACCES.
+                    if exc.errno != errno.EACCES or attempt == 9:
+                        raise
+                    time.sleep(0.1)
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        if windows_lock:
+            raise ConsentError("cannot lock %s: %s; consent was not changed" % (lock_name, exc)) from exc
+        fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                elif msvcrt is not None:  # pragma: no cover - Windows only
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            os.close(fd)
+
+
+def _locked_update(function):
+    """Run a consent-store update (load, change, save) under :func:`_consent_lock`."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        with _consent_lock(bound.arguments.get("home"), bound.arguments.get("env")):
+            return function(*args, **kwargs)
+    return wrapper
+
+
 def _load_for_update(home, env):
     path = consent_path(home, env)
+    root = rt.state_write_root(env, home)
+    rt.contained_path(path, root)
     if path.exists():
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(stack_toml.read_utf8(path))
             if isinstance(data, dict) and data.get("schema") == CONSENT_SCHEMA:
-                return load_consent(home, env)
+                loaded = load_consent(home, env)
+                if _drops_entries(data, loaded):  # the save below would silently lose them: keep a copy first
+                    try:
+                        _atomic_write(_corrupt_copy_name(path), path.read_bytes(), root=root, follow_leaf=False)
+                    except OSError:
+                        pass
+                return loaded
         except (OSError, ValueError):
             pass
-        backup = path.with_name("consent.json.corrupt-" + time.strftime("%Y%m%d%H%M%S"))
         try:
-            os.replace(str(path), str(backup))
+            rt.replace_contained(path, _corrupt_copy_name(path), root=root)
         except OSError:
             pass
     return _empty_consent()
@@ -146,7 +243,8 @@ def _load_for_update(home, env):
 def _save(data, home, env):
     data["log"] = data["log"][-CONSENT_LOG_LIMIT:]
     _atomic_write(consent_path(home, env), json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                  mode=0o600, private_dir=True)
+                  root=rt.state_write_root(env, home), private_dir=True)
+    rt.prune_backups(env, home)  # every consented change passes here, so old backups never pile up
 
 
 def _expand_tools(tools):
@@ -173,6 +271,7 @@ def _record(data, bucket, key, decision, source, action, now):
     data["log"].append({"at": stamp, "action": action, "target": key, "source": source})
 
 
+@_locked_update
 def grant(tools, caps, source, home=None, env=None, now=None):
     """Record `install`/`wire` consent for tools (list or "all"). Returns the stored tool records."""
     names, cap_names = _expand_tools(tools), _check_caps(caps)
@@ -186,6 +285,7 @@ def grant(tools, caps, source, home=None, env=None, now=None):
     return {tool: copy.deepcopy(data["tools"][tool]) for tool in names}
 
 
+@_locked_update
 def revoke(tools, caps, source, home=None, env=None, now=None):
     names, cap_names = _expand_tools(tools), _check_caps(caps)
     data = _load_for_update(home, env)
@@ -202,6 +302,7 @@ def granted(tool, cap, home=None, env=None):
     return isinstance(record, dict) and record.get("decision") == "granted"
 
 
+@_locked_update
 def opt_in(names, source, home=None, env=None, now=None):
     items = [names] if isinstance(names, str) else list(names)
     for name in items:
@@ -218,6 +319,77 @@ def opted_in(name, home=None, env=None):
     return isinstance(record, dict) and record.get("decision") == "granted"
 
 
+@_locked_update
+def opt_out(names, source, home=None, env=None, now=None):
+    """Withdraw stored opt-ins (the log keeps the grant and the withdrawal); returns the names withdrawn."""
+    items = [names] if isinstance(names, str) else list(names)
+    for name in items:
+        if name not in OPT_INS:
+            raise ConsentError("unknown opt-in %r (expected one of %s)" % (name, ", ".join(OPT_INS)))
+    items = [name for name in items if opted_in(name, home, env)]
+    if not items:
+        return []
+    data = _load_for_update(home, env)
+    for name in items:
+        _record(data, data["opt_ins"], name, "revoked", source, "opt_out", now)
+    _save(data, home, env)
+    return items
+
+
+def project_roots(home=None, env=None):
+    """The repository roots the stored ``project_files`` opt-in was given for (empty: it applies nowhere)."""
+    record = load_consent(home, env)["opt_ins"].get("project_files")
+    roots = record.get("roots") if isinstance(record, dict) and record.get("decision") == "granted" else None
+    return [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
+
+
+def _root_listed(root, roots):
+    """True when ``root`` is one of ``roots`` by the shared same-path rule (a case-respelled root is the same root)."""
+    real = os.path.realpath(str(root))
+    return any(rt.same_path(real, item) for item in roots)
+
+
+def opted_in_for(root, home=None, env=None):
+    """True when the ``project_files`` opt-in is granted and was given for the repository at ``root``."""
+    return opted_in("project_files", home, env) and _root_listed(root, project_roots(home, env))
+
+
+@_locked_update
+def grant_project_root(root, source, home=None, env=None, now=None):
+    """Record the ``project_files`` opt-in (when not yet granted) and add ``root`` to the repositories it covers."""
+    real = os.path.realpath(str(root))
+    if _root_listed(real, project_roots(home, env)):
+        return False
+    data = _load_for_update(home, env)
+    record = data["opt_ins"].get("project_files")
+    if not (isinstance(record, dict) and record.get("decision") == "granted"):
+        _record(data, data["opt_ins"], "project_files", "granted", source, "opt_in", now)
+        record = data["opt_ins"]["project_files"]
+    roots = [r for r in record.get("roots", []) if isinstance(r, str)] if isinstance(record.get("roots"), list) else []
+    record["roots"] = sorted(set(roots) | {real})  # the same-path check above already ruled out a respelling of ``real``
+    data["log"].append({"at": _utc_now(now), "action": "opt_in_project", "target": real, "source": source})
+    _save(data, home, env)
+    return True
+
+
+@_locked_update
+def withdraw_project_root(root, source, home=None, env=None, revoke_empty=False):
+    """Withdraw just the root granted by the failed command, keeping all other roots."""
+    roots = project_roots(home, env)
+    if not _root_listed(root, roots):
+        return False
+    roots = [item for item in roots if not rt.same_path(item, root)]
+    data = _load_for_update(home, env)
+    data["log"].append({"at": _utc_now(), "action": "opt_out_project", "target": root, "source": source})
+    if not roots and revoke_empty:
+        _record(data, data["opt_ins"], "project_files", "revoked", source, "opt_out", None)
+    else:
+        data["opt_ins"]["project_files"]["roots"] = roots
+    _save(data, home, env)
+    return True
+
+
+@_locked_update
 def accept_license(spec, source, home=None, env=None, now=None):
     """Accept a licence given as `name=ID`, e.g. `context-mode=Elastic-2.0` or `rtk=<note>`."""
     name, sep, value = str(spec).partition("=")
@@ -283,10 +455,10 @@ class Context:
         raw = platform or sys.platform
         self.platform = "darwin" if raw.startswith("darwin") else "linux" if raw.startswith("linux") else raw
         self.machine = (machine or _machine()).lower()
-        self.runner = runner or _default_runner
+        self.runner = runner or self._run_in_env
         self.fetch = fetch or _default_fetch
         self.opener = opener
-        self.spawn = spawn or _default_spawn
+        self.spawn = spawn or self._spawn_in_env
         self.sleep = sleep or time.sleep
         self.clock = clock or time.monotonic
         self.uid = uid if uid is not None else (os.getuid() if hasattr(os, "getuid") else 0)
@@ -299,13 +471,25 @@ class Context:
     def stack_home(self):
         return stack_home(self.home, self.env)
 
+    def _child_env(self, extra=None):
+        """This context's environment (never the real process environment) plus ``extra``, as a complete env."""
+        merged = dict(self.env)
+        merged.update(extra or {})
+        return merged
+
+    def _run_in_env(self, argv, env=None, timeout=None, cwd=None):
+        return _default_runner(argv, env=self._child_env(env), timeout=timeout, cwd=cwd)
+
+    def _spawn_in_env(self, argv, env, log_path, cwd=None):
+        return _default_spawn(argv, self._child_env(env), log_path, root=self.home, cwd=cwd)
+
     def extra_bin_dirs(self):
         return [self.home / ".cargo" / "bin", self.home / ".local" / "bin",
                 self.home / ".local" / "share" / "optimax" / "bin"]
 
     def which(self, name):
         """Absolute path of an executable on PATH or in the usual user bin dirs; else None."""
-        found = shutil.which(name, path=self.env.get("PATH", ""))
+        found = rt.find_on_path(name, self.env.get("PATH", ""))
         if found:
             return found
         for directory in self.extra_bin_dirs():
@@ -315,16 +499,14 @@ class Context:
         return None
 
     def program(self, name):
-        """argv[0] to use: the bare name when PATH finds it, an absolute path when only a user bin dir does."""
-        if shutil.which(name, path=self.env.get("PATH", "")):
-            return name
+        """Bind argv[0] to the absolute executable that passed lookup."""
         return self.which(name)
 
     def node_version(self, program=None):
         exe = program or self.program("node")
         if not exe:
             return None
-        rc, out, _ = self.runner([exe, "--version"], env=None, timeout=10)
+        rc, out, _ = stack_probe.ask(self.runner, self.env, [exe, "--version"], timeout=10)
         match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", out or "") if rc == 0 else None
         return tuple(int(x) for x in match.groups()) if match else None
 
@@ -338,7 +520,34 @@ def _machine():
     return _platform.machine()
 
 
+def _windows_pid_alive(pid):
+    """Liveness without signalling: os.kill(pid, 0) is TerminateProcess on Windows."""
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # access denied: it exists
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid):
+    if sys.platform == "win32":
+        try:
+            return _windows_pid_alive(int(pid))
+        except (ValueError, OSError, AttributeError):
+            return False
     try:
         os.kill(int(pid), 0)
         return True
@@ -348,18 +557,21 @@ def _pid_alive(pid):
         return True
 
 
-def _default_spawn(argv, env, log_path, cwd=None):
-    Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    log = open(str(log_path), "ab")
-    full = dict(os.environ)
-    full.update(env or {})
+def _default_spawn(argv, env, log_path, *, root, cwd=None):
+    """Start argv detached; ``env`` is its complete environment (None: this process's own)."""
+    log = rt.open_append(log_path, root=root)
+    full = dict(os.environ) if env is None else {str(k): str(v) for k, v in env.items()}
     kwargs = {"start_new_session": True} if hasattr(os, "setsid") else {}
     try:
         proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                 env=full, cwd=cwd, **kwargs)
     finally:
         log.close()
-    return proc.pid
+    pid = proc.pid
+    with warnings.catch_warnings():  # the server is detached on purpose and is not waited for
+        warnings.simplefilter("ignore", ResourceWarning)
+        del proc
+    return pid
 
 
 # =========================================================================== plans
@@ -420,9 +632,9 @@ def _verify(tool, **extra):
     return _act("verify_tool", params, desc="verify %s and record its resolved version" % tool)
 
 
-def resolve_rtk_tag(runner, env=None):
+def resolve_rtk_tag(runner, env=None, git="git"):
     """Newest strict vX.Y.Z tag of rtk-ai/rtk via `git ls-remote`, or None when unreachable."""
-    rc, out, _ = runner(["git", "ls-remote", "--tags", "--refs", RTK_REPO], env=env, timeout=30)
+    rc, out, _ = stack_probe.ask(runner, stack_probe._base_env(env), [git, "ls-remote", "--tags", "--refs", RTK_REPO], timeout=30)
     if rc != 0:
         return None
     best = None
@@ -555,7 +767,7 @@ def _plan_rtk(plan, ctx):
         plan.steps.append(_cmd([brew, "tap", "rtk-ai/rtk"], group="rtk", alt="tap"))
         plan.steps.append(_cmd([brew, "install", "rtk"], group="rtk", alt="tap"))
     elif cargo and git:
-        tag = resolve_rtk_tag(ctx.runner, env=None)
+        tag = resolve_rtk_tag(ctx.runner, git=git)
         if tag is None:
             tag = RTK_FALLBACK_TAG
             plan.notes.append("could not list rtk tags (git ls-remote failed); using built-in fallback %s" % tag)
@@ -580,7 +792,8 @@ def plan_install(tool, ctx=None, action="install"):
     ctx = ctx or Context()
     plan = Plan(tool=tool, action=action, capability="install", requires={"tools": {tool: ["install"]}})
     if ctx.platform not in ("darwin", "linux"):
-        return _block(plan, "unsupported platform %s (darwin and linux only)" % ctx.platform)
+        return _block(plan, "unsupported platform %s: tool installation and update are macOS and Linux only; "
+                      "install the tool using its vendor instructions, then run doctor and wire" % ctx.platform)
     return _PLANNERS[tool](plan, ctx)
 
 
@@ -663,10 +876,6 @@ def _hint(rc, text):
     return ""
 
 
-def _tail(text, limit=4000):
-    return text if len(text) <= limit else text[-limit:]
-
-
 def run_plan(plan, dry_run=True, ctx=None):
     """Execute a plan, or describe it when dry_run. Never runs without the consent it declares.
 
@@ -696,6 +905,13 @@ def run_plan(plan, dry_run=True, ctx=None):
                            "missing consent: " + "; ".join(missing))
         return result
 
+    # Service manager commands validate the newly written definition. Keep its pre-image until the plan succeeds.
+    if plan.action == "service" and plan.steps and plan.steps[0].action == "write_file":
+        return _run_service_file_plan(plan, ctx, result)
+    return _run_steps(plan, ctx, result)
+
+
+def _run_steps(plan, ctx, result):
     def run_one(index):
         step, entry = plan.steps[index], result["steps"][index]
         if step.kind == "action":
@@ -718,7 +934,8 @@ def run_plan(plan, dry_run=True, ctx=None):
             path = os.pathsep.join(list(step.path_prepend) + [path]) if path else os.pathsep.join(step.path_prepend)
         env["PATH"] = path
         rc, out, err = ctx.runner(step.argv, env=env, timeout=step.timeout, cwd=step.cwd or None)
-        entry.update(rc=rc, stdout=_tail(out or ""), stderr=_tail(err or ""))
+        entry.update(rc=rc, stdout=stack_redact.safe_diagnostic(out) if out else "",
+                     stderr=stack_redact.safe_diagnostic(err) if err else "")
         if rc == 0:
             entry["status"] = "ok"
             return True
@@ -770,6 +987,78 @@ def run_plan(plan, dry_run=True, ctx=None):
     return result
 
 
+def _run_service_file_plan(plan, ctx, result):
+    params = plan.steps[0].params
+    path = Path(params["path"])
+    before = backup = mode = None
+    try:
+        rt.contained_path(path, ctx.home)
+        if ctx.platform == "darwin":
+            plistlib.loads(params["content"].encode("utf-8"))
+        try:
+            with path.open("rb") as stream:
+                before = stream.read()
+                mode = os.fstat(stream.fileno()).st_mode & 0o777
+        except FileNotFoundError:
+            pass
+        if before is not None and before != params["content"].encode("utf-8"):
+            stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            backup = rt.backups_dir(ctx.env, ctx.home) / stamp / path.name
+            _atomic_write(backup, before, root=rt.state_write_root(ctx.env, ctx.home), private_dir=True)
+            result["backups"] = [str(backup)]
+            rt.prune_backups(ctx.env, ctx.home)
+    except Exception as exc:
+        message = "could not validate or back up service file %s: %s" % (path, exc)
+        result["steps"][0].update(status="failed", message=message)
+        for step in result["steps"][1:]:
+            step["status"] = "skipped"
+        result["error"] = message
+        return result
+
+    try:
+        return _run_steps(plan, ctx, result)
+    except Exception as exc:
+        result["ok"] = False
+        result["error"] = "service plan failed: %s" % exc
+        return result
+    finally:
+        if not result["ok"] and result["steps"][0]["status"] == "ok":
+            try:
+                if backup:
+                    _atomic_write(path, before, root=ctx.home, mode=mode)
+                elif before is None:
+                    rt.contained_path(path, ctx.home, follow_leaf=False).unlink()
+                # else: the write was a no-op (identical content); the file is already the pre-image,
+                # but the bootout/reload steps may have unloaded the job, so registration is recovered.
+                _recover_service_registration(plan, ctx, result, restore=before is not None)
+            except Exception as exc:
+                result["error"] += "; could not recover service file %s or its registration: %s" % (path, exc)
+
+
+def _recover_service_registration(plan, ctx, result, restore):
+    def run(step):
+        return ctx.runner(step.argv, env=None, timeout=step.timeout, cwd=step.cwd or None)[0] == 0
+
+    if ctx.platform == "darwin":
+        bootout, bootstrap, load = plan.steps[1:4]
+        run(bootout)
+        if restore and not (run(bootstrap) or run(load)):
+            raise StackInstallError("launchd could not load the restored plist")
+    else:
+        reload, enable, restart = plan.steps[1:4]
+        if not run(reload):
+            raise StackInstallError("systemd could not reload the service definitions")
+        # A reload alone does not replace a running process; only restart if activation was attempted.
+        if result["steps"][2]["status"] != "skipped":
+            if restore:
+                ok = run(restart)
+            else:
+                ok = ctx.runner(enable.argv[:2] + ["disable", "--now", enable.argv[-1]], env=None,
+                                timeout=enable.timeout)[0] == 0
+            if not ok:
+                raise StackInstallError("systemd could not recover the service registration")
+
+
 # =========================================================================== actions
 
 def verify_tool(params, ctx):
@@ -811,7 +1100,11 @@ def _safe_members(tar, top):
 
 def provision_node(params, ctx):
     """Download a Node tarball, verify its SHA256 against SHASUMS256.txt, extract into dest."""
-    release, dest = params["release"], Path(params["dest"])
+    release = params["release"]
+    try:
+        dest = rt.contained_path(params["dest"], ctx.home)
+    except OSError as exc:
+        return {"ok": False, "message": str(exc)}
     if (dest / "bin" / "node").exists():
         return {"ok": True, "message": "Node %s already provisioned at %s" % (release["version"], dest)}
     try:
@@ -844,7 +1137,7 @@ def provision_node(params, ctx):
             return {"ok": False, "message": "archive has no %s/bin/node" % top}
         if dest.exists():
             shutil.rmtree(str(dest))
-        os.replace(str(extracted), str(dest))
+        rt.replace_contained(extracted, dest, root=ctx.home)
     except (tarfile.TarError, StackInstallError, OSError) as exc:
         return {"ok": False, "message": "cannot unpack Node archive: %s" % exc}
     finally:
@@ -856,7 +1149,7 @@ def _package_entry(package_dir, fallback=None):
     """The executable entry of an npm package: package.json `bin`, else cli.mjs, else cli.bundle.mjs."""
     pkg = Path(package_dir)
     try:
-        manifest = json.loads((pkg / "package.json").read_text(encoding="utf-8"))
+        manifest = json.loads(stack_toml.read_utf8(pkg / "package.json"))
     except (OSError, ValueError):
         manifest = {}
     declared = manifest.get("bin") if isinstance(manifest, dict) else None
@@ -882,23 +1175,25 @@ def write_wrapper(params, ctx):
         return {"ok": False, "message": "context-mode entry not found at %s (npm install may have failed)" % entry}
     text = ("#!/bin/sh\n# optimax-wrapper entry=%s\nexec %s %s \"$@\"\n"
             % (entry, shlex.quote(node), shlex.quote(str(entry))))
-    _atomic_write(wrapper, text, mode=0o755)
+    _atomic_write(wrapper, text, root=ctx.home, mode=0o755)
     return {"ok": True, "message": "wrote %s" % wrapper, "path": str(wrapper)}
 
 
 def write_file(params, ctx):
-    path, content = Path(params["path"]), params["content"]
+    path, content = rt.contained_path(params["path"], ctx.home), params["content"]
     try:
         if path.is_file() and path.read_text(encoding="utf-8") == content:
             return {"ok": True, "message": "%s unchanged" % path}
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
-    _atomic_write(path, content, mode=int(params.get("mode", 0o644)))
+    _atomic_write(path, content, root=ctx.home, mode=int(params.get("mode", 0o644)))
     return {"ok": True, "message": "wrote %s" % path}
 
 
 def spawn_background(params, ctx):
-    pidfile = Path(params["pidfile"])
+    root = rt.state_write_root(ctx.env, ctx.home)
+    pidfile = rt.contained_path(params["pidfile"], root)
+    rt.contained_path(params["log"], ctx.home)
     try:
         pid = int(pidfile.read_text().strip())
         if ctx.pid_alive(pid):
@@ -906,7 +1201,7 @@ def spawn_background(params, ctx):
     except (OSError, ValueError):
         pass
     pid = ctx.spawn(params["argv"], params.get("env") or {}, params["log"])
-    _atomic_write(pidfile, "%s\n" % pid, mode=0o600, private_dir=True)
+    _atomic_write(pidfile, "%s\n" % pid, root=root, private_dir=True)
     return {"ok": True, "message": "started pid %s, log %s" % (pid, params["log"])}
 
 
@@ -935,7 +1230,7 @@ def record_install(result, ctx=None):
         return None
     path = ctx.stack_home / "installs.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(stack_toml.read_utf8(path))
         if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
             raise ValueError
     except (OSError, ValueError):
@@ -943,7 +1238,8 @@ def record_install(result, ctx=None):
     data["tools"][result["tool"]] = {"version": result["version"], "path": result.get("path"),
                                      "action": result.get("action"), "resolved": result.get("resolved") or {},
                                      "at": _utc_now()}
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode=0o600, private_dir=True)
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                  root=rt.state_write_root(ctx.env, ctx.home), private_dir=True)
     return str(path)
 
 
@@ -959,8 +1255,23 @@ def stable_node_path(node):
     return node
 
 
+def _sd_escape(value):
+    """systemd expands ``%`` specifiers (and ``$`` in ExecStart) and honours backslash and quote escapes."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+
+
+def _sd_env(value):
+    """A value inside a double-quoted ``Environment="NAME=value"`` assignment: no ``$`` expansion there."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+
+
+def _sd_path(value):
+    return str(value).replace("%", "%%")
+
+
 def _sd_quote(value):
-    return '"%s"' % value if re.search(r"\s", value) else value
+    escaped = _sd_escape(value)
+    return '"%s"' % escaped if re.search(r"[\s\\\"']", str(value)) else escaped
 
 
 def worker_env(ctx):
@@ -985,6 +1296,31 @@ def _service_current(ctx, path, content, base_url):
     return bool(stack_probe.agentmemory_health(base_url, timeout=3, opener=ctx.opener)["ok"])
 
 
+def _windows_shim_entry(*shims):
+    """The JavaScript entry behind a Windows npm shim (.cmd/.bat/.ps1), or None.
+
+    npm global installs leave a batch/PowerShell shim in the bin directory and the package under
+    ``node_modules/@agentmemory/agentmemory`` beside it (``<prefix>/node_modules/...``) or in the POSIX-style
+    ``<prefix>/lib/node_modules/...`` tree. Node cannot parse a batch shim, so the service must launch the
+    package entry (its ``package.json`` ``bin``, else ``dist/cli.mjs``) with node instead.
+    """
+    roots = []
+    for shim in shims:
+        if shim and Path(shim).parent not in roots:
+            roots.append(Path(shim).parent)
+    for root in roots:
+        for package_dir in (root / "node_modules" / "@agentmemory" / "agentmemory",
+                            root.parent / "lib" / "node_modules" / "@agentmemory" / "agentmemory"):
+            resolved = _package_entry(package_dir)
+            if resolved is not None and Path(resolved).is_file():
+                return str(resolved)
+            for fallback in ("dist/cli.mjs", "dist/cli.bundle.mjs"):
+                candidate = package_dir / fallback
+                if candidate.is_file():
+                    return str(candidate)
+    return None
+
+
 def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
     """Plan to run the agentmemory server as a service (launchd, systemd --user, or nohup)."""
     ctx = ctx or Context()
@@ -996,6 +1332,12 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
     entry = os.path.realpath(entry_link)
     if os.sep + "Cellar" + os.sep in entry:
         entry = entry_link
+    if entry.lower().endswith((".cmd", ".bat", ".ps1")):
+        resolved = _windows_shim_entry(entry_link, entry)
+        if resolved is None:
+            return _block(plan, "agentmemory service cannot resolve the Windows shim %s to its JavaScript entry "
+                                "under node_modules/@agentmemory/agentmemory; reinstall agentmemory first" % entry_link)
+        entry = resolved
     log = str(ctx.home / ".agentmemory" / "server.log")
     path_env = os.pathsep.join([os.path.dirname(node), "/usr/local/bin", "/usr/bin", "/bin"])
     service_env = worker_env(ctx)
@@ -1010,22 +1352,25 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
             plan.notes.append("agentmemory service already running with this launchd plist; not restarted")
             plan.steps.append(health)
             return plan
+        launchctl = ctx.program("launchctl")
+        if not launchctl:
+            return _block(plan, "agentmemory service needs launchctl on PATH; install it first")
         plan.steps += [
             _act("write_file", {"path": plist_path, "content": content}, desc="write launchd plist"),
-            _cmd(["launchctl", "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
+            _cmd([launchctl, "bootout", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True,
                  desc="unload any previous agentmemory service"),
-            _cmd(["launchctl", "bootstrap", domain, plist_path], group="launchd", alt="bootstrap"),
-            _cmd(["launchctl", "load", "-w", plist_path], group="launchd", alt="load"),
-            _cmd(["launchctl", "kickstart", "-k", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True),
+            _cmd([launchctl, "bootstrap", domain, plist_path], group="launchd", alt="bootstrap"),
+            _cmd([launchctl, "load", "-w", plist_path], group="launchd", alt="load"),
+            _cmd([launchctl, "kickstart", "-k", "%s/%s" % (domain, SERVICE_LABEL)], ignore_failure=True),
             health]
         return plan
     systemctl = ctx.program("systemctl")
-    if systemctl and ctx.runner([systemctl, "--user", "show-environment"], env=None, timeout=10)[0] == 0:
-        extra = "".join('Environment="%s=%s"\n' % item for item in service_env.items())
+    if systemctl and stack_probe.ask(ctx.runner, ctx.env, [systemctl, "--user", "show-environment"], timeout=10)[0] == 0:
+        extra = "".join('Environment="%s=%s"\n' % tuple(_sd_env(x) for x in item) for item in service_env.items())
         unit = ("[Unit]\nDescription=agentmemory server\nAfter=network.target\n\n[Service]\n"
-                "ExecStart=%s %s\nRestart=on-failure\nEnvironment=PATH=%s\n%sStandardOutput=append:%s\n"
+                "ExecStart=%s %s\nRestart=on-failure\nEnvironment=\"PATH=%s\"\n%sStandardOutput=append:%s\n"
                 "StandardError=append:%s\n\n[Install]\nWantedBy=default.target\n"
-                % (_sd_quote(node), _sd_quote(entry), path_env, extra, log, log))
+                % (_sd_quote(node), _sd_quote(entry), _sd_env(path_env), extra, _sd_path(log), _sd_path(log)))
         unit_path = str(ctx.home / ".config" / "systemd" / "user" / "agentmemory.service")
         if _service_current(ctx, unit_path, unit, base_url):
             plan.notes.append("agentmemory service already running with this systemd unit; not restarted")
@@ -1035,6 +1380,9 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
             _act("write_file", {"path": unit_path, "content": unit}, desc="write systemd --user unit"),
             _cmd([systemctl, "--user", "daemon-reload"]),
             _cmd([systemctl, "--user", "enable", "--now", "agentmemory.service"]),
+            # `enable --now` does nothing to a unit that is already active; this plan only runs when the unit changed
+            # or the server is unhealthy, so the service is restarted to pick that up
+            _cmd([systemctl, "--user", "restart", "agentmemory.service"], desc="restart the agentmemory service"),
             health]
         return plan
     plan.notes.append("no systemd --user session: starting with nohup semantics (detached process, pidfile)")
@@ -1047,7 +1395,6 @@ def plan_service(ctx=None, base_url=AGENTMEMORY_BASE_URL, wait=30):
 
 
 def plistlib_dumps(data):
-    import plistlib
     return plistlib.dumps(data).decode("utf-8")
 
 
@@ -1063,15 +1410,23 @@ _MARK_BEGIN = re.compile(r"^#\s*===\s*(?!end\b)(.+?)\s+managed block\s*===\s*$")
 _MARK_END = re.compile(r"^#\s*===\s*end\s+(.+?)\s+managed block\s*===\s*$")
 
 
+def _read_lossless(path):
+    """Text of ``path`` with its line endings untouched (CRLF stays CRLF) and bad bytes preserved."""
+    with open(str(path), encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return handle.read()
+
+
 def _find_blocks(lines):
     blocks, open_name, start = [], None, None
     for index, line in enumerate(lines):
         text = line.rstrip("\r\n")
+        if index == 0:
+            text = text.removeprefix("\ufeff")
         begin, end = _MARK_BEGIN.match(text), _MARK_END.match(text)
         if end and open_name is not None and end.group(1) == open_name:
             blocks.append((open_name, start, index))
             open_name = None
-        elif begin and open_name is None:
+        elif begin:  # a later begin restarts the block: an unmatched earlier begin line is plain user text
             open_name, start = begin.group(1), index
     return blocks
 
@@ -1079,6 +1434,7 @@ def _find_blocks(lines):
 def _env_values(lines):
     values = {}
     for line in lines:
+        line = line.lstrip("\ufeff")  # a byte order mark in front of the first key is not part of it
         match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line.rstrip("\r\n"))
         if match:
             values[match.group(1)] = match.group(2).strip("\"'")
@@ -1092,7 +1448,7 @@ def plan_agentmemory_env(ctx=None):
     result = {"path": str(path), "action": "create", "written": False, "differing": [], "kept_user_values": [],
               "missing": [], "text": None, "existed": path.exists()}
     try:
-        original = path.read_text(encoding="utf-8", errors="surrogateescape")
+        original = _read_lossless(path)
     except OSError:
         original = ""
     newline = "\r\n" if "\r\n" in original else "\n"
@@ -1125,8 +1481,17 @@ def plan_agentmemory_env(ctx=None):
     result["kept_user_values"] = [k for k, _ in ENV_DESIRED if k in outside_keys]
     block = [ENV_BEGIN + newline] + ["%s=%s%s" % (k, v, newline) for k, v in wanted] + [ENV_END + newline]
     if ours:
-        _, start, end = ours[0]
-        new_lines = lines[:start] + (block if wanted else []) + lines[end + 1:]
+        # every block of ours is rewritten: the first is replaced, any further one is dropped
+        _, first_start, _ = ours[0]
+        new_lines, index = [], 0
+        for _, start, end in ours:
+            new_lines += lines[index:start]
+            if start == first_start:
+                if start == 0 and original.startswith("\ufeff"):
+                    new_lines.append("\ufeff")
+                new_lines += block if wanted else []
+            index = end + 1
+        new_lines += lines[index:]
         result["action"] = "replace"
         new_text = "".join(new_lines)
         if new_text == original:
@@ -1152,10 +1517,14 @@ def apply_agentmemory_env(ctx=None, dry_run=False):
     if dry_run or result["missing"] or result["action"] in ("unchanged", "skip-existing"):
         return result
     path = Path(result["path"])
+    try:
+        rt.contained_path(path, ctx.home)
+    except PermissionError as exc:
+        result["error"] = str(exc)
+        return result
     if result["existed"]:
-        shutil.copyfile(str(path), str(path) + ".bak")
-        os.chmod(str(path) + ".bak", 0o600)
-    _atomic_write(path, result["text"], mode=0o600)
+        rt.backup_file(path, path.with_name(path.name + ".bak"), root=ctx.home)
+    _atomic_write(path, result["text"], root=ctx.home)
     result["written"] = True
     result["note"] = "restart the agentmemory server for .env changes to take effect"
     return result
@@ -1184,8 +1553,20 @@ def plan_gitignore_block(project_root):
     if not path.exists():
         result["text"] = GITIGNORE_BLOCK
         return result
-    original = path.read_text(encoding="utf-8", errors="surrogateescape")
-    lines = original.splitlines(keepends=True)
+    try:
+        original = _read_lossless(path)
+    except OSError as exc:
+        result.update(action="refused", reason="could not read %s: %s" % (path, exc))
+        return result
+    result["before"] = original
+    eol = "\r\n" if "\r\n" in original else "\n"
+    block_text = GITIGNORE_BLOCK.replace("\n", eol)
+    bom = "\ufeff" if original.startswith("\ufeff") else ""
+    lines = original.removeprefix("\ufeff").splitlines(keepends=True)
+    markers = [ln.strip() for ln in lines if ln.strip() in (GITIGNORE_LINES[0], GITIGNORE_LINES[-1])]
+    if markers not in ([], [GITIGNORE_LINES[0]], [GITIGNORE_LINES[0], GITIGNORE_LINES[-1]]):
+        result.update(action="refused", reason="ambiguous agentmemory block markers")
+        return result
     begin = next((i for i, ln in enumerate(lines) if ln.strip() == GITIGNORE_LINES[0]), None)
     if begin is not None:
         end = next((i for i in range(begin, len(lines)) if lines[i].strip() == GITIGNORE_LINES[-1]), None)
@@ -1196,13 +1577,13 @@ def plan_gitignore_block(project_root):
         if current.replace("\r\n", "\n") == GITIGNORE_BLOCK:
             result.update(action="unchanged", text=original)
             return result
-        result.update(action="repair", text="".join(lines[:begin]) + GITIGNORE_BLOCK + "".join(lines[end + 1:]))
+        result.update(action="repair", text=bom + "".join(lines[:begin]) + block_text + "".join(lines[end + 1:]))
         return result
     prefix = original
     if prefix and not prefix.endswith("\n"):
-        prefix += "\n"
+        prefix += eol
     result.update(action="append" if prefix else "create",
-                  text=(prefix + "\n" if prefix else "") + GITIGNORE_BLOCK)
+                  text=(prefix + eol if prefix else "") + block_text)
     return result
 
 
@@ -1210,13 +1591,16 @@ def apply_project_gitignore(project_root, ctx=None, dry_run=False):
     ctx = ctx or Context()
     result = plan_gitignore_block(project_root)
     result["missing"] = check_requires({"opt_ins": ["project_files"]}, ctx.home, ctx.env)
+    if not result["missing"] and not opted_in_for(project_root, ctx.home, ctx.env):
+        # defence in depth: the opt-in is per repository, so a grant for other roots (or none) does not cover this one
+        result["missing"] = ["opt-in: project_files for %s" % project_root]
     if dry_run or result["missing"] or result["action"] in ("refused", "unchanged"):
         return result
     path = Path(result["path"])
     mode = 0o644
     if path.exists():
         mode = path.stat().st_mode & 0o777
-    _atomic_write(path, result["text"], mode=mode)
+    _atomic_write(path, result["text"], root=project_root, mode=mode)
     result["written"] = True
     return result
 

@@ -1,3 +1,5 @@
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+from _deepjson import run_unlimited_depth
 import copy
 from itertools import product
 import json
@@ -13,6 +15,14 @@ def task(id, deps=(), paths=(), resources=()):
     return dict(id=id, outcome="deliver", acceptance="verify",
                 dependencies=list(deps), complexity="low",
                 write_paths=list(paths), resources=list(resources))
+
+
+class NormalizedDrivePathTests(unittest.TestCase):
+    def test_normalized_drive_prefix_is_rejected(self):
+        for path in ('C:/x', './C:/x', 'src/../C:/x', './z:relative', 'C:/../proj/src/app.py', 'c:/..', './C:/../proj/src/app.py'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'POSIX'):
+                readiness([task('a', paths=[path])], [], [], 1, 0)
+        self.assertEqual(readiness([task('a', paths=['src/../lib'])], [], [], 1, 0)['ready'], ['a'])
 
 
 class WorkKindTests(unittest.TestCase):
@@ -80,6 +90,32 @@ class ReadinessTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "write_paths"):
                         readiness([task("a", paths=[path]), task("b", paths=["src/file"])],
                                   [], running, 2, 0)
+
+    def test_backslash_write_paths_are_rejected_not_split_into_two_owners(self):
+        for path in ("src\\app.py", "C:\\x\\y.py", "\\\\server\\share"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, r"write_paths.*use `/`"):
+                    readiness([task("a", paths=[path])], [], [], 2, 0)
+        with self.assertRaisesRegex(ValueError, "write_paths"):
+            readiness([task("a", paths=["src\\app.py"]), task("b", paths=["src/app.py"])], [], [], 2, 0)
+
+    def test_drive_letter_write_paths_are_rejected_as_not_posix(self):
+        for path in ("C:/proj/src/app.py", "C:src/app.py", "c:/x", "C:", "z:rel"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, r"write_paths.*POSIX"):
+                    readiness([task("a", paths=[path])], [], [], 2, 0)
+        with self.assertRaisesRegex(ValueError, "POSIX"):
+            readiness([task("a", paths=["C:/proj/src/app.py"]), task("b", paths=["src/app.py"])], [], [], 2, 0)
+
+    def test_colon_later_in_a_relative_write_path_is_unchanged(self):
+        result = readiness([task("a", paths=["src/a:b.py"]), task("b", paths=["ab:c"])], [], [], 2, 0)
+        self.assertEqual(result["ready"], ["a", "b"])
+
+    def test_forward_slash_write_paths_are_unchanged_by_the_backslash_rule(self):
+        result = readiness([task("a", paths=["src/app.py"]), task("b", paths=["src/./app.py"]),
+                            task("c", paths=["lib/x.py"])], [], [], 3, 0)
+        self.assertEqual(result["ready"], ["a", "c"])
+        self.assertEqual(result["status"]["b"], "ownership")
 
     def test_write_paths_require_one_namespace_across_the_entire_snapshot(self):
         for paths in ((["/project/src"], ["src/file"]), ([".", "/project/src"], [])):
@@ -634,6 +670,69 @@ class ExecutionCheckpointTests(unittest.TestCase):
         self.assertEqual(malformed.returncode, 1)
         self.assertIn("error", json.loads(malformed.stderr))
         self.assertNotIn("Traceback", malformed.stderr)
+
+    def test_json_cli_deeply_nested_request_fails_with_the_error_object(self):
+        script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
+        completed = subprocess.run([sys.executable, str(script)], input="[" * 100000 + "]" * 100000,
+                                   capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        # Python 3.13 stops the parse ("nested too deeply"); 3.15 parses it and rejects the value: either is an error object.
+        self.assertIsInstance(json.loads(completed.stderr)["error"], str)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def test_cl_003_json_cli_deep_nesting_fails_with_the_error_object_when_the_parser_has_no_depth_limit(self):
+        script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
+        completed = run_unlimited_depth(script, stdin_text="[" * 100000 + "]" * 100000)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertEqual(completed.stdout, "")
+        self.assertIsInstance(json.loads(completed.stderr)["error"], str)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def _run_main_with_stdin_bytes(self, data, encoding="cp1252"):
+        import contextlib
+        import io
+        from skills.optimax.scripts import work_breakdown
+        stdin = io.TextIOWrapper(io.BytesIO(data), encoding=encoding)
+        out, err = io.StringIO(), io.StringIO()
+        original = sys.stdin
+        sys.stdin = stdin
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = work_breakdown.main([])
+        finally:
+            sys.stdin = original
+        return code, out.getvalue(), err.getvalue()
+
+    def _utf8_request(self):
+        request = {"plan": [task("Łódź")], "accepted": [], "running": [], "capacity": 1, "other_inflight": 0}
+        return json.dumps(request, ensure_ascii=False).encode("utf-8")
+
+    def test_stdin_request_is_decoded_as_utf8_whatever_the_locale_encoding(self):
+        code, out, err = self._run_main_with_stdin_bytes(self._utf8_request(), "cp1252")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["ready"], ["Łódź"])
+
+    def test_stdin_request_with_a_utf8_bom_is_accepted(self):
+        code, out, err = self._run_main_with_stdin_bytes(b"\xef\xbb\xbf" + self._utf8_request(), "utf-8")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["ready"], ["Łódź"])
+
+    def test_stdin_request_with_invalid_utf8_is_the_invalid_input_error(self):
+        code, out, err = self._run_main_with_stdin_bytes(
+            self._utf8_request().replace("Łódź".encode("utf-8"), b"\xff\xfe"), "cp1252")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("utf-8", json.loads(err)["error"])
+        self.assertNotIn("Traceback", err)
+
+    def test_json_cli_names_every_required_field_including_other_inflight(self):
+        script = Path(__file__).resolve().parents[1] / "skills/optimax/scripts/work_breakdown.py"
+        request = {"plan": [], "accepted": [], "running": [], "capacity": 1}
+        completed = subprocess.run([sys.executable, str(script)], input=json.dumps(request), capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(json.loads(completed.stderr)["error"],
+                         "request requires plan, accepted, running, capacity, and other_inflight")
 
     def test_dispatch_blockers_never_grant_root_fallback_or_override_independent_constraints(self):
         exception = dict(evidence="New user instruction permits root patch", scope="work",

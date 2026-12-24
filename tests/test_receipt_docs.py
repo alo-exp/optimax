@@ -1,4 +1,5 @@
 """Packaged instruction contracts for receipts and trusted ids; these do not prove host compliance."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
 import re
 import unittest
@@ -30,6 +31,18 @@ class ReceiptDocContractTests(unittest.TestCase):
             "~/.codex/sessions/yyyy/mm/dd/", "$codex_thread_id", "parent_thread_id", "agent_path",
             "turn_context", "local host evidence, not provider authentication", "receipt.py",
             "labels it internal",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_platforms_run_id_lookup_searches_every_project_folder(self):
+        # Optional doc line for r5emx/F-P2b-2 (Advisor Question E): the --run-id
+        # Claude lookup has no count bound, like the --agent-id glob.
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "`--run-id run --session-id sid` can replace `--agent-id`",
+            "it searches every project folder, as `--agent-id` does",
+            "5 (incomplete: still running or stopped)",
         ):
             with self.subTest(contract=contract):
                 self.assertIn(contract, text)
@@ -70,6 +83,95 @@ class ReceiptDocContractTests(unittest.TestCase):
                          "hook context", "never invent", "id -un", "ask the user"):
             with self.subTest(contract=contract):
                 self.assertIn(contract, passage)
+
+    def test_platforms_documents_how_a_continued_helper_is_detected(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "origin kind `coordinator`", "arrives after the transcript already finished",
+            "a steering message while the run is live is not a continuation",
+            "second report handback", "exit 3",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_platforms_documents_the_nested_codex_task_name_match(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        for contract in (
+            "/root/<lead>/<child>", "last segment of the task name", "children of `--parent-thread`",
+            "exactly one match is accepted", "more than one is ambiguous", "not-found error lists",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_skill_runs_the_receipt_before_assess_and_never_credits_a_mismatch(self):
+        text = self.document("skills/optimax/SKILL.md")
+        loop = text.split("## performance loop", 1)[1].split("## ", 1)[0]
+        for contract in ("always assess with the actual receipt", "excluded, never credited", "abandon"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, loop)
+
+
+    def test_platforms_documents_the_gateway_route_and_its_limits(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        section = text.split("## gateways (pi, omniroute)", 1)[1].split(" ## ", 1)[0]
+        for contract in (
+            "pi-preflight", "gateway-attested request", "--thinking", "supportsreasoningeffort", "keepalive",
+            "never learning-eligible", "exit 7", "do not dispatch", "`verified: false`", "no `effective_*` keys",
+            "does not show what the provider applied", "--no-session", "observed on pi 1.7.0",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, section)
+        self.assertNotIn("provider-verified", section)
+
+        # Each shipped map sentence is reviewed against _pi_blocker and _sent_effort.
+        allowed = {
+            "in `thinkinglevelmap`, `null` hides that level.": "Troubleshooting explains the hidden-level blocker.",
+            "for an ordinary level, pi sends its own name when there is no `thinkinglevelmap` string for it; `xhigh` and `max` require a `thinkinglevelmap` string.": "Canonical fallback and extended-level opt-in.",
+            "a level mapped to `null` in `thinkinglevelmap` is hidden and cannot be sent.": "Canonical hidden-level blocker.",
+        }
+        paths = [ROOT / "README.md", ROOT / "INSTALL.md"]
+        for directory in ("site/content/docs", "site/content/help", "skills", "docs/next"):
+            paths.extend((ROOT / directory).rglob("*.md"))
+        seen = []
+        for path in paths:
+            if not path.is_file():
+                continue
+            for sentence in re.split(r"(?<=[.!?])\s+", self.document(path.relative_to(ROOT))):
+                if "thinkinglevelmap" in sentence:
+                    seen.append(sentence)
+                    with self.subTest(path=str(path.relative_to(ROOT)), sentence=sentence):
+                        self.assertIn(sentence, allowed, "Unreviewed thinkingLevelMap sentence: " + sentence)
+        canonical = self.document("skills/optimax/references/platforms.md")
+        for sentence in list(allowed)[1:]:
+            self.assertIn(sentence, canonical)
+        self.assertTrue(seen, "No thinkingLevelMap documentation found")
+
+    def test_platforms_receipts_section_lists_the_pi_commands_and_exit_7(self):
+        text = self.document("skills/optimax/references/platforms.md")
+        receipts = text.split("## receipts", 1)[1]
+        for contract in ("receipt.py pi-preflight", "receipt.py pi", "exit 7", "never submitted with `verified: true`"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, receipts)
+
+    def test_skill_names_the_preflight_before_a_gateway_dispatch(self):
+        text = self.document("skills/optimax/SKILL.md")
+        for contract in ("receipt.py pi-preflight", "do not dispatch on exit 7", "never learning-eligible",
+                         "references/platforms.md#gateways-pi-omniroute"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_the_help_pages_name_the_pi_gateway_limit_and_fix(self):
+        limits = self.document("site/content/help/limits.md")
+        for contract in ("pi and gateway helpers", "receipt.py pi-preflight", "gateway-attested request",
+                         "never count toward learning"):
+            with self.subTest(page="limits", contract=contract):
+                self.assertIn(contract, limits)
+        trouble = self.document("site/content/help/troubleshooting.md")
+        section = trouble.split("## the effort was silently dropped through pi or omniroute", 1)[1]
+        section = section.split(" ## ", 1)[0]
+        for contract in ("pi-preflight", "exit 7", "exact model id", "--thinking", "exit 4"):
+            with self.subTest(page="troubleshooting", contract=contract):
+                self.assertIn(contract, section)
 
 
 if __name__ == "__main__":

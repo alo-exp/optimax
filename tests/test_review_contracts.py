@@ -1,4 +1,5 @@
 """Packaged instruction-contract regressions; these do not prove host compliance."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
 from pathlib import Path
 import re
 import unittest
@@ -16,6 +17,9 @@ class ReviewContractTests(unittest.TestCase):
 
     def document(self, path):
         return re.sub(r"\s+", " ", (ROOT / path).read_text(encoding="utf-8")).lower()
+
+    def raw(self, path):
+        return (ROOT / path).read_text(encoding="utf-8")
 
     def test_controller_reservation_and_dispatch_outcomes_are_distinct(self):
         text = self.document("skills/optimax/references/calculator.md")
@@ -104,6 +108,289 @@ class ReviewContractTests(unittest.TestCase):
         self.assertIn("cannot represent every fixed review rung", text)
         self.assertIn("ordinary durable review report", text)
         self.assertIn("excluded from adaptive learning", text)
+
+    def test_report_only_reviewers_carry_the_unscored_marker_the_guard_allows(self):
+        # Without the marker the dispatch guard denies a report-only reviewer in a session that is on.
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                     "site/content/help/review-ladder.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("optimax-run: unscored (review)", text)
+                self.assertIn("ox_unscored_review", text)
+                self.assertIn("no controller run id or epoch", text)
+
+    def test_severity_scale_is_named_in_the_skill_and_site_pages(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                     "site/content/help/review-ladder.md"):
+            raw = self.raw(path)
+            with self.subTest(path=path, contract="blocking finding term"):
+                self.assertIn("a blocking finding (a confirmed s1, s2 or s3)", self.document(path))
+            for label in ("S1 Critical", "S2 High", "S3 Medium", "S4 Low"):
+                with self.subTest(path=path, label=label):
+                    self.assertIn(label, raw)
+
+    def test_skill_defines_triage_and_downgrade_rules(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "include severity on the s1 to s4 scale, location",
+            "a finding with no severity is s3 until triage says otherwise",
+            "unsure between s3 and s4: choose s3",
+            "several s4 findings with one root cause are rated by their combined effect",
+            "record both the finder's severity and the triage severity",
+            "the orchestrator cannot lower an s1-s3 finding to s4 alone",
+            "a written reason plus agreement from the user or a fresh independent reviewer at the same or higher rung",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_clean_pass_and_s4_rules_match_the_refined_wording(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = self.document(path)
+            for contract in (
+                "a blocking finding (a confirmed s1, s2 or s3) resets the rung's clean streak to 0/2 "
+                "and blocks a clean pass; only s4 does not",
+                "a pass whose only confirmed findings are s4 is clean",
+                "a pass containing an accepted fix for a blocking finding is not clean",
+                "an unresolved finding blocks at any severity",
+                "a confirmed s4 finding never resets a rung's clean streak",
+                "never dismissed for being s4",
+                "a pass whose only accepted fixes are s4-batch fixes still counts",
+                "one s4 batch after the last rung reaches 2/2 and before the final candidate review",
+                "folded into a blocking repair that already resets the same rung",
+                "never fix an s4 between the two clean passes of a streak",
+                "a fix's blast radius is not its severity",
+                "gets a scoped revisit of the affected partitions at the highest completed rung",
+                "a non-behavioral s4 fix needs only the checks and the final review",
+                "an s4 from the final review is repaired (then another final review",
+                "or explicitly deferred by the user",
+                "the final review is clean when it has no confirmed blocking finding and no unresolved finding",
+                "every confirmed finding, s4 included, is closed or explicitly deferred by the user",
+                "the orchestrator cannot defer on its own",
+            ):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+
+    def test_low_severity_keeps_the_no_dismissal_rule_and_adds_the_repair_rule(self):
+        self.assertIn("a low severity alone never dismisses an in-scope defect. "
+                      "low severity changes when a defect is repaired, never whether it is.",
+                      self.document("skills/review-ladder/SKILL.md"))
+
+    def test_old_clean_pass_wording_is_gone_from_every_page(self):
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                     "site/content/help/review-ladder.md"):
+            text = self.document(path)
+            for old in (
+                "a pass containing an accepted fix is not clean",
+                "a pass that contains an accepted fix is not clean",
+                "if any finding is confirmed, repair and verify it",
+            ):
+                with self.subTest(path=path, old=old):
+                    self.assertNotIn(old, text)
+
+    def test_skill_description_states_the_blocking_rule(self):
+        match = re.search(r"^description: (.*)$", self.raw("skills/review-ladder/SKILL.md"), re.MULTILINE)
+        self.assertIsNotNone(match, "SKILL.md has no description line")
+        self.assertIn("a blocking finding (a confirmed s1, s2 or s3) stops a pass from being clean",
+                      match.group(1).lower())
+
+    def test_report_template_counts_and_streak_note_follow_the_refined_rules(self):
+        report = self.document("skills/review-ladder/references/report-template.md")
+        for contract in (
+            "unique confirmed ids (blocking / s4) / closed / deferred",
+            "a blocking finding (a confirmed s1, s2 or s3) resets the clean streak to 0/2 "
+            "and blocks a clean pass; only s4 does not",
+            "the finder's severity and the triage severity",
+            "downgrade reason",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, report)
+
+    def test_glossary_and_help_pages_follow_the_refined_rules(self):
+        glossary = self.document("site/content/help/glossary.md")
+        for contract in (
+            "| blocking finding |",
+            "| severity (s1 to s4) |",
+            "a blocking finding resets it to 0/2; only s4 does not",
+            "a pass whose only confirmed findings are s4 is clean",
+        ):
+            with self.subTest(path="glossary", contract=contract):
+                self.assertIn(contract, glossary)
+        help_page = self.document("site/content/help/review-ladder.md")
+        for contract in (
+            "a pass whose only confirmed findings are s4 is clean",
+            "a pass containing an accepted fix for a blocking finding is not clean",
+            "every confirmed finding, s4 included, is closed or explicitly deferred by you",
+        ):
+            with self.subTest(path="help", contract=contract):
+                self.assertIn(contract, help_page)
+
+    # ---- S7: the context stack for review reviewers (the guard checks the brief and the session's first prompt)
+    STACK_LINE = "optimax-stack: graphify=<absolute path to graph.json>; leanctx=exact; agentmemory=off"
+    REVIEW_PAGES = ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md",
+                    "site/content/help/review-ladder.md")
+
+    def test_review_ladder_skill_requires_the_graph_and_the_stack_line_in_every_reviewer_brief(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            self.STACK_LINE,
+            "before each pass, build a local-ast graphify graph of the frozen candidate copy",
+            "graphify update <copy> --no-cluster",
+            "no api key",
+            "never inside the candidate tree",
+            "every reviewer brief carries the stack line",
+            "callers, dependents and seams",
+            "full or anchored exact-line reads",
+            "never compressed map or signature views",
+            "never copy compression markers",
+            "never call agentmemory",
+            "pass independence",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_review_ladder_skill_states_what_the_guard_checks_and_its_limits(self):
+        text = self.document("skills/review-ladder/SKILL.md")
+        for contract in (
+            "the guard checks the brief, not each tool call",
+            "a reviewer that runs as a separate session",
+            "first prompt",
+            "agentmemory tool calls and leanctx map or signatures views are denied",
+            "codex hides the brief from hooks",
+            "the stack line is not checked at dispatch on codex",
+            "a missing or unusable stack manifest",
+            "graphify=unavailable",
+            "on codex, also put the marker line and the stack line in the brief",
+        ):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_site_review_pages_state_the_stack_rule_and_the_honest_limit(self):
+        for path in self.REVIEW_PAGES[1:]:
+            text = self.document(path)
+            for contract in ("optimax-stack:", "agentmemory=off", "graphify update", "leanctx=exact",
+                             "checks the brief, not each tool call", "codex"):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+
+    def test_the_review_checks_apply_whenever_the_marker_is_present(self):
+        for path in self.REVIEW_PAGES + ("skills/optimax/references/calculator.md",):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("whenever the review marker is present", text)
+                self.assertIn("optimax_guard=0", text)
+                self.assertNotIn("while optimax is on, a claude review dispatch", text)
+                self.assertNotIn("when that session is on", text)
+                self.assertNotIn("standing default is on (a separate", text)
+
+    GUARD_PAGES = REVIEW_PAGES + ("skills/optimax/references/calculator.md", "skills/optimax/references/platforms.md",
+                                  "README.md")
+
+    def test_only_optimax_guard_switches_the_review_checks_off(self):
+        # PX-C2R1-01 / P5-C2R1-02 (Orchestrator decision): OPTIMAX_AUTOACTIVATE=0 does not turn the review checks off.
+        for path in self.REVIEW_PAGES + ("skills/optimax/references/calculator.md", "README.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("`optimax_autoactivate=0` does not turn the review checks off", text)
+                self.assertNotIn("(and `optimax_autoactivate=0`)", text)
+
+    def test_the_codex_review_name_must_stand_on_its_own_line(self):
+        # PX-C2R1-04: the line-level rule is documented exactly, so a headless Codex reviewer is not left unmarked.
+        for path in self.GUARD_PAGES:
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("alone on its own line", text)
+                self.assertIn("a name inside a sentence is not recognised", text)
+
+    def test_the_codex_review_child_has_no_prompt_check_as_a_live_fact(self):
+        # PX-C2R1-05 and the live Mac fact (Codex 0.173.0): UserPromptSubmit does not fire for a child's task, so a
+        # Codex review child has no stack-line check; only the tool-call denials apply. It is stated as fact.
+        for path in self.GUARD_PAGES:
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("codex does not fire `userpromptsubmit` for a child's task", text)
+                self.assertIn("a codex review child has no stack-line check", text)
+                self.assertIn("only the tool-call denials apply", text)
+                self.assertNotIn("has not been confirmed live", text)
+
+    KILL_SWITCH_NEEDLES = {
+        # T1 decision, pinned page by page: the kill switch keeps the review checks on; only OPTIMAX_GUARD=0 turns them off.
+        "site/content/help/session-controls.md": ("the review checks keep running while it is set",
+                                                  "only `optimax_guard=0` turns them off"),
+        "site/content/help/troubleshooting.md": ("the review checks stay on under it",),
+        "site/content/docs/ledger-and-controller.md": ("but not the review checks",),
+        "skills/optimax/references/policy.md": ("it does not turn off the review checks: only `optimax_guard=0` does",),
+        "README.md": ("the review checks stay on under it",),
+        "skills/optimax/references/calculator.md": ("except that the review checks below honour only `optimax_guard=0`",),
+    }
+    KILL_SWITCH_STALE = (
+        "it also stops [team sync](team-sync.md) and the dispatch guard",
+        "for sync and for the dispatch guard and the `stop` hook",
+        "turns it off too",
+        "both the dispatch guard and the `stop` hook turn off",
+        "`optimax_guard=0` or `optimax_autoactivate=0` turns it off",
+    )
+
+    def test_the_kill_switch_keeps_the_review_check_exception_on_every_page(self):
+        for path, needles in self.KILL_SWITCH_NEEDLES.items():
+            text = self.document(path)
+            for needle in needles:
+                with self.subTest(path=path, needle=needle):
+                    self.assertIn(needle, text)
+            for stale in self.KILL_SWITCH_STALE:
+                with self.subTest(path=path, stale=stale):
+                    self.assertNotIn(stale, text)
+
+    def test_the_codex_task_label_is_optional_in_the_readme_install_and_skill(self):
+        # Item 6: the label after `ox_<12hex>` is optional, so the form is written `ox_<12hex>[_<label>]`.
+        for path in ("README.md", "INSTALL.md", "skills/optimax/SKILL.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("ox_<12hex>[_<label>]", text)
+                self.assertNotIn("ox_<12hex>_<label>", text)
+
+    def test_the_stack_line_is_one_distinct_line(self):
+        # P1-C2R1-04: an identical repeat counts once, so the pages do not say "exactly one line".
+        text = self.document("skills/review-ladder/SKILL.md")
+        self.assertIn("one distinct line (an identical repeat counts once)", text)
+        self.assertNotIn("exactly one line", text)
+
+    def test_the_guard_reference_states_the_prompt_read_the_host_rule_and_the_receipt_window(self):
+        text = self.document("skills/optimax/references/calculator.md")
+        with self.subTest(contract="prompt read"):  # PX-C2R1-02
+            self.assertIn("the first 2 mib", text)
+            self.assertNotIn("256 kib", text)
+        with self.subTest(contract="host"):  # P1-C2R1-03 / PX-C2R1-03
+            self.assertIn("under `$codex_home` or `$claude_config_dir`", text)
+        with self.subTest(contract="receipt window"):  # P1-C2R1-02
+            self.assertIn("`--since` with the run's launch time minus one day", text)
+
+    def test_a_wording_only_repair_after_the_final_review_needs_only_the_checks(self):
+        # P5-C2R1-03: only a repair that changes behaviour (or a contract, config or acted-on text) needs a new final review.
+        for path in ("skills/review-ladder/SKILL.md", "site/content/docs/review-ladder.md"):
+            text = self.document(path)
+            with self.subTest(path=path):
+                self.assertIn("unless the repair is wording-only", text)
+                self.assertIn("the full required checks are enough", text)
+
+    def test_report_template_records_the_stack_line_of_each_pass(self):
+        text = self.document("skills/review-ladder/references/report-template.md")
+        for contract in ("stack line used", "per pass", "graph.json", "agentmemory=off"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, text)
+
+    def test_marker_sections_of_the_optimax_pages_name_the_stack_line(self):
+        for path in ("skills/optimax/SKILL.md", "skills/optimax/references/calculator.md",
+                     "skills/optimax/references/platforms.md"):
+            text = self.document(path)
+            for contract in ("optimax-stack:", "agentmemory=off", "userpromptsubmit"):
+                with self.subTest(path=path, contract=contract):
+                    self.assertIn(contract, text)
+        calculator = self.document("skills/optimax/references/calculator.md")
+        for contract in ("graphify update <copy>", "codex hides the brief from hooks",
+                         "a missing or unusable manifest", "bounded read of the transcript",
+                         "fails open"):
+            with self.subTest(contract=contract):
+                self.assertIn(contract, calculator)
 
 
 if __name__ == "__main__":

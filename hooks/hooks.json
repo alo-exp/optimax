@@ -8,19 +8,45 @@
           {
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/activation.py\" hook",
-            "timeout": 10
+            "timeout": 10,
+            "statusMessage": "Optimax: loading activation context"
           }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Agent|Task)$|spawn_agent$",
+        "matcher": "^(Agent|Task|SendMessage)$|spawn_agent$|followup_task$|send_message$|^mcp__.*([aA][^a-zA-Z0-9]*[gG][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[mM][^a-zA-Z0-9]*[oO][^a-zA-Z0-9]*[rR][^a-zA-Z0-9]*[yY]|[lL][^a-zA-Z0-9]*[eE][^a-zA-Z0-9]*[aA][^a-zA-Z0-9]*[nN][^a-zA-Z0-9]*[cC][^a-zA-Z0-9]*[tT][^a-zA-Z0-9]*[xX])",
         "hooks": [
           {
             "type": "command",
             "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
-            "timeout": 5
+            "timeout": 5,
+            "statusMessage": "Optimax: checking helper dispatch"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Optimax: checking review prompt"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I -B \"${CLAUDE_PLUGIN_ROOT}/skills/optimax/scripts/dispatch_guard.py\"",
+            "timeout": 5,
+            "statusMessage": "Optimax: checking pending helper runs"
           }
         ]
       }

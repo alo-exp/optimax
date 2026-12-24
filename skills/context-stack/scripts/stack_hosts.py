@@ -25,8 +25,7 @@ import json
 import os
 import re
 import shlex
-import stat
-import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,12 +33,16 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
     import stack_probe
+    import stack_redact
     import stack_runtime as rt
     import stack_toml
+    import stack_write
 except ImportError:  # imported as part of a package
     from . import stack_probe  # type: ignore
+    from . import stack_redact  # type: ignore
     from . import stack_runtime as rt  # type: ignore
     from . import stack_toml  # type: ignore
+    from . import stack_write  # type: ignore
 
 CM_PLUGIN = "context-mode@context-mode"
 LEANCTX_PLUGIN_PREFIX = "lean-ctx@"
@@ -85,6 +88,8 @@ class Change:
     host: Optional[str] = None
     argv: Optional[List[str]] = None
     receipts: List[Tuple[str, str, Optional[Dict[str, Any]]]] = field(default_factory=list)
+    name: Optional[str] = None  # for ``drift``: the MCP entry that was left unchanged
+    plugin_replacements: Dict[str, Tuple[str, Any]] = field(default_factory=dict)
 
     @property
     def changes_file(self) -> bool:
@@ -100,6 +105,7 @@ class ApplyResult:
     applied: List[str] = field(default_factory=list)
     backups: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    failed_paths: List[str] = field(default_factory=list)
     skipped: bool = False
     reason: Optional[str] = None
     notes: List[str] = field(default_factory=list)
@@ -121,20 +127,37 @@ def _home(home: Optional[Any]) -> Path:
     return Path(home).expanduser() if home is not None else Path.home()
 
 
-def claude_json_path(home: Optional[Any] = None) -> Path:
-    return _home(home) / ".claude.json"
+def _override_dir(env: Optional[Mapping[str, str]], name: str) -> Optional[Path]:
+    value = str((env or {}).get(name, "")).strip()
+    return Path(value).expanduser() if value else None
 
 
-def claude_settings_path(home: Optional[Any] = None) -> Path:
-    return _home(home) / ".claude" / "settings.json"
+def claude_dir(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    """Claude Code's configuration directory: ``$CLAUDE_CONFIG_DIR`` when set, else ``~/.claude``."""
+    return _override_dir(env, "CLAUDE_CONFIG_DIR") or _home(home) / ".claude"
 
 
-def codex_config_path(home: Optional[Any] = None) -> Path:
-    return _home(home) / ".codex" / "config.toml"
+def claude_json_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    """Claude Code's global config: ``.claude.json`` inside ``$CLAUDE_CONFIG_DIR`` when set, else ``~/.claude.json``."""
+    override = _override_dir(env, "CLAUDE_CONFIG_DIR")
+    return override / ".claude.json" if override else _home(home) / ".claude.json"
 
 
-def codex_hooks_path(home: Optional[Any] = None) -> Path:
-    return _home(home) / ".codex" / "hooks.json"
+def claude_settings_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    return claude_dir(home, env) / "settings.json"
+
+
+def codex_dir(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    """Codex's home: ``$CODEX_HOME`` when set, else ``~/.codex``."""
+    return _override_dir(env, "CODEX_HOME") or _home(home) / ".codex"
+
+
+def codex_config_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    return codex_dir(home, env) / "config.toml"
+
+
+def codex_hooks_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    return codex_dir(home, env) / "hooks.json"
 
 
 def leanctx_config_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
@@ -148,20 +171,37 @@ def _read_text(path: Path, pending: Optional[Mapping[str, str]] = None) -> Optio
     if pending is not None and str(path) in pending:
         return pending[str(path)]
     try:
-        return Path(path).read_bytes().decode("utf-8")
+        return stack_toml.read_utf8(Path(path))  # a leading BOM is not content; a rewrite drops it
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError("cannot read {}: {}".format(path, exc))
 
 
+def _has_nonfinite(data: Any) -> bool:
+    """True when a parsed document holds a float that JSON text cannot carry (``1e400`` parses to infinity)."""
+    stack = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float) and (item != item or item in (float("inf"), float("-inf"))):
+            return True
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
 def _parse_json(text: Optional[str]) -> Tuple[Any, Optional[str]]:
     if text is None:
         return {}, None
     try:
-        return json.loads(text), None
+        data = json.loads(text)
     except ValueError as exc:
         return None, str(exc)
+    if _has_nonfinite(data):
+        return None, "it holds a number JSON cannot write back (such as 1e400 or Infinity)"
+    return data, None
 
 
 def _dump_json(data: Any, original: Optional[str]) -> str:
@@ -179,7 +219,9 @@ def _dump_json(data: Any, original: Optional[str]) -> str:
             separators = (", ", ": ") if ": " in original else (",", ":")
         trailing = original.endswith("\n")
         crlf = "\r\n" in original
-    out = json.dumps(data, indent=indent, ensure_ascii=False, separators=separators)
+    out = json.dumps(data, indent=indent, ensure_ascii=False, separators=separators, allow_nan=False)
+    # a lone surrogate (from a \\ud800 escape) cannot be written as UTF-8: keep it as the escape it came from
+    out = re.sub("[\ud800-\udfff]", lambda m: "\\u{:04x}".format(ord(m.group())), out)
     if crlf:
         out = out.replace("\n", "\r\n")
     if trailing:
@@ -211,7 +253,7 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     path = rt.receipts_path(env, home)
     data = {}  # type: Dict[str, Any]
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(stack_toml.read_utf8(path))
         if isinstance(loaded, dict):
             data = loaded
     except (OSError, ValueError):
@@ -222,13 +264,55 @@ def load_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] =
     for host in ("claude", "codex"):
         if not isinstance(projections.get(host), dict):
             projections[host] = {}
+        # an entry that is not an object (null counts as none) is no receipt: it cannot describe a projection
+        projections[host] = {name: entry for name, entry in projections[host].items() if isinstance(entry, dict)}
     data["projections"] = projections
     data.setdefault("schema", 1)
     return data
 
 
+def _receipt_shape_ok(data: Dict[str, Any]) -> bool:
+    """Whether ``projections`` (when present) is an object, so is each host bucket in it, and each entry in a bucket is an
+    object or null (a missing key is fine)."""
+    projections = data.get("projections")
+    if projections is None:
+        return "projections" not in data
+    if not isinstance(projections, dict):
+        return False
+    buckets = [projections[host] for host in ("claude", "codex") if host in projections]
+    return all(isinstance(bucket, dict) and all(entry is None or isinstance(entry, dict) for entry in bucket.values())
+               for bucket in buckets)
+
+
+def backup_corrupt_receipts(env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Optional[Path]:
+    """Move an unreadable or wrongly shaped ``receipts.json`` aside (``receipts.json.corrupt-<time>``) so the next
+    write does not destroy it; returns the backup path, or None when the file is absent or fine."""
+    path = rt.receipts_path(env, home)
+    root = rt.state_write_root(env, home)
+    rt.contained_path(path, root)
+    try:
+        loaded = json.loads(stack_toml.read_utf8(path))
+        if isinstance(loaded, dict) and _receipt_shape_ok(loaded):
+            return None
+    except OSError:
+        return None
+    except (ValueError, UnicodeDecodeError):
+        pass
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    for attempt in range(1000):
+        backup = path.with_name("receipts.json.corrupt-{}{}".format(stamp, "" if attempt == 0 else "-{}".format(attempt)))
+        if not backup.exists():
+            break
+    try:
+        rt.replace_contained(path, backup, root=root)
+    except OSError:
+        return None
+    return backup
+
+
 def record_receipts(receipts: Iterable[Tuple[str, str, Optional[Dict[str, Any]]]],
                     env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None) -> Path:
+    backup_corrupt_receipts(env, home)
     data = load_receipts(env, home)
     for host, name, entry in receipts:
         bucket = data["projections"].setdefault(host, {})
@@ -237,7 +321,7 @@ def record_receipts(receipts: Iterable[Tuple[str, str, Optional[Dict[str, Any]]]
         else:
             bucket[name] = copy.deepcopy(entry)
     path = rt.receipts_path(env, home)
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", default_mode=0o600)
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", root=rt.state_write_root(env, home))
     return path
 
 
@@ -260,13 +344,14 @@ def _view(entry: Optional[Mapping[str, Any]], keys: Iterable[str]) -> Dict[str, 
     return out
 
 
-def _decide(current: Any, desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]], adopt: bool) -> str:
+def _decide(current: Any, desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]], adopt: bool,
+            extra_keys: Iterable[str] = ()) -> str:
     """add | same | record | update | adopt | drift  (``same`` = identical and already recorded)."""
     if current is None:
         return "add"
     if not isinstance(current, Mapping):
         return "adopt" if adopt else "drift"
-    keys = _managed_keys(desired, recorded)
+    keys = _managed_keys(desired, recorded) | set(extra_keys)
     cur, want = _view(current, keys), _view(desired, keys)
     # extra env variables on an entry (user-added, or carried over from a folded alias) are not drift
     if isinstance(cur.get("env"), dict):
@@ -283,9 +368,10 @@ def _decide(current: Any, desired: Mapping[str, Any], recorded: Optional[Mapping
     return "adopt" if adopt else "drift"
 
 
-def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], recorded: Optional[Mapping[str, Any]],
+                  extra_keys: Iterable[str] = ()) -> Dict[str, Any]:
     out = dict(current)
-    for key in _managed_keys(desired, recorded):
+    for key in _managed_keys(desired, recorded) | set(extra_keys):
         if key == "env" and isinstance(current.get("env"), dict):
             merged = dict(current["env"])
             merged.update(desired.get("env") or {})
@@ -297,11 +383,53 @@ def _merged_entry(current: Mapping[str, Any], desired: Mapping[str, Any], record
     return out
 
 
+def _redacted(entry: Any) -> Any:
+    """``entry`` with its env values, header values and secret-looking args hidden (variable, header and option names
+    stay), so a secret never reaches plan or doctor output."""
+    if not isinstance(entry, Mapping):
+        return entry
+    out = dict(entry)
+    for table in stack_redact.VALUE_TABLES:
+        if isinstance(entry.get(table), Mapping):
+            out[table] = {key: stack_redact.REDACTED for key in entry[table]}
+    if isinstance(entry.get("args"), (list, tuple)):
+        out["args"] = stack_redact.mask_args(entry["args"])
+    if isinstance(entry.get("url"), str):
+        out["url"] = stack_redact.mask_url(entry["url"])
+    return out
+
+
+def _hidden_differences(current: Any, desired: Any) -> List[str]:
+    """Names (never values) of the hidden settings that differ between two entries: ``env KEY`` and ``headers NAME`` for
+    a value in both that differs, ``args`` when a hidden argument value differs and ``url`` when a hidden part of the
+    URL differs (only the hidden parts are compared: a host-only change shows in the redacted views). The redacted
+    views alone show them equal."""
+    if not isinstance(current, Mapping) or not isinstance(desired, Mapping):
+        return []
+    found = []  # type: List[str]
+    for table in stack_redact.VALUE_TABLES:
+        now, want = current.get(table), desired.get(table)
+        if isinstance(now, Mapping) and isinstance(want, Mapping):
+            found.extend("{} {}".format(table, key) for key in now if key in want and now[key] != want[key])
+    now, want = current.get("args"), desired.get("args")
+    if isinstance(now, (list, tuple)) and isinstance(want, (list, tuple)):
+        if stack_redact.split_args(now)[1] != stack_redact.split_args(want)[1]:
+            found.append("args")
+    now, want = current.get("url"), desired.get("url")
+    if isinstance(now, str) and isinstance(want, str):
+        if stack_redact.url_secrets(now) != stack_redact.url_secrets(want):
+            found.append("url")
+    return found
+
+
 def _drift(path: Path, host: str, name: str, current: Any, desired: Mapping[str, Any], text: Optional[str]) -> Change:
-    return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}); "
-                        "left unchanged - pass adopt=True to overwrite it".format(
-                            host, name, json.dumps(current, sort_keys=True, default=str),
-                            json.dumps(desired, sort_keys=True)), text, text, kind="drift", host=host)
+    differing = _hidden_differences(current, desired)
+    return Change(path, "drift: {} MCP entry '{}' differs from the Optimax projection (current {}; wanted {}{}); "
+                        "left unchanged - pass --adopt to overwrite it".format(
+                            host, name, json.dumps(_redacted(current), sort_keys=True, default=str),
+                            json.dumps(_redacted(desired), sort_keys=True, default=str),
+                            "; hidden values differ: " + ", ".join(differing) if differing else ""),
+                  text, text, kind="drift", host=host, name=name)
 
 
 # ---------------------------------------------------------------- Claude MCP
@@ -316,9 +444,40 @@ def native_connect_entry(name: str, current: Any) -> bool:
     command, args = current.get("command"), current.get("args")
     if not isinstance(command, str) or command.replace("\\", "/").rsplit("/", 1)[-1] != "npx":
         return False
+    # A native bare command is host-resolved; an explicit path must be a real executable.
+    if command != "npx" and (not rt.is_launchable(command) or not rt.resolve_executable(command, None)):
+        return False
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         return False
     return (args[1:] if args[:1] == ["-y"] else args) == ["@agentmemory/mcp"]
+
+
+_LEANCTX_BINARIES = ("lean-ctx", "lean-ctx-standalone", "lean-ctx-bin")
+_LEANCTX_PACKAGES = re.compile(r"lean-ctx(?:-bin)?(?:@[^/\\\s]+)?\Z")
+
+
+def _package_operand(args: Sequence[str]) -> str:
+    # Only accept switches whose arity we know, not --package or an arbitrary option value.
+    args = list(args)
+    while args and args[0] in ("-y", "--yes", "-q", "--quiet"):
+        args.pop(0)
+    if args[:1] == ["--"]:
+        args.pop(0)
+    return args[0] if args else ""
+
+
+def _alias_is_tool(canon: str, alias: str, entry: Any) -> bool:
+    """True when an alias-named entry really launches the tool it is an alias of (never fold an unrelated server)."""
+    if not isinstance(entry, Mapping):
+        return False
+    if canon == "context-mode":
+        return _is_cm_server(alias, entry)
+    program = _program_name(entry.get("command"))
+    args = [a for a in entry.get("args", []) if isinstance(a, str)] if isinstance(entry.get("args"), list) else []
+    if canon == "leanctx":
+        return program in _LEANCTX_BINARIES or (program in _PACKAGE_RUNNERS
+                and _LEANCTX_PACKAGES.fullmatch(_package_operand(args)) is not None)
+    return True
 
 
 def _fold_entry(canonical: Mapping[str, Any], alias: Mapping[str, Any]) -> Dict[str, Any]:
@@ -336,10 +495,14 @@ def _fold_entry(canonical: Mapping[str, Any], alias: Mapping[str, Any]) -> Dict[
     return out
 
 
+def claude_stdio_conflict(entry: Any) -> bool:
+    return isinstance(entry, Mapping) and ("url" in entry or entry.get("type", "stdio") != "stdio")
+
+
 def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = None,
                     env: Optional[Mapping[str, str]] = None, adopt: bool = False,
                     pending: Optional[Mapping[str, str]] = None) -> List[Change]:
-    path = claude_json_path(home)
+    path = claude_json_path(home, env)
     data, text, blocked = _json_object(path, "claude", pending)
     if blocked is not None:
         return [blocked]
@@ -351,26 +514,30 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
     recorded = load_receipts(env, home)["projections"]["claude"]
     new_servers = copy.deepcopy(servers)
     notes, receipts, drifts = [], [], []  # type: List[str], list, List[Change]
+    drifting = set()  # canonical entries that are left unchanged: nothing may be folded into them
     for name, desired in entries.items():
-        if native_connect_entry(name, servers.get(name)):
+        current = servers.get(name)
+        extra_keys = ("type", "url") if claude_stdio_conflict(current) else ()
+        if not extra_keys and native_connect_entry(name, current):
             continue  # agentmemory's own `connect` entry: accepted as is (no drift, no overwrite, no receipt)
-        action = _decide(servers.get(name), desired, recorded.get(name), adopt)
+        action = _decide(current, desired, recorded.get(name), adopt, extra_keys)
         if action == "drift":
+            drifting.add(name)
             drifts.append(_drift(path, "claude", name, servers.get(name), desired, text))
         elif action == "add":
             new_servers[name] = copy.deepcopy(dict(desired))
             notes.append("add mcpServers.{}".format(name))
         elif action in ("update", "adopt"):
-            new_servers[name] = _merged_entry(servers[name], desired, recorded.get(name)) \
+            new_servers[name] = _merged_entry(current, desired, recorded.get(name), extra_keys) \
                 if isinstance(servers.get(name), dict) else copy.deepcopy(dict(desired))
             notes.append("{} mcpServers.{}".format("adopt" if action == "adopt" else "update", name))
         if action in ("add", "update", "adopt", "record"):
             receipts.append(("claude", name, copy.deepcopy(dict(desired))))
     for alias, canon in ALIASES.items():
-        if canon not in entries:
+        if canon not in entries or canon in drifting:
             continue  # only registrations being projected are folded; a retired tool's entries are left alone
         if alias in new_servers and canon in new_servers and isinstance(new_servers[alias], dict) \
-                and isinstance(new_servers[canon], dict):
+                and isinstance(new_servers[canon], dict) and _alias_is_tool(canon, alias, new_servers[alias]):
             new_servers[canon] = _fold_entry(new_servers[canon], new_servers[alias])
             del new_servers[alias]
             notes.append("fold duplicate mcpServers.{} into {} (env and options carried over)".format(alias, canon))
@@ -386,6 +553,29 @@ def plan_claude_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any
 
 # ---------------------------------------------------------------- hook identity
 
+def _shell_operator(command: str) -> Optional[int]:
+    """First shell composition operator, ignoring literal punctuation in quoted arguments."""
+    quote = None
+    escaped = False
+    for i, char in enumerate(command):
+        if char in "\r\n":
+            return i
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote is not None:
+            if char == quote:
+                quote = None
+            elif quote == '"' and (char == "`" or command.startswith("$(", i)):
+                return i  # shell substitution is active even in double quotes
+        elif char in "\"'":
+            quote = char
+        elif char in ";&|<>`()":
+            return i
+    return None
+
+
 def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
     """(program basename, args) of a hook command; env-var prefixes are ignored."""
     if not isinstance(command, str) or not command.strip():
@@ -393,7 +583,7 @@ def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
     try:
         tokens = shlex.split(command, posix=not re.search(r"(^|\s|\")[A-Za-z]:\\", command))
     except ValueError:
-        tokens = command.split()
+        return None, []
     while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
         tokens.pop(0)
     if not tokens:
@@ -408,10 +598,12 @@ def _command_identity(command: Any) -> Tuple[Optional[str], List[str]]:
 def _hook_is(hook: Any, program: str, lead: Sequence[str]) -> bool:
     if not isinstance(hook, dict):
         return False
-    if program == "*":  # substring match on the whole command (used for script-named hooks)
-        command = hook.get("command")
-        return isinstance(command, str) and all(token in command.replace("\\", "/") for token in lead)
-    prog, args = _command_identity(hook.get("command"))
+    command = hook.get("command")
+    if not isinstance(command, str) or _shell_operator(command) is not None:
+        return False  # leave compound shell commands alone
+    prog, args = _command_identity(command)
+    if program == "*":  # a script-named hook must actually launch the script
+        return len(lead) == 1 and _launches_script(prog, args, lead[0])
     return prog == program and tuple(args[:len(lead)]) == tuple(lead)
 
 
@@ -468,7 +660,7 @@ def _strip_hooks(events: Dict[str, Any], specs: Sequence[Tuple[str, Sequence[str
 def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                       pending: Optional[Mapping[str, str]] = None, ensure_rtk: bool = True,
                       remove_leanctx: bool = True) -> List[Change]:
-    path = claude_settings_path(home)
+    path = claude_settings_path(home, env)
     data, text, blocked = _json_object(path, "claude", pending)
     if blocked is not None:
         return [blocked]
@@ -478,13 +670,17 @@ def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str
     if isinstance(hooks, dict) and hooks.get("PreToolUse") is not None and not isinstance(hooks["PreToolUse"], list):
         return [_blocked(path, "claude", "hooks.PreToolUse in {} is not a list".format(path), text)]
     new = copy.deepcopy(data)
-    events = new.setdefault("hooks", {}) if (hooks is not None or ensure_rtk) else {}
+    if new.get("hooks") is None and (hooks is not None or ensure_rtk):
+        new["hooks"] = {}  # an absent key and an explicit null both mean "no hooks yet"
+    events = new["hooks"] if new.get("hooks") is not None else {}
     notes = []  # type: List[str]
     if remove_leanctx and events:
         for command in _strip_hooks(events, CLAUDE_REMOVE_ALL):
             notes.append("remove conflicting hook '{}'".format(command))
     if ensure_rtk:
-        pre = events.setdefault("PreToolUse", [])
+        if events.get("PreToolUse") is None:
+            events["PreToolUse"] = []  # an explicit null means "no PreToolUse hooks yet"
+        pre = events["PreToolUse"]
         is_rtk = lambda h: _hook_is(h, "rtk", RTK_CLAUDE_ARGS)
 
         def bash_groups() -> List[int]:
@@ -516,13 +712,15 @@ def plan_claude_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str
 # ---------------------------------------------------------------- Claude plugin
 
 def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
-                       disable_cm_plugin: bool = False, mcp_present: Optional[bool] = None,
+                       disable_cm_plugin: bool = False, leanctx_entry: Optional[Mapping[str, Any]] = None,
                        pending: Optional[Mapping[str, str]] = None) -> List[Change]:
-    """Disable the Context Mode Claude plugin (opt-in) once the shared MCP entry is in use, and any
-    enabled ``lean-ctx@*`` Claude plugin (lean-ctx's updater can re-enable it)."""
-    if not disable_cm_plugin:
+    """Disable enabled LeanCTX plugins only with opt-in and a selected, matching shared projection.
+
+    The planned entry is checked again on disk by apply; Context Mode's plugin is handled by retire.
+    """
+    if not disable_cm_plugin or leanctx_entry is None:
         return []
-    path = claude_settings_path(home)
+    path = claude_settings_path(home, env)
     data, text, blocked = _json_object(path, "claude", pending)
     if blocked is not None:
         return [blocked]
@@ -530,25 +728,23 @@ def plan_claude_plugin(home: Optional[Any] = None, env: Optional[Mapping[str, st
     if not isinstance(plugins, dict):
         return []
     targets = [k for k, v in plugins.items() if str(k).startswith(LEANCTX_PLUGIN_PREFIX) and v is True]
-    infos = []  # type: List[Change]
-    if plugins.get(CM_PLUGIN) is True:
-        if mcp_present is None:
-            cj, _, bad = _json_object(claude_json_path(home), "claude", pending)
-            servers = cj.get("mcpServers") if cj and not bad else None
-            mcp_present = isinstance(servers, dict) and "context-mode" in servers
-        if mcp_present:
-            targets.insert(0, CM_PLUGIN)
-        else:
-            infos.append(Change(path, "info: not disabling {} because the shared 'context-mode' MCP entry is not "
-                                      "present in ~/.claude.json".format(CM_PLUGIN), text, text, kind="info", host="claude"))
     if not targets:
-        return infos
+        return []
+    cj, _, bad = _json_object(claude_json_path(home, env), "claude", pending)
+    servers = cj.get("mcpServers") if cj and not bad else None
+    replacement = servers.get("leanctx") if isinstance(servers, dict) else None
+    if (not isinstance(replacement, dict) or replacement.get("enabled") is False
+            or replacement.get("type", "stdio") != "stdio" or "url" in replacement
+            or _decide(replacement, leanctx_entry, None, False) != "record"):
+        return [Change(path, "info: not disabling {} because the shared 'leanctx' MCP entry in ~/.claude.json "
+                            "is absent, disabled or differs from the Optimax projection".format(", ".join(targets)),
+                       text, text, kind="info", host="claude")]
     new = copy.deepcopy(data)
     for key in targets:
         new["enabledPlugins"][key] = False
-    return [Change(path, "disable Claude plugin{} {} (the shared MCP entries replace {})".format(
+    return [Change(path, "disable Claude plugin{} {} (the shared LeanCTX MCP entry replaces {})".format(
         "s" if len(targets) > 1 else "", ", ".join(targets), "them" if len(targets) > 1 else "it"),
-        text, _dump_json(new, text), host="claude")] + infos
+        text, _dump_json(new, text), host="claude", plugin_replacements={key: ("leanctx", replacement) for key in targets})]
 
 
 # ---------------------------------------------------------------- Codex MCP
@@ -570,7 +766,7 @@ def _cm_native_codex_entry(current: Any, desired: Mapping[str, Any]) -> bool:
 def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = None,
                    env: Optional[Mapping[str, str]] = None, adopt: bool = False,
                    pending: Optional[Mapping[str, str]] = None) -> List[Change]:
-    path = codex_config_path(home)
+    path = codex_config_path(home, env)
     try:
         original = _read_text(path, pending)
     except ValueError as exc:
@@ -578,18 +774,20 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
     text = original or ""
     recorded = load_receipts(env, home)["projections"]["codex"]
     notes, receipts, drifts = [], [], []  # type: List[str], list, List[Change]
+    drifting = set()  # canonical tables that are left unchanged: nothing may be folded into them
     try:
         for name, desired in entries.items():
             current = stack_toml.get_server(text, name)
             if name == "context-mode" and _cm_native_codex_entry(current, desired):
                 continue
-            if native_connect_entry(name, current):
+            if "url" not in (current or {}) and native_connect_entry(name, current):
                 continue  # agentmemory's own `connect` entry: accepted as is, as on Claude
-            action = _decide(current, desired, recorded.get(name), adopt)
+            action = _decide(current, desired, recorded.get(name), adopt, ("url",))
             if action == "drift":
+                drifting.add(name)
                 drifts.append(_drift(path, "codex", name, current, desired, original))
             elif action in ("add", "update", "adopt"):
-                keys = _managed_keys(desired, recorded.get(name))
+                keys = _managed_keys(desired, recorded.get(name)) | {"url"}
                 cur = current or {}
                 stale = [k for k in keys if k in cur and k not in desired and k != "env"]
                 text = stack_toml.set_server(text, name, dict(desired), remove_keys=stale)
@@ -597,13 +795,13 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
             if action in ("add", "update", "adopt", "record"):
                 receipts.append(("codex", name, copy.deepcopy(dict(desired))))
         for alias, canon in ALIASES.items():
-            if canon not in entries:
+            if canon not in entries or canon in drifting:
                 continue
             alias_cfg = stack_toml.get_server(text, alias)
             canon_cfg = stack_toml.get_server(text, canon)
-            if alias_cfg is not None and canon_cfg is not None:
+            if alias_cfg is not None and canon_cfg is not None and _alias_is_tool(canon, alias, alias_cfg):
                 carry = {k: v for k, v in alias_cfg.items()
-                         if k not in ("command", "args", "env") and k not in canon_cfg and not isinstance(v, dict)}
+                         if k not in ("command", "args", "env", "url") and k not in canon_cfg and not isinstance(v, dict)}
                 alias_env = alias_cfg.get("env") if isinstance(alias_cfg.get("env"), dict) else {}
                 canon_env = canon_cfg.get("env") if isinstance(canon_cfg.get("env"), dict) else {}
                 extra_env = {k: v for k, v in alias_env.items() if k not in canon_env}
@@ -627,10 +825,12 @@ def plan_codex_mcp(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any]
 def plan_codex_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                      pending: Optional[Mapping[str, str]] = None, ensure_rtk: bool = True,
                      remove_leanctx: bool = True) -> List[Change]:
-    path = codex_hooks_path(home)
+    path = codex_hooks_path(home, env)
     data, text, blocked = _json_object(path, "codex", pending)
     if blocked is not None:
         return [blocked]
+    if data.get("hooks") is not None and not isinstance(data["hooks"], dict):
+        return [_blocked(path, "codex", "hooks in {} is not an object".format(path), text)]
     new = copy.deepcopy(data)
     wrapped = isinstance(new.get("hooks"), dict) or not any(isinstance(v, list) for v in new.values())
     if wrapped and not isinstance(new.get("hooks"), dict):
@@ -641,7 +841,9 @@ def plan_codex_hooks(home: Optional[Any] = None, env: Optional[Mapping[str, str]
         for command in _strip_hooks(events, CODEX_REMOVE):
             notes.append("remove conflicting hook '{}'".format(command))
     if ensure_rtk:
-        pre = events.setdefault("PreToolUse", [])
+        if events.get("PreToolUse") is None:
+            events["PreToolUse"] = []  # an explicit null means "no PreToolUse hooks yet"
+        pre = events["PreToolUse"]
         if not isinstance(pre, list):
             return [_blocked(path, "codex", "PreToolUse in {} is not a list".format(path), text)]
         if not any(_hook_is(h, "rtk", RTK_CODEX_ARGS) for g in pre for h in _group_hooks(g)):
@@ -660,22 +862,57 @@ def _is_cm_name(name: Any) -> bool:
     return re.sub(r"[^a-z0-9]", "", str(name).lower()) in ("contextmode", "usercontextmode")
 
 
+_PROGRAM_SUFFIXES = (".exe", ".cmd", ".bat", ".ps1")
+_PACKAGE_RUNNERS = ("npx", "bunx", "pnpx")
+_SCRIPT_RUNNERS = ("node", "nodejs", "bun", "deno")
+
+
+def _program_name(command: Any) -> str:
+    """Lower-cased basename of an executable path, without a Windows launcher suffix."""
+    if not isinstance(command, str) or not command.strip():
+        return ""
+    program = os.path.basename(command.strip().strip("\"'").replace("\\", "/")).lower()
+    for suffix in _PROGRAM_SUFFIXES:
+        if program.endswith(suffix):
+            return program[: -len(suffix)]
+    return program
+
+
+def _launches_script(program: Optional[str], args: Sequence[str], script: str) -> bool:
+    if program not in _SCRIPT_RUNNERS:
+        return False
+    if program == "deno":
+        if not args or args[0] != "run":
+            return False
+        args = args[1:]
+    elif program == "bun" and args[:1] == ["run"]:
+        args = args[1:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if not args or not isinstance(args[0], str):
+        return False
+    operand = args[0].strip("\"'").replace("\\", "/")
+    return not operand.startswith("-") and (operand == script or operand.endswith("/" + script))
+
+
 def _is_cm_server(name: Any, entry: Any) -> bool:
-    """A server registration that launches Context Mode, whatever its key (its native ``server.mjs`` entry included)."""
+    """A server registration that launches Context Mode: its key is the canonical ``context-mode`` key, or its
+    PROGRAM is ``context-mode``, a package runner (``npx -y context-mode``) starts that package, or Node runs its ``context-mode/server.mjs``.  An argument
+    that merely ends in the name (``python3 /srv/tools/context-mode``) does not make a server Context Mode."""
     if _is_cm_name(name):
         return True
     if not isinstance(entry, Mapping):
         return False
-    parts = [str(entry.get("command") or "")]
-    args = entry.get("args")
-    if isinstance(args, list):
-        parts += [str(a) for a in args]
-    for part in parts:
-        normal = part.replace("\\", "/")
-        if normal.endswith("/context-mode/server.mjs") or os.path.basename(normal).lower() in (
-                "context-mode", "context-mode.cmd", "context-mode.exe"):
-            return True
-    return False
+    program = _program_name(entry.get("command"))
+    if program == "context-mode":
+        return True
+    args = entry.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return False
+    if program in _PACKAGE_RUNNERS:
+        package = _package_operand(args)
+        return package == "context-mode" or package.startswith("context-mode@")
+    return _launches_script(program, args, "context-mode/server.mjs")
 
 
 def _retire_hook_specs(table: Mapping[str, Any], tools: Iterable[str]) -> List[Tuple[str, Sequence[str]]]:
@@ -685,6 +922,20 @@ def _retire_hook_specs(table: Mapping[str, Any], tools: Iterable[str]) -> List[T
     return specs
 
 
+def _compound_rtk_notes(events: Mapping[str, Any], path: Path, host: str, args: Sequence[str]) -> List[Change]:
+    notes = []
+    for event, groups in events.items():
+        for group in groups if isinstance(groups, list) else []:
+            for hook in _group_hooks(group):
+                command = hook.get("command") if isinstance(hook, dict) else None
+                operator = _shell_operator(command) if isinstance(command, str) else None
+                if operator is not None and _hook_is({"command": command[:operator]}, "rtk", args):
+                    notes.append(Change(path, "info: left a compound RTK {} hook in {} for manual review".format(
+                        event, path), None, None, kind="info", host=host))
+                    break
+    return notes
+
+
 def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                        tools: Sequence[str] = rt.RETIRED_TOOLS, disable_cm_plugin: bool = False,
                        pending: Optional[Mapping[str, str]] = None) -> List[Change]:
@@ -692,7 +943,7 @@ def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, st
     registrations in ``~/.claude.json`` and ``settings.json``, and (opt-in) an enabled Context Mode plugin."""
     changes = []  # type: List[Change]
     tools = tuple(tools)
-    cj_path = claude_json_path(home)
+    cj_path = claude_json_path(home, env)
     if "context_mode" in tools:
         data, text, blocked = _json_object(cj_path, "claude", pending)
         if blocked is not None:
@@ -708,7 +959,7 @@ def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, st
                 changes.append(Change(cj_path, "remove Context Mode MCP server{} {} from ~/.claude.json".format(
                     "s" if len(doomed) > 1 else "", ", ".join(doomed)), text, _dump_json(new, text), host="claude",
                     receipts=[("claude", "context-mode", None)]))
-    path = claude_settings_path(home)
+    path = claude_settings_path(home, env)
     data, text, blocked = _json_object(path, "claude", pending)
     if blocked is not None:
         if text is not None or path.exists():
@@ -722,7 +973,7 @@ def plan_retire_claude(home: Optional[Any] = None, env: Optional[Mapping[str, st
     if isinstance(new.get("hooks"), dict):
         for command in _strip_hooks(new["hooks"], _retire_hook_specs(RETIRE_CLAUDE_HOOKS, tools)):
             notes.append("remove retired hook '{}'".format(command))
-    infos = []  # type: List[Change]
+    infos = _compound_rtk_notes(hooks, path, "claude", RTK_CLAUDE_ARGS) if "rtk" in tools and hooks else []
     if "context_mode" in tools:
         servers = new.get("mcpServers")
         doomed = [n for n, e in servers.items() if _is_cm_server(n, e)] if isinstance(servers, dict) else []
@@ -750,7 +1001,7 @@ def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str
     ``hooks.json`` (siblings stay) and its ``[mcp_servers.*]`` tables in ``config.toml``."""
     changes = []  # type: List[Change]
     tools = tuple(tools)
-    path = codex_hooks_path(home)
+    path = codex_hooks_path(home, env)
     data, text, blocked = _json_object(path, "codex", pending)
     if blocked is not None:
         if text is not None or path.exists():
@@ -764,13 +1015,15 @@ def plan_retire_codex(home: Optional[Any] = None, env: Optional[Mapping[str, str
             changes.append(Change(path, "; ".join("remove retired hook '{}'".format(c) for c in removed), text,
                                   _dump_json(new, text), host="codex"))
             changes.append(Change(path, "info: " + RETRUST_NOTE, text, text, kind="info", host="codex"))
+        if "rtk" in tools:
+            changes.extend(_compound_rtk_notes(events, path, "codex", RTK_CODEX_ARGS))
     if "context_mode" in tools:
-        cfg = codex_config_path(home)
+        cfg = codex_config_path(home, env)
         try:
             original = _read_text(cfg, pending)
         except ValueError as exc:
             return changes + [_blocked(cfg, "codex", str(exc), None)]
-        if original:
+        if (original or "").strip():
             try:
                 tables = stack_toml.loads(original).get(stack_toml.ROOT)
                 names = [n for n, e in tables.items() if _is_cm_server(n, e)] if isinstance(tables, dict) else []
@@ -822,23 +1075,55 @@ def _hook_findings(events: Mapping[str, Any], table: Mapping[str, Any], host: st
     return out
 
 
+def read_codex_servers(path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Read the decoded server map and distinguish a missing file from an unreadable config."""
+    try:
+        text = stack_toml.read_utf8(path)
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, UnicodeDecodeError) as exc:
+        return {}, "cannot read it: {}".format(exc)
+    if not text.strip():
+        return {}, None
+    try:
+        servers = stack_toml.loads(text).get(stack_toml.ROOT, {})
+    except stack_toml.TomlEditError as exc:
+        return {}, str(exc)
+    if not isinstance(servers, dict):
+        return {}, "mcp_servers is not a table"
+    return servers, None
+
+
 def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude", "codex"),
-                   project: Optional[Any] = None) -> List[Dict[str, Any]]:
+                   project: Optional[Any] = None, unreadable: Optional[List[Dict[str, str]]] = None,
+                   env: Optional[Mapping[str, str]] = None,
+                   codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None) -> List[Dict[str, Any]]:
     """Everything that still wires RTK or Context Mode on the selected hosts (read only).
 
     ``scope`` is ``user`` for what Optimax's wiring writes and ``retire`` removes, and ``project`` for registrations
-    inside a project (``~/.claude.json`` projects, ``.mcp.json``) that are reported but never edited."""
+    inside a project (``~/.claude.json`` projects, ``.mcp.json``) that are reported but never edited.  A config
+    file that exists but cannot be read (no ``tomllib`` on Python < 3.11, invalid TOML, not UTF-8) is appended to
+    ``unreadable`` as ``{"path", "reason"}`` when a list is passed: its wiring is then unknown, not absent.  This
+    covers the Claude JSON files and the Codex hooks file as well as ``config.toml``."""
     found = []  # type: List[Dict[str, Any]]
 
-    def load(path: Path) -> Dict[str, Any]:
+    def load(path: Path, report: bool = True) -> Dict[str, Any]:
         try:
-            data = json.loads(Path(path).read_bytes().decode("utf-8"))
-        except (OSError, ValueError, UnicodeDecodeError):
+            data = json.loads(stack_toml.read_utf8(Path(path)))
+        except FileNotFoundError:
             return {}
-        return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            if report and unreadable is not None:
+                unreadable.append({"path": str(path), "reason": "cannot read it: {}".format(exc)})
+            return {}
+        if not isinstance(data, dict):
+            if report and unreadable is not None:
+                unreadable.append({"path": str(path), "reason": "it does not contain a JSON object"})
+            return {}
+        return data
 
     if "claude" in hosts:
-        cj_path, settings_path = claude_json_path(home), claude_settings_path(home)
+        cj_path, settings_path = claude_json_path(home, env), claude_settings_path(home, env)
         cj, settings = load(cj_path), load(settings_path)
         for source, label in ((cj, cj_path), (settings, settings_path)):
             servers = source.get("mcpServers")
@@ -853,7 +1138,7 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
                     found.append(_finding("context_mode", "claude", "mcp", cj_path,
                                           "projects[{}].mcpServers.{}".format(root, name), "project"))
         if project is not None:
-            mcp = load(Path(project) / ".mcp.json")
+            mcp = load(Path(project) / ".mcp.json", report=False)  # project findings are report-only for retirement
             for name, entry in (mcp.get("mcpServers") or {}).items() if isinstance(mcp.get("mcpServers"), dict) else []:
                 if _is_cm_server(name, entry):
                     found.append(_finding("context_mode", "claude", "mcp", Path(project) / ".mcp.json",
@@ -863,20 +1148,14 @@ def retired_wiring(home: Optional[Any] = None, hosts: Sequence[str] = ("claude",
             found.append(_finding("context_mode", "claude", "plugin", settings_path, "enabledPlugins.{}".format(CM_PLUGIN)))
         found += _hook_findings(_hooks_of(settings), RETIRE_CLAUDE_HOOKS, "claude", settings_path)
     if "codex" in hosts:
-        hooks_path, cfg_path = codex_hooks_path(home), codex_config_path(home)
+        hooks_path, cfg_path = codex_hooks_path(home, env), codex_config_path(home, env)
         found += _hook_findings(_hooks_of(load(hooks_path)), RETIRE_CODEX_HOOKS, "codex", hooks_path)
-        try:
-            text = cfg_path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            text = ""
-        if text:
-            try:
-                tables = stack_toml.loads(text).get(stack_toml.ROOT)
-            except stack_toml.TomlEditError:
-                tables = None
-            for name, entry in (tables.items() if isinstance(tables, dict) else []):
-                if _is_cm_server(name, entry):
-                    found.append(_finding("context_mode", "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
+        tables, problem = codex_config if codex_config is not None else read_codex_servers(cfg_path)
+        if problem and unreadable is not None:
+            unreadable.append({"path": str(cfg_path), "reason": problem})
+        for name, entry in tables.items():
+            if _is_cm_server(name, entry):
+                found.append(_finding("context_mode", "codex", "mcp", cfg_path, "mcp_servers.{}".format(name)))
     return found
 
 
@@ -886,14 +1165,65 @@ def _hooks_of(data: Mapping[str, Any]) -> Mapping[str, Any]:
     return {k: v for k, v in data.items() if isinstance(v, list)}
 
 
-def context_mode_registered(home: Optional[Any] = None) -> bool:
-    """True when Context Mode is still registered with any host (user scope, either host, plugin included).
+def context_mode_state(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
+                       codex_config: Optional[Tuple[Dict[str, Any], Optional[str]]] = None,
+                       project: Optional[Any] = None,
+                       unreadable: Optional[List[Dict[str, str]]] = None) -> str:
+    """``registered`` (Context Mode is wired with a host, including project registrations), ``absent`` or
+    ``unknown`` (a host config file cannot be read, and no registration was seen elsewhere).  When
+    ``unreadable`` is a list it is filled with the configs that could not be read (``path`` and
+    ``reason``), so a caller can name them when ``unknown`` keeps a decision conservative."""
+    local = []  # type: List[Dict[str, str]]
+    found = retired_wiring(home, ("claude", "codex"), project=project, unreadable=local, env=env,
+                           codex_config=codex_config)
+    if unreadable is not None:
+        unreadable.extend(local)
+    if any(f["tool"] == "context_mode" for f in found):
+        return "registered"
+    return "unknown" if local else "absent"
 
-    LeanCTX's config is shared by every host, so its overlap rules depend on this answer, not on one host."""
-    return any(f["tool"] == "context_mode" and f["scope"] == "user" for f in retired_wiring(home, ("claude", "codex")))
+
+def context_mode_registered(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> bool:
+    """True when Context Mode is still registered with any host, including Claude's saved project registrations.
+
+    LeanCTX's config is shared by every host, so its overlap rules depend on this answer, not on one host.  An
+    unreadable config is not an answer: use :func:`context_mode_state` to tell ``unknown`` from ``absent``."""
+    return context_mode_state(home, env) == "registered"
 
 
 # ---------------------------------------------------------------- lean-ctx config
+
+def leanctx_owned_receipt_path(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> Path:
+    """The disabled-tools ownership receipt: Optimax's own state, so it lives in the one stack home
+    (``$OPTIMAX_STACK_HOME``, default ``~/.optimax/stack/``), never beside lean-ctx's ``config.toml``.
+    Clearing that folder therefore resets ownership, as the docs promise."""
+    return rt.state_dir(env, home) / "optimax-disabled-tools.json"
+
+
+def _read_owned_receipt(path: Path) -> Optional[List[str]]:
+    """The receipt's names, or None when there is no valid receipt at ``path`` (absent, unreadable or
+    wrongly shaped), so a caller can fall back to an older location."""
+    try:
+        data = json.loads(stack_toml.read_utf8(path))
+    except (OSError, ValueError):
+        return None
+    names = data.get("disabled_tools") if isinstance(data, dict) and data.get("schema") == 1 else None
+    return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else None
+
+
+def leanctx_owned_disabled(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Only a valid receipt is evidence that Optimax added a disabled name.
+
+    The receipt under the stack home is authoritative (a valid one wins even when it lists nothing:
+    clearing ownership is a real state, not a missing file).  Installations wired before the receipt
+    moved keep their evidence: when no valid receipt exists there, the legacy file beside lean-ctx's
+    ``config.toml`` is still read.  That fallback never shrinks ownership."""
+    owned = _read_owned_receipt(leanctx_owned_receipt_path(home, env))
+    if owned is not None:
+        return owned
+    owned = _read_owned_receipt(leanctx_config_path(home, env).parent / "optimax-disabled-tools.json")
+    return owned if owned is not None else []
+
 
 def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, str]] = None,
                         disabled_tools: Optional[Iterable[str]] = None, command: str = "lean-ctx",
@@ -901,8 +1231,8 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
     """Command plans (never executed here) that bring ``lean-ctx`` config in line with the stack.
 
     ``excluded_commands`` is never touched (RTK is retired).  With ``shrink_cm_overlap`` (Context Mode is not
-    registered anywhere) ``disabled_tools`` also loses the names the pre-0.7.0 policy added only because Context Mode
-    overlapped them; shell, memory, knowledge, graph and session tools stay disabled and user-added names are kept."""
+    registered anywhere) ``disabled_tools`` also loses recorded Optimax-added overlap names; shell, memory,
+    knowledge, graph and session tools stay disabled and names without a receipt are kept."""
     path = leanctx_config_path(home, env)
     try:
         text = _read_text(path)
@@ -912,6 +1242,9 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
     if text:
         try:
             data = stack_toml.loads(text)
+        except stack_toml.TomlUnavailable as exc:
+            return [Change(path, "blocked: lean-ctx config {} cannot be read: {}".format(path, exc), text, text,
+                           kind="blocked", host="leanctx")]
         except stack_toml.TomlEditError as exc:
             return [Change(path, "blocked: lean-ctx config is invalid and cannot be planned against: {}. Fix or "
                                  "remove the offending line, then re-run.".format(str(exc).replace(
@@ -935,7 +1268,8 @@ def plan_leanctx_config(home: Optional[Any] = None, env: Optional[Mapping[str, s
         plans.append(("lean-ctx setup.auto_inject_rules must be false so it stops writing those rules into "
                       "CLAUDE.md and AGENTS.md", ["setup.auto_inject_rules", "false"]))
     current = as_list(data.get("disabled_tools"))
-    removable = stack_probe.leanctx_cm_overlap_names(current) if shrink_cm_overlap else []
+    owned = set(leanctx_owned_disabled(home, env))
+    removable = [name for name in stack_probe.leanctx_cm_overlap_names(current) if name in owned] if shrink_cm_overlap else []
     missing = sorted(set(disabled_tools or ()) - set(current))
     if missing or removable:
         target = sorted((set(current) - set(removable)) | set(disabled_tools or ()))
@@ -963,7 +1297,7 @@ def _leanctx_spans(text: str) -> Tuple[List[Tuple[int, int]], bool]:
     opened = None  # type: Optional[int]
     balanced = True
     for index, line in enumerate(text.splitlines(keepends=True)):
-        marker = line.strip()
+        marker = (line.removeprefix("\ufeff") if index == 0 else line).strip()
         if marker == LEANCTX_BLOCK_OPEN:
             if opened is not None:
                 balanced = False
@@ -997,7 +1331,8 @@ def strip_leanctx_block(text: str) -> Optional[str]:
     spans, balanced = _leanctx_spans(text)
     if not balanced:
         return None
-    lines = text.splitlines(keepends=True)
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    lines = text.removeprefix("\ufeff").splitlines(keepends=True)
     for start, end in reversed(spans):
         blank_before = start > 0 and lines[start - 1].strip() == ""
         blank_after = end + 1 < len(lines) and lines[end + 1].strip() == ""
@@ -1008,7 +1343,7 @@ def strip_leanctx_block(text: str) -> Optional[str]:
             del lines[0]
         elif blank_before and start == len(lines):
             del lines[start - 1]
-    return "".join(lines)
+    return bom + "".join(lines)
 
 
 def plan_leanctx_instruction_blocks(targets: Iterable[Tuple[str, Any]]) -> List[Change]:
@@ -1056,9 +1391,10 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
         changes.extend(items)
 
     if "claude" in hosts:
-        collect(plan_claude_mcp((host_entries or {}).get("claude", entries), home, env, adopt, pending))
+        claude_entries = (host_entries or {}).get("claude", entries)
+        collect(plan_claude_mcp(claude_entries, home, env, adopt, pending))
         collect(plan_claude_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
-        collect(plan_claude_plugin(home, env, disable_cm_plugin, None, pending))
+        collect(plan_claude_plugin(home, env, disable_cm_plugin, claude_entries.get("leanctx"), pending))
     if "codex" in hosts:
         collect(plan_codex_mcp((host_entries or {}).get("codex", entries), home, env, adopt, pending))
         collect(plan_codex_hooks(home, env, pending, ensure_rtk=with_rtk, remove_leanctx=remove_conflicting_hooks))
@@ -1069,28 +1405,8 @@ def plan_all(entries: Mapping[str, Mapping[str, Any]], home: Optional[Any] = Non
 
 # ---------------------------------------------------------------- applier
 
-def _atomic_write(path: Path, text: str, default_mode: int = 0o600) -> None:
-    target = Path(os.path.realpath(str(path)))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError:
-        mode = default_mode
-    handle, name = tempfile.mkstemp(dir=str(target.parent), prefix=".{}.".format(target.name), suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(text.encode("utf-8"))
-            out.flush()
-            os.fsync(out.fileno())
-        os.chmod(name, mode)
-        os.replace(name, str(target))
-        name = ""
-    finally:
-        if name:
-            try:
-                os.unlink(name)
-            except OSError:
-                pass
+def _atomic_write(path: Path, text: Any, *, root: Path, private_dir: bool = False) -> None:
+    rt.atomic_write(path, text, root=root, preserve_mode=True, private_dir=private_dir)
 
 
 def _validate_written(path: Path, expected: str) -> None:
@@ -1099,15 +1415,22 @@ def _validate_written(path: Path, expected: str) -> None:
         raise ValueError("written content differs from the plan")
     suffix = Path(path).suffix.lower()
     if suffix == ".json":
-        json.loads(raw)
+        json.loads(raw.removeprefix("\ufeff"))
     elif suffix == ".toml":
-        problem = stack_toml.check(raw)
+        problem = stack_toml.check(raw.removeprefix("\ufeff"))
         if problem:
             raise ValueError(problem)
 
 
 def _backup_name(path: Path) -> str:
     return re.sub(r"[:\\/]+", "__", str(path)).strip("_")
+
+
+def _under_root(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath((path, root)) == root
+    except ValueError:  # Windows paths on different drives cannot share a root.
+        return False
 
 
 def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, home: Optional[Any] = None,
@@ -1129,13 +1452,32 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             ordered.append((key, []))
         ordered[index[key]][1].append(change)
     backup_root = None  # type: Optional[Path]
+    state_root = rt.state_write_root(env, home)
     pending_receipts = []  # type: list
     for key, chain in ordered:
         path = Path(key)
+        # Host overrides are explicit roots; ordinary host paths are bounded by home.
+        roots = [_home(home)] + [p for p in (
+            _override_dir(env, "CLAUDE_CONFIG_DIR"), _override_dir(env, "CODEX_HOME"),
+            _override_dir(env, "XDG_CONFIG_HOME")) if p is not None]
+        lexical = Path(os.path.abspath(str(path)))
+        applicable = [r for r in roots if _under_root(str(lexical), os.path.abspath(str(r)))]
+        target = Path(os.path.realpath(str(path)))
+        root = next((Path(r).resolve() for r in applicable
+                     if _under_root(str(target), os.path.realpath(str(r)))), None)
+        if root is None:
+            result.errors.append("{} resolves outside its host root; refusing to write".format(path))
+            result.failed_paths.append(key)
+            continue
         try:
-            current = _read_text(path)
-        except ValueError as exc:
-            result.errors.append(str(exc))
+            try:
+                original = target.read_bytes()
+            except FileNotFoundError:
+                original = None
+            current = original.decode("utf-8-sig") if original is not None else None
+        except (OSError, UnicodeDecodeError) as exc:
+            result.errors.append("cannot read {}: {}".format(path, exc))
+            result.failed_paths.append(key)
             continue
         expected = current
         stale = False
@@ -1146,8 +1488,26 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
             expected = change.after
         if stale:
             result.errors.append("{} changed since it was planned; refusing to overwrite (re-run plan)".format(path))
+            result.failed_paths.append(key)
             continue
         final = chain[-1].after
+        replacements = {key: replacement for change in chain for key, replacement in change.plugin_replacements.items()}
+        if replacements and not dry_run:
+            mcp_path = claude_json_path(home, env)
+            config, _, blocked = _json_object(mcp_path, "claude", None)
+            servers = (config or {}).get("mcpServers")
+            missing = [key for key, (name, entry) in replacements.items()
+                       if blocked or not isinstance(entry, dict) or not isinstance(servers, dict)
+                       or servers.get(name) != entry]
+            if missing:
+                if key not in result.failed_paths:
+                    result.failed_paths.append(key)
+                settings = json.loads(final)
+                for plugin in missing:
+                    settings["enabledPlugins"][plugin] = True
+                    result.errors.append("left {} enabled: its shared MCP replacement was not confirmed in {}"
+                                         .format(plugin, mcp_path))
+                final = _dump_json(settings, final)
         needs_write = final != current
         if needs_write and dry_run:
             result.applied.append(key)
@@ -1157,34 +1517,47 @@ def apply(changes: Iterable[Change], env: Optional[Mapping[str, str]] = None, ho
                 if backup_root is None:
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
                     backup_root = rt.backups_dir(env, home) / stamp
-                backup = backup_root / _backup_name(path)
-                backup.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    os.chmod(str(backup.parent), 0o700)
-                except OSError:
-                    pass
-                _atomic_write(backup, current, default_mode=0o600)
+                    backup = backup_root / _backup_name(path)
+                    _atomic_write(backup, original, root=state_root, private_dir=True)
+                except OSError as exc:
+                    result.errors.append("could not back up {} before writing ({}); left it unchanged".format(path, exc))
+                    result.failed_paths.append(key)
+                    continue
                 result.backups.append(str(backup))
             try:
-                _atomic_write(path, final)
-                _validate_written(path, final)
-            except Exception as exc:  # restore the pre-image no matter what went wrong
+                # Write the already checked destination, never re-resolve the user link.
+                written = stack_write.preserve_bom(final, original)
+                _atomic_write(target, stack_write.preserve_bom(final, original), root=root)
+            except OSError as exc:
+                result.errors.append("could not write {}: {}".format(path, exc))
+                result.failed_paths.append(key)
+                continue
+            try:
+                _validate_written(target, written)
+            except Exception as exc:  # restore the pre-image after a successful write
                 try:
                     if backup is not None and current is not None:
-                        _atomic_write(path, current)
+                        _atomic_write(target, original, root=root)
                         restored = "restored {} from backup".format(path)
                     else:
-                        os.unlink(os.path.realpath(str(path)))
+                        rt.contained_path(target, root, follow_leaf=False).unlink()
                         restored = "removed the new file {}".format(path)
                 except OSError as inner:
                     restored = "COULD NOT restore {} ({}); backup is {}".format(path, inner, backup)
                 result.errors.append("post-write validation failed for {} ({}); {}".format(path, exc, restored))
+                result.failed_paths.append(key)
                 continue
             result.applied.append(key)
         for change in chain:
             pending_receipts.extend(change.receipts)
+    if backup_root is not None:
+        rt.prune_backups(env, home)  # the backups just written must not pile up past the bound
     if pending_receipts and not dry_run:
         try:
+            saved = backup_corrupt_receipts(env, home)
+            if saved is not None:
+                result.notes.append("receipts.json was corrupt; it was kept as {} and a new one was written".format(saved))
             record_receipts(pending_receipts, env, home)
         except OSError as exc:
             result.errors.append("could not record receipts: {}".format(exc))

@@ -22,22 +22,22 @@ A ladder is an ordered list of model and effort pairs, from the lowest rung to t
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Fable Medium, Opus XHigh, Fable High |
-| Codex | Terra Low, Terra Medium, Terra High, Sol Medium, Sol High, Sol XHigh, Sol Max |
+| Claude | Haiku High, Haiku XHigh, Haiku Max, Sonnet High, Opus Medium, Opus High, Fable Medium, Opus XHigh, Fable High |
+| Codex | Terra Low, Terra Medium, Terra High, Sol Medium, Sol High, Sol Max |
 
 **Advisor ladder**
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Opus Medium, Fable Medium, Opus XHigh, Fable High |
-| Codex | Sol XHigh, Sol Max, Astra Max |
+| Claude | Opus High, Fable Medium, Opus XHigh, Fable High |
+| Codex | Sol High, Sol Max, Astra XHigh |
 
 **Design Ladder**, for visual design work and final business documents
 
 | Host | Rungs, lowest to highest |
 | --- | --- |
-| Claude | Opus Medium, Fable Medium, Opus XHigh, Fable High |
-| Codex | Sol High, Sol XHigh, Sol Max |
+| Claude | Opus High, Fable Medium, Opus XHigh, Fable High |
+| Codex | Sol High, Sol Max, Astra Max |
 
 ## Task tiers and starting rungs
 
@@ -48,9 +48,9 @@ The Orchestrator classifies each bounded Executor assignment, not the whole proj
 | `low` | Localized, explicit behavior, few dependencies | Haiku High | Terra Low |
 | `medium` | Connected decisions or investigation | Haiku Max | Terra Medium |
 | `high` | Substantial uncertainty, interacting invariants, consequential failure modes | Sonnet High | Terra High |
-| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems. Also the final generation of PDF, Word, PowerPoint, Google Docs or Slides files | Opus Medium | Sol High |
+| `design` | Visual design work: UI and screens, web pages and landing pages, slides and decks as visuals, images, illustrations, design systems. Also the final generation of PDF, Word, PowerPoint, Google Docs or Slides files | Opus High | Sol High |
 
-Spreadsheets and research that feed a business file use the ordinary tiers, and prose and code stay on the `low`, `medium` and `high` tiers. Optimax does not allow relabeling work to get a preferred model. Visual design work, and the final generation of a business file, uses the `design` tier, with its own track, and the Design Ladder. Mixed tasks are split, so only the visual or final-document part is `design`. Policy v6 merged the old `business_doc` tier into `design`.
+Spreadsheets and research that feed a business file use the ordinary tiers, and prose and code stay on the `low`, `medium` and `high` tiers. Optimax does not allow relabeling work to get a preferred model. Visual design work, and the final generation of a business file, uses the `design` tier, with its own track, and the Design Ladder. Mixed tasks are split, so only the visual or final-document part is `design`. Policy v6 merged the old `business_doc` tier into `design`. Its current ladder uses its own rung indices, not a slice of the ordinary Codex Executor ladder.
 
 ## How the Advisor is chosen
 
@@ -58,9 +58,9 @@ The Advisor has one track per host and no tier. Its starting rung depends on how
 
 | Consultation level | Claude minimum | Codex minimum |
 | --- | --- | --- |
-| Medium | Opus Medium | Sol XHigh |
+| Medium | Opus High | Sol High |
 | High | Fable Medium | Sol Max |
-| Super High | Opus XHigh | Astra Max |
+| Super High | Opus XHigh | Astra XHigh |
 
 Claude Fable High is the fourth rung, reached through ordinary performance or capability rules, not by a consultation level. Fable 5.2 costs about twice Opus 5.5 per token. High-context Claude consultations now start at Fable Medium. A harder question raises a too-low selection. An easier question alone never lowers an Advisor that has already earned a higher rung.
 
@@ -95,7 +95,9 @@ If a rung is unavailable on your account, the adaptive selection skips upward to
 
 ### Epochs and eligibility
 
-An **epoch** is one visit to a rung with one exact model version. A new epoch starts when the rung changes, the exact model version changes, a capability fallback happens, or the rule set changes. When Optimax 0.7.1 adopts policy v5, each Claude track that moves to its new rung starts a new epoch with reason `policy_migrated`. When Optimax 0.7.4 adopts policy v6, each `business_doc` track moves to the `design` tier with the same reason. A track at its old floor starts at the design floor, so Codex Sol XHigh becomes Sol High, and a track above its floor keeps its rung. In both cases that is a migration, not a performance promotion, and its window starts empty. Late results from an old epoch are kept but do not count in the new window. A run counts only if it was independently reviewed, was attributed to the exact model and effort that actually ran, has a distinct execution ID and was run while Optimax was on.
+An **epoch** is one visit to a rung with one exact model version. A new epoch starts when the rung changes, the exact model version changes, a capability fallback happens, or the rule set changes. When Optimax 0.7.1 adopts policy v5, each Claude track that moves to its new rung starts a new epoch with reason `policy_migrated`. When Optimax 0.7.4 adopts policy v6, each `business_doc` track moves to the `design` tier with the same reason. A track at its old floor starts at the design floor, so Codex Sol XHigh becomes Sol High, and a track above its floor keeps its rung. In both cases that is a migration, not a performance promotion, and its window starts empty. Late results from an old epoch are kept but do not count in the new window. A run counts only if it was independently reviewed, was attributed to the exact model and effort that actually ran, has a distinct execution ID and was run while Optimax was on. Under policy v7, the next preparation of any retired track starts a fresh epoch and an empty window with reason `policy_migrated`. Old scores remain in the ledger.
+
+`receipt.py` always refuses a Codex child rollout containing copied parent history (records flagged `inherited_user_message`); that run cannot be assessed. Launch the helper with fresh context instead, for example `fork_turns: "none"` where the host supports it.
 
 After a helper finishes, Optimax looks for the host's own record of which model and effort actually ran. On Claude Code that is the helper's transcript in the session's `subagents/` folder, and on Codex it is the helper's session file under `~/.codex/sessions`. A bundled read-only script, `receipt.py`, finds it and exits nonzero when it cannot. If a host cannot confirm which model and effort actually ran, work can still be dispatched with the requested settings, but that result is reported as requested only and is left out of learning. A requested Max that actually ran at High is recorded as High.
 

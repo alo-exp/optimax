@@ -1,4 +1,7 @@
 """Activation-aware controller behavior: --scope defaults, --source, session_state and old-reader compatibility."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
 import os
@@ -6,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -100,6 +104,84 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertEqual(record["default"], "off")
         self.assertEqual(result["activation_default"]["default"], "off")
         self.assertFalse(result["enabled"])
+        self.check_concurrent_scope_ordering()
+
+    def check_concurrent_scope_ordering(self):
+        on, off = Engine(self.root, "alice"), Engine(self.root, "alice")
+        on_before_default, off_observed = threading.Event(), threading.Event()
+        write_default, poll_lock = activation.write_default, off._poll_lock
+
+        def pause_on(root, scope, user, enabled):
+            if enabled:
+                on_before_default.set()
+                if not off_observed.wait(10):
+                    raise AssertionError("off did not contend for the lock or finish")
+            return write_default(root, scope, user, enabled)
+
+        def observe_off_lock(attempt, busy, pause):
+            def observed_attempt():
+                try:
+                    return attempt()
+                except OSError as error:
+                    if busy(error):
+                        off_observed.set()
+                    raise
+            return poll_lock(observed_attempt, busy, pause)
+
+        def turn_off():
+            try:
+                return off.set_enabled("s1", False, scope="project")
+            finally:
+                off_observed.set()
+
+        with patch.object(activation, "write_default", side_effect=pause_on), \
+                patch.object(off, "_poll_lock", side_effect=observe_off_lock), ThreadPoolExecutor(2) as pool:
+            turning_on = pool.submit(on.set_enabled, "s1", True, scope="project")
+            self.assertTrue(on_before_default.wait(10), "on did not reach preference publication")
+            turning_off = pool.submit(turn_off)
+            self.assertEqual(turning_on.result(timeout=10)["activation_default"]["default"], "on")
+            self.assertEqual(turning_off.result(timeout=10)["activation_default"]["default"], "off")
+        final = off.status("s1")
+        self.assertEqual((final["session_state"], final["activation"]["default"]), ("off", "off"))
+
+    def _user_scope_refuses_ledger_target_and_parent_alias_before_mutation(self):
+        engine = Engine(self.root, "alice")
+        engine.set_enabled("s1", True)
+        run = engine.prepare("s1", "codex", "executor", "low", {"terra": "terra-v1"}, [0])
+        engine.assess(run["run_id"], 4, run["model_id"], run["effort"], "e1", True)
+        target = engine.path
+        alias = self.root / "ledger-alias"
+        alias.symlink_to(target.parent, target_is_directory=True)
+        before = target.read_bytes()
+        for path in (target, alias / target.name):
+            with self.subTest(path=path):
+                target.write_bytes(before)
+                with patch.dict(os.environ, OPTIMAX_PREFS_PATH=str(path)):
+                    with self.assertRaisesRegex(ValueError, "preference path.*ledger"):
+                        engine.set_enabled("s1", False, scope="user")
+                self.assertEqual(target.read_bytes(), before, "scoped off must not change the ledger")
+
+    def _user_scope_rechecks_target_at_preference_publication(self):
+        engine = Engine(self.root, "alice")
+        engine.set_enabled("s1", True)
+        alias = self.root / "prefs-alias"
+        pref_dir = self.user_prefs.parent
+        pref_dir.mkdir()
+        alias.symlink_to(pref_dir, target_is_directory=True)
+        real_fsync = os.fsync
+
+        def redirect_pref_parent(fd):
+            real_fsync(fd)
+            if tuple(pref_dir.glob(".*.tmp")) and alias.resolve() == pref_dir.resolve():
+                # Redirect after preflight and after the preference temp file was written.
+                alias.unlink()
+                alias.symlink_to(engine.directory, target_is_directory=True)
+
+        with patch.dict(os.environ, OPTIMAX_PREFS_PATH=str(alias / engine.path.name)):
+            with patch.object(os, "fsync", side_effect=redirect_pref_parent):
+                result = engine.set_enabled("s1", False, scope="user")
+        self.assertEqual(engine.status("s1")["session_state"], "off")
+        self.assertIn("ledger", result["activation_default_error"])
 
     def test_without_scope_no_pref_and_no_activation_default_key(self):
         result = self.ok("on")
@@ -232,6 +314,7 @@ class ActivationControllerTests(unittest.TestCase):
 
     # --- target validation, ordering and failure reporting -------------------
 
+    @_hostcase.needs_symlinks
     def test_bad_target_fails_before_any_ledger_write(self):
         env = dict(self.env, OPTIMAX_PREFS_PATH="relative/prefs.json")
         result = self.run_cli("on", "--scope", "user", env=env)
@@ -246,6 +329,12 @@ class ActivationControllerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIsNone(self.ledger_bytes())
         self.assertEqual(list(elsewhere.iterdir()), [])
+        with self.subTest(target="ledger or parent alias"):
+            self._user_scope_refuses_ledger_target_and_parent_alias_before_mutation()
+
+    @_hostcase.needs_symlinks
+    def test_preference_target_redirected_before_publication(self):
+        self._user_scope_rechecks_target_at_preference_publication()
 
     def test_default_write_failure_after_commit_is_reported_not_fatal(self):
         engine = Engine(self.root, "alice")
@@ -257,6 +346,7 @@ class ActivationControllerTests(unittest.TestCase):
         self.assertNotIn("activation_default", result)
         self.assertEqual(engine.status("s1")["session_state"], "on")
 
+    @_hostcase.needs_symlinks
     def test_gitignore_warning_reaches_response(self):
         directory = self.root / ".optimax"
         directory.mkdir()
@@ -352,6 +442,8 @@ class ActivationControllerTests(unittest.TestCase):
     # --- old reader compatibility -----------------------------------------
 
     def old_controller(self):
+        if sys.version_info < (3, 10):
+            self.skipTest("the released controllers call Path.stat(follow_symlinks=), which needs Python 3.10")
         old = Path(self.temp.name) / "old"
         old.mkdir()
         for name in ("performance.py", "ladder.py", "session_policy.py", "instruction_audit.py"):

@@ -23,7 +23,7 @@ Two operating rules you will notice: a compressed or summarized view is a map, n
 
 ## Before you start
 
-- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files.
+- Python 3.9 or newer. Python 3.11 or newer is needed to read Codex and LeanCTX TOML files. On an older Python a command that needs them refuses before it records consent or changes anything, and prints the exact command to re-run under `python3.13`, `3.12` or `3.11` found on `PATH`; with `--json` that command is the `rerun` key. On Windows, when no `python3.x` name is found, the command is under the `py` launcher (`py -3.13`, `py -3.12` or `py -3.11` probed on `PATH`). If neither a `python3.x` name nor `py` is found, it falls back to a bare `python3.11`. On Windows, if it cannot be safely pasted into `cmd.exe`, use the argv array with a launcher that does not invoke a shell (`rerun_argv` with `--json`, with `rerun` set to `null`).
 - `uv` or `pipx` for Graphify, Node 20 or newer with `npm` for agentmemory, and Homebrew or `cargo` for LeanCTX.
 - Two things you should know before saying yes. Graphify indexing of documentation and other non-code files may call an LLM API (the code-only index does not). LeanCTX sends pseudonymous product telemetry by default. The `telemetry_off` opt-in runs `lean-ctx telemetry off`.
 
@@ -44,11 +44,13 @@ $context-stack
 Your agent then runs the command line tool, `stack.py`, from the installed plugin. You can also run it yourself. Set a variable to its path, replacing `<plugin dir>` with the folder your host installed the plugin into:
 
 ```sh
-S=<plugin dir>/skills/context-stack/scripts/stack.py
+S="<plugin dir>/skills/context-stack/scripts/stack.py"
 python3 -I "$S" status
 ```
 
 ## Install, wire and verify
+
+Tool installation and update via `install`, `update`, or `repair` (when a tool is missing) are macOS and Linux only. On Windows, install or update each tool using its vendor instructions, then run `doctor` and `wire`. `status`, `doctor`, and wiring remain available subject to their usual prerequisites.
 
 1. **Look first.** `status` shows what is installed and recorded. `plan` is a dry run that lists every install command, every host file change as a diff and the opt-ins that gate extra work. It writes nothing.
 
@@ -83,7 +85,7 @@ python3 -I "$S" status
 
    Expected result: `verify` exits 0. Do not treat the stack as wired until it does.
 
-6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. Optimax's own hooks, the `SessionStart` hook and the dispatch guard, also need re-trusting after every Optimax upgrade (see [install](install.md#trust-the-hooks-in-codex)).
+6. **Finish in your host.** Start a new Claude Code or Codex session. In Codex, if wiring changed `~/.codex/hooks.json`, open `/hooks` and trust the updated hooks. Codex trusts hooks by content hash and silently skips changed ones, and `verify` cannot see trust state. After every Optimax upgrade, re-trust all four plugin hooks: `SessionStart`, the `PreToolUse` dispatch guard, the `UserPromptSubmit` review prompt check, and the `Stop` hook. See [Trust the hooks in Codex](install.md#trust-the-hooks-in-codex).
 
 ### The opt-ins
 
@@ -91,15 +93,17 @@ Each is a separate yes:
 
 | Opt-in | What it allows |
 | --- | --- |
-| `remove_conflicting_hooks` | Removes only LeanCTX's rewrite and observe hooks on Claude, and LeanCTX's Codex hooks |
+| `remove_conflicting_hooks` | Removes LeanCTX's rewrite and observe hooks and the obsolete Context Mode cache-heal hook on Claude, plus LeanCTX's pre-tool-use, session-start and observe hooks on Codex |
 | `repair_tool_config` | Sets LeanCTX configuration (hooks, rules injection, which of its tools are hidden) and removes LeanCTX's marked rules block from `CLAUDE.md` and `AGENTS.md` |
 | `disable_cm_plugin` | Turns off an enabled LeanCTX Claude plugin once the shared registration replaces it, and during `retire` an enabled Context Mode plugin |
 | `telemetry_off` | Runs `lean-ctx telemetry off` |
 | `leanctx_execute_languages` | Lets LeanCTX's `ctx_execute` run Python and JavaScript without its approval prompt, which neither Claude Code nor Codex can show. Off by default. With it on, code the model writes for `ctx_execute` runs as you, with your files and network, outside the host's permission prompt, so say yes only if you accept that. Without it, those calls return `[BLOCKED]`, and `language=shell` still works |
 | `service` | Starts the agentmemory server |
-| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project |
+| `project_files` | Adds an agentmemory block to `.gitignore` and builds a Graphify index in the project. It is recorded for one git repository root (the project you name with `--project`) and never reaches another directory; the home directory and a directory without `.git` are refused with an error, and a fresh opt-in there is not kept |
 
-Without a terminal, a command that changes things prints the plan and exits with status 2 unless you give `--yes`. Mutating commands need an explicit `--tools` list, so a bare `--yes` can never consent to everything. Host file writes are skipped when the `CI` environment variable is `true` or `OPTIMAX_STACK_SKIP_HOST=1` is set. Use `--platform claude|codex|both` to pick hosts; by default every host whose folder (`~/.claude`, `~/.codex`) exists is used.
+Use `--opt-out` to withdraw an opt-in: `wire --opt-out NAME --yes` (or use `repair` instead of `wire`). This is withdrawal-only: it updates `consent.json` so the opt-in no longer applies, without running wiring or undoing previous configuration changes. Use `--dry-run` to preview the withdrawal. Run any wiring or new opt-in separately.
+
+Without a terminal, a command that changes things prints the plan and exits with status 2 unless you give `--yes`. `install`, `update`, `wire`, `repair` and `retire` need an explicit `--tools` list even with stored consent, except for withdrawal-only `--opt-out`, which needs no tools. Host file writes are skipped when the `CI` environment variable is `true` or `OPTIMAX_STACK_SKIP_HOST=1` is set. Use `--platform claude|codex|both` to pick hosts; by default every host whose folder (`~/.claude`, `~/.codex`) exists is used.
 
 ## Let ctx_execute run Python and JavaScript
 
@@ -121,8 +125,10 @@ The stack keeps one manifest, owned by Optimax: `optimax-context-stack/v1` at `~
 
 - Every host file edit is backed up under `~/.optimax/stack/backups/`, re-validated, and restored if validation fails.
 - Optimax edits `AGENTS.md` or `CLAUDE.md` only to remove LeanCTX's marked rules block, and only under `repair_tool_config`. It never runs `rtk init --codex`.
-- Upgrade LeanCTX through the stack's `update` command rather than running `lean-ctx update` yourself. LeanCTX's own updater rewrites `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and host hooks. The stack's `update` saves those instruction files first, restores them byte for byte afterwards and re-wires under the consent you already gave.
+- On macOS and Linux, upgrade LeanCTX through the stack's `update` command rather than running `lean-ctx update` yourself. LeanCTX's own updater rewrites `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and host hooks. The stack's `update` saves those instruction files first, restores them byte for byte afterwards and re-wires under the consent you already gave.
 - Install commands come from a built-in table, with no `curl | sh`.
+
+Hidden values show as `<redacted>`, with their names or options kept, in plan, wire and drift output: every value in an MCP entry's `env`, `headers` and `http_headers` tables, and every secret-looking value in a server argument (a `--token` or `--api-key` option value, a `--header` or `-H` value or an `-e` or `--env` value whose name looks secret, or a secret-looking URL query value). A name looks secret when it contains token, secret, password, passwd, key, credential, auth, cookie, bearer, jwt or signature, or when it is the whole word `pat`, `sig`, `pass`, `pwd`, `passphrase` or `creds`. A server `url` shows its password and any secret-looking query value as `<redacted>` too. A changed hidden value is marked `(value changed)` in a diff, and the drift report lists `hidden values differ: env KEY` without printing the value; `wire --adopt` names the changed key the same way.
 
 ## Keep it healthy
 
@@ -130,7 +136,7 @@ The stack keeps one manifest, owned by Optimax: `optimax-context-stack/v1` at `~
 | --- | --- |
 | `verify` | Checks everything and exits nonzero on any failure |
 | `doctor` | Runs `verify` and prints the repair plan without changing anything |
-| `repair --tools all --yes` | Re-converges under the consent already recorded, then re-verifies |
+| `repair --tools all --yes` | Re-proposes and records wire consent and install consent for a missing tool, then re-converges and re-verifies; without `--yes`, it refuses when there is no interactive approval |
 | `update --tools all --yes` | Upgrades the tools and re-wires them |
 
 `verify` checks the manifest, tool versions, that each tool answers over MCP, that no tool name is exposed by two servers, that no LeanCTX shell tool is exposed, that nothing from a retired tool is still wired, that LeanCTX's rules injection is off, and that agentmemory is healthy. It warns while LeanCTX telemetry is on, when host settings still hide LeanCTX's execute, search or fetch tools, and while `ctx_execute` is not allowed to run Python and JavaScript. `repair`, `update` and `wire` never re-wire a retired tool.

@@ -11,19 +11,19 @@ A release has three separate parts, and they are separate gates: the archive bui
 ## The archive
 
 ```sh
-python3 build_release.py --output dist
+python3 -I -B build_release.py --output dist
 ```
 
 [`build_release.py`](https://github.com/alo-exp/optimax/blob/main/build_release.py) writes a single file, `optimax-plugin.zip`, into the output directory. The default output is `dist/`, which is gitignored. If the directory already contains the obsolete `optimax-skill.zip`, the builder refuses, so use a fresh directory. Use one under your exclusive control, because a concurrent non-cooperating replacement of the archive can be overwritten and a normal rebuild intentionally replaces it.
 
-The archive is an allowlist, not a directory copy. It holds 31 files in this checkout:
+The archive is an allowlist, not a directory copy. It holds 37 files in this checkout:
 
 | Group | Files |
 | --- | --- |
 | Root | `LICENSE`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `hooks/hooks.json` |
-| `skills/optimax/` | `SKILL.md`, `agents/openai.yaml`, five reference files, and seven scripts (`ladder.py`, `performance.py`, `session_policy.py`, `native_dispatch.py`, `work_breakdown.py`, `instruction_audit.py`, `activation.py`) |
+| `skills/optimax/` | `SKILL.md`, `agents/openai.yaml`, five reference files, and eleven scripts (`ladder.py`, `performance.py`, `session_policy.py`, `native_dispatch.py`, `work_breakdown.py`, `instruction_audit.py`, `activation.py`, `identity.py`, `dispatch_guard.py`, `receipt.py`, `run_identity.py`) |
 | `skills/review-ladder/` | `SKILL.md`, `agents/openai.yaml`, `references/report-template.md` |
-| `skills/context-stack/` | `SKILL.md`, `agents/openai.yaml`, `references/routing.md`, and the `scripts/` package (`__init__.py`, `stack.py`, `stack_runtime.py`, `stack_toml.py`, `stack_hosts.py`, `stack_probe.py`, `stack_install.py`) |
+| `skills/context-stack/` | `SKILL.md`, `agents/openai.yaml`, `references/routing.md`, and the `scripts/` package (`__init__.py`, `stack.py`, `stack_runtime.py`, `stack_toml.py`, `stack_hosts.py`, `stack_probe.py`, `stack_install.py`, `stack_redact.py`, `stack_write.py`) |
 
 It excludes project ledgers, caches, tests and session reports. A new runtime file is not shipped until it is added to the matching tuple in the builder, and a test checks that the context-stack list is exact and covers every module.
 
@@ -38,7 +38,7 @@ What the builder guarantees:
 
 ## Manifests and versions
 
-Both manifests carry the product version, currently 0.7.5, and the tests require it to match the newest `## x.y.z` heading in `CHANGELOG.md`:
+Both manifests carry the product version, currently 0.7.6, and the tests require it to match the newest `## x.y.z` heading in `CHANGELOG.md`:
 
 | File | Notable fields |
 | --- | --- |
@@ -52,12 +52,12 @@ The packaging tests also require that both manifests credit Ālo Labs as author,
 This is the sequence the repository's own checks imply. Maintainers publish the release and the catalog entry outside this repository.
 
 1. Make the change test first and run the full suite. See [contributing](contributing.md).
-2. Bump `version` in both manifests and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.5 entry does.
+2. Bump `version` in both manifests, the `_VERSION` constant in `skills/optimax/scripts/dispatch_guard.py`, the `VERSION` constant in `skills/context-stack/scripts/stack.py` and the `CLIENT_INFO` version in `skills/context-stack/scripts/stack_probe.py`, and add a new top `## x.y.z` section to `CHANGELOG.md`. The file must start with `# Changelog`. Describe migration steps, behavior changes and known limits, as the 0.7.6 entry does. The packaging tests fail until every one of these carries the same version as the new heading.
 3. Update the README, `INSTALL.md` and the skill text that describe the behavior. Record dated live evidence in `docs/VERIFICATION.md` or the host acceptance files, and keep claims scoped to what was run.
 4. Build into a fresh directory and compare the archive with the source. The packaging tests already assert that every archive member equals its source file and that the runtime reports `enabled: false` for a fresh ledger.
-5. Create the GitHub release for the tag with the archive attached. The install guide links the v0.2.0 release as a published prerelease from a named source commit.
+5. Create the GitHub release for the tag with the archive attached.
 6. Update the marketplace catalog. The Codex acceptance record shows the shape of the result: `codex plugin add optimax@alo-labs-codex` installed 0.4.0 from git ref `v0.4.0`, commit `4349fae`, through the `alo-labs/agent-plugins` catalog at catalog commit `287fbc6`, and the installed files were byte-identical to the release zip. The catalog entry therefore pins a ref and a commit, and it also carries the version. The catalog's file format and its own tests are in that repository, not this one.
-7. Check the installed version on each host. After a Codex update that changes the hook, `/hooks` shows it as modified and the user must trust it again.
+7. Check the installed version on each host. After a Codex update, the user must trust all four hooks again at the "Hooks need review" prompt and start a new session, even when the hook file is unchanged.
 
 ## Install commands
 

@@ -28,9 +28,9 @@ The model you start your session with stays the **Orchestrator**. It plans, dele
 
 ## What it does not do
 
-- It does not enable itself. Installation, loading the skill, a committed team setting or a teammate's choice never turn it on for you. Only an explicit `on`, or a standing default you set yourself, does.
+- It does not enable itself. Installation, loading the skill, a committed team setting or a teammate's choice never turn it on for you. Only an explicit `on`, a standing default you set yourself, or an environment default `OPTIMAX_DEFAULT=on` you set yourself, does. The hook does not itself record an `on` event: it only tells the model to run the explicit `on` flow.
 - It does not change your Orchestrator model, effort or native host settings. When you turn it on it can recommend a model, and you decide.
-- It cannot force a host to follow its instructions, except that a trusted dispatch guard denies helper dispatches that have no prepared run marker. It cannot guarantee that a model or effort is available to your account, or verify what hidden native workers did. [What Optimax cannot do](limits.md) explains each of these limits and what to do about it.
+- Most instructions rely on the host to follow them. Trusted hooks check dispatches and follow-ups, block a stop while prepared runs are open, and enforce review rules on supported prompts and tool calls. It cannot guarantee that a model or effort is available to your account, or verify what hidden native workers did. [What Optimax cannot do](limits.md) explains each of these limits and what to do about it.
 - It does not install software, change your global instructions or publish anything without your authorization.
 
 Turning it off does not uninstall the plugin or change native mode settings.
@@ -47,7 +47,7 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 
 - **Codex.** Version 0.2.0 passed discovery, session controls and one bounded native Advisor/Executor test-driven fixture on Codex CLI 0.167.0-alpha.4.1 (15 November 2026). Hook loading was investigated on Codex CLI 0.172.0 (29 November 2026), which led to the 0.3.1 fix. The released 0.4.0 package passed live Codex acceptance on 30 November 2026.
 - **Claude Code.** Version 0.2.0 passed isolated discovery, controls and resume, and a direct helper test-driven fixture on Claude Code 2.1.283. Later runs on Claude Code 2.1.332 (Linux, print mode, Haiku) exercised the startup hook, standing defaults and ledger sync. These runs loaded the plugin for one session only, which does not qualify a persistent marketplace installation.
-- **Not covered by live testing:** full Ultra or Ultracode modes, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows, and complete ladder execution. Sync was not exercised on Codex or Windows.
+- **Not covered by live testing:** full Ultra or Ultracode modes, parallel Executor scheduling, authenticated helper effort, adaptive learning, native Windows, and complete ladder execution. A Codex smoke test of the released 0.4.0 package ran `prepare`, `assess` and `sync --push` on a branch using the old `OPTIMAX_SYNC=1` enabler. No Codex run of the 0.6.0 team gate is recorded, and Windows was not exercised for sync.
 - **0.7.0 stack changes.** The move from five tools to three is covered by automated tests described in the project's development log. The verification report does not record a live-host run of those changes.
 
 ## Version history that you may notice
@@ -65,8 +65,9 @@ Testing is dated and narrow. The [verification report](https://github.com/alo-ex
 | 0.7.3 | Optimax owns its context-stack manifest (`optimax-context-stack/v1` at `~/.optimax/stack/manifest.json`), migrated automatically from the older one, which is never changed |
 | 0.7.4 | Policy v6: the `business_doc` tier merges into `design`, so final PDF, Word, PowerPoint, Google Docs and Slides generation runs on the Design Ladder. Codex business-document work starts at Sol High. Business-document tracks move with reason `policy_migrated` |
 | 0.7.5 | A read-only dispatch guard denies helper dispatches that have no prepared run marker, in a session that is on. Codex users trust it under `/hooks`. `prepare` returns the marker and refuses a model revert unless the request allows it. Codex model guidance uses the dated IDs `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6-astra`. The startup hook no longer writes `__pycache__`. The ledger binding error names the bound root and the `relocate` command |
+| 0.7.6 | The guard reads an exact marker line, guards helpers that start helpers and denies follow-ups to an assessed helper. Codex has no model and effort fallback, neither host has a `controller_error` escape (Claude Code dropped the `controller-error` escape), and the `ox_guard_selftest` denial confirms only the tested `PreToolUse` call. The new `Stop` hook blocks a stop while prepared runs are open, and `UserPromptSubmit` checks review prompts. Codex users must trust both new hooks. The controller takes requests on stdin, adds `abandon`, `doctor` and `doctor --repair`, reports the primary checkout, tolerates a damaged ledger, and needs only Python 3.9. Policy v7 updates the helper ladders and starts fresh scoring windows. Optimax versions before 0.7.6 cannot read a ledger that contains the v6 to v7 adoption. A ledger created by 0.7.6 starts on v7 even before any adoption row, so versions before 0.7.6 cannot read it either. Update every machine and thread that shares a synced ledger before any of them adopts v7. |
 
-Expect changes between versions. The current version is 0.7.5.
+Expect changes between versions. The current version is 0.7.6.
 
 ## Next steps
 

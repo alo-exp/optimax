@@ -10,7 +10,7 @@ keywords: [faq, questions, cost, privacy, windows, uninstall, instruction audit,
 
 ### Does installing Optimax turn it on?
 
-No. It applies only after you run `on` in a session or set a standing default yourself. See [session controls](session-controls.md).
+No. It applies only after you run `on` in a session, set a standing default yourself, or set `OPTIMAX_DEFAULT=on` for this environment. See [session controls](session-controls.md).
 
 ### Does Optimax change my model?
 
@@ -22,7 +22,7 @@ While Optimax is on, substantive work such as implementation, tests, research, d
 
 ### Why was a helper dispatch denied?
 
-From 0.7.5, while Optimax is on and the host has trusted the dispatch guard, a helper dispatch is denied when it has no run marker from `prepare`. Run `prepare` for that helper first. On Claude Code, put the `brief_marker` line it returns into the brief. On Codex, which encrypts the brief for hooks, name the task with the `task_name_marker` it returns. For a helper outside adaptive scoring, use an `optimax-run: unscored` line with a category instead, or on Codex a task name such as `ox_unscored_review`. See [troubleshooting](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
+From 0.7.5, while Optimax is on and the host has trusted the dispatch guard, a helper dispatch is denied when it has no run marker from `prepare`. Run `prepare` for that helper first. On Claude Code, put the `brief_marker` line it returns into the brief, on a line of its own. On Codex, which encrypts the brief for hooks, name the task with the `task_name_marker` it returns. For a helper outside adaptive scoring, use an `optimax-run: unscored` line with a category instead, or on Codex a task name such as `ox_unscored_review`. Since 0.7.6 a message to a helper whose run is already assessed is denied too: new or fix work is a new prepared dispatch. See [troubleshooting](troubleshooting.md#a-helper-dispatch-was-denied-by-optimax).
 
 ### Why does it consult an Advisor before planning, even for a small task?
 
@@ -80,13 +80,17 @@ See [what has been tested](what-is-optimax.md#what-has-been-tested). Live testin
 
 ### What can Optimax not do?
 
-Optimax cannot force a host to follow its instructions, except for the dispatch guard. The guard denies a helper dispatch with no prepared run marker, and only where the host has trusted it. Optimax also cannot guarantee that a model is available to your account, or verify what a hidden native worker did. Version 0.7.5 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
+Optimax cannot force a host to follow its instructions, except for the dispatch guard and the `Stop` hook. The guard denies a helper dispatch with no prepared run marker, and the `Stop` hook blocks a stop once while prepared runs are neither assessed nor abandoned. Both work only where the host has trusted them. Optimax also cannot guarantee that a model is available to your account, or verify what a hidden native worker did. Version 0.7.6 is a prerelease. [What Optimax cannot do](limits.md) explains each limit and what to do about it.
 
 ## Privacy and data
 
 ### Where are my scores stored?
 
 In `model-perf/<your-user-id>-model-perf.csv` inside the project. Keep it private. See [your data](your-data.md).
+
+### Where does my user ID come from?
+
+Optimax finds it for you, from your GitHub CLI login, a global git `github.user` or your GitLab CLI login, and remembers it for the project. It reads local files only (no network, no token) and never your git email, git name or OS user name. If it resolves no ID, the agent asks you once. If the detected login matches no ledger and there is other unsynced history, it may ask you to choose between continuing an existing ledger and starting a new one. The git lookup has about 5 seconds in the controller and 0.5 seconds at `SessionStart`. On a timeout Optimax ignores GitLab candidates. If no ID resolves, the prompt says git was too slow. Set `OPTIMAX_USER` or pass `--user` to supply the ID. See [install](install.md#your-user-id).
 
 ### Who can see my settings?
 

@@ -13,14 +13,19 @@ const TYPES = {
 export async function serve(dir, basePath = '/', port = 0) {
   const root = path.resolve(dir);
   const server = createServer(async (request, response) => {
-    const { pathname } = new URL(request.url, 'http://localhost');
+    let pathname = null;
+    try { ({ pathname } = new URL(request.url, 'http://localhost')); } catch { /* unparseable target: treated as not found */ }
     const send = (status, body, type) => {
       response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
       response.end(request.method === 'HEAD' ? undefined : body);
     };
     let file = null;
-    if (pathname.startsWith(basePath)) {
-      const candidate = path.join(root, decodeURIComponent(pathname.slice(basePath.length)));
+    let relative = null;
+    if (pathname?.startsWith(basePath)) {
+      try { relative = decodeURIComponent(pathname.slice(basePath.length)); } catch { /* malformed escape: not found */ }
+    }
+    if (relative !== null) {
+      const candidate = path.join(root, relative);
       if (candidate === root || candidate.startsWith(root + path.sep)) {
         const info = await stat(candidate).catch(() => null);
         if (info?.isFile()) file = candidate;
@@ -28,6 +33,7 @@ export async function serve(dir, basePath = '/', port = 0) {
       }
     }
     try {
+      if (file === null) throw new Error('not found');
       send(200, await readFile(file), TYPES[path.extname(file)] ?? 'application/octet-stream');
     } catch {
       const fallback = await readFile(path.join(root, '404.html')).catch(() => 'Not found');

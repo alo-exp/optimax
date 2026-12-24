@@ -5,6 +5,7 @@ import posixpath
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+sys.dont_write_bytecode = True  # a plugin edit untrusts Codex hooks: never leave __pycache__ in the plugin dir; this runs too late for this module's own bytecode on import, so importers need -B first
 
 try:
     from .session_policy import ROOT_ACTIVITIES, SUBSTANTIVE_ACTIVITIES, WORK_KINDS, execution_contract
@@ -132,7 +133,16 @@ def _normalized_write_paths(paths):
     for path in paths:
         if "\x00" in path or path.startswith("//"):
             raise ValueError("write_paths cannot contain NUL or multiple leading slashes")
+        if "\\" in path:
+            raise ValueError(f"write_paths entry {path!r} contains a backslash; write paths use `/` as the separator")
+        raw = path
+        while raw.startswith("./"):
+            raw = raw[2:]
+        if len(raw) >= 2 and raw[1] == ":" and raw[0].isascii() and raw[0].isalpha():
+            raise ValueError(f"write_paths entry {path!r} starts with a Windows drive prefix; write paths are POSIX paths")
         path = posixpath.normpath(path)
+        if len(path) >= 2 and path[1] == ":" and path[0].isascii() and path[0].isalpha():
+            raise ValueError(f"write_paths entry {path!r} starts with a Windows drive prefix; write paths are POSIX paths")
         if path == ".." or path.startswith("../"):
             raise ValueError("write_paths must stay within the project-relative root")
         normalized.add(path)
@@ -153,7 +163,7 @@ def readiness(plan, accepted, running, capacity, other_inflight=None, *, enabled
     routing via session_policy.executor_tier (both visual_design and business_doc
     route to the design tier from policy v6) and never changes readiness output. Paths use one lexical POSIX namespace:
     project-relative paths confined to root, or absolute paths. NUL, multiple leading
-    slashes, relative escapes and mixed namespaces are invalid.
+    slashes, backslashes, relative escapes and mixed namespaces are invalid.
     accepted and running are collections of IDs; only accepted dependencies
     unlock work. other_inflight must be a verified count of occupied slots outside
     running tasks; omitted or unknown occupancy is invalid. Capacity counts helper
@@ -279,17 +289,20 @@ def main(argv=None):
     """Read one JSON readiness request from stdin; emit JSON without durable writes."""
     arguments = sys.argv[1:] if argv is None else argv
     if "-h" in arguments or "--help" in arguments:
-        print("usage: python3 scripts/work_breakdown.py < request.json")
+        print("usage: python3 -I -B scripts/work_breakdown.py < request.json")
         return 0
     try:
-        request = json.load(sys.stdin)
+        request = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         fields = {"plan", "accepted", "running", "capacity", "other_inflight", "enabled"}
         if not isinstance(request, dict) or set(request) - fields:
             raise ValueError("request must be a readiness object with known fields")
-        if not {"plan", "accepted", "running", "capacity"} <= set(request):
-            raise ValueError("request requires plan, accepted, running, and capacity")
+        if not {"plan", "accepted", "running", "capacity", "other_inflight"} <= set(request):
+            raise ValueError("request requires plan, accepted, running, capacity, and other_inflight")
         print(json.dumps(readiness(**request), sort_keys=True))
         return 0
+    except RecursionError:
+        print(json.dumps({"error": "request is nested too deeply"}), file=sys.stderr)
+        return 1
     except (ValueError, TypeError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1

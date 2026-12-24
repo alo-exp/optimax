@@ -1,13 +1,13 @@
 ---
 title: Optimax documentation
-summary: Technical documentation for contributors and engineers on how Optimax 0.7.5 routes models, manages context and memory, and how to change it safely.
+summary: Technical documentation for contributors and engineers on how Optimax 0.7.6 routes models, manages context and memory, and how to change it safely.
 order: 0
 keywords: [optimax, documentation, exokernel, architecture, contributing, agent plugins, claude code, codex, model routing]
 ---
 
 Optimax brings Ultra-level planning and parallelization to Claude Code and Codex, without the Ultra cost, with the right model for every step. Its design goal is to plan and parallelize as well as the hosts' native Ultracode and Ultra orchestration modes, or better, while routing each delegated task to the lightest model and effort that scores well. No benchmark yet compares it with those modes.
 
-Optimax is a cost-optimizing exokernel for Claude and Codex. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.5, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
+Optimax is a cost-optimizing exokernel for Claude and Codex. It stays thin and leaves your session model in charge, and under it one layer manages the three scarce resources of an agent session: which model at which effort does each delegated task (process), what enters the context window (context), and what persists between sessions (memory). It runs on Claude Code and Codex. The current version is 0.7.6, it is MIT licensed, and it is made by Ālo Labs. Expect changes between versions.
 
 These pages are for contributors and technical readers. They describe what the repository ships and how it behaves, and they say plainly where something is only instructions, only planned, or not verified.
 
@@ -15,12 +15,12 @@ These pages are for contributors and technical readers. They describe what the r
 
 Optimax is a plugin for Claude Code and Codex. It is made of four kinds of artifact:
 
-- **Skills**: Markdown instruction packages the host loads. Three ship in 0.7.5: `optimax` (routing policy), `review-ladder` (staged review and repair) and `context-stack` (installs and verifies the three-tool stack).
+- **Skills**: Markdown instruction packages the host loads. Three ship in 0.7.6: `optimax` (routing policy), `review-ladder` (staged review and repair) and `context-stack` (installs and verifies the three-tool stack).
 - **Standard-library Python scripts**: a serialized controller (`performance.py`), a pure ladder calculator, an activation resolver, an instruction audit, helpers for scheduling and native dispatch, and the context-stack installer `stack.py`.
-- **Two hooks**: a read-only `SessionStart` hook that injects fixed context, and a read-only `PreToolUse` dispatch guard that denies a helper dispatch with no run marker in a session that is on. Neither can enable anything.
+- **Four hooks**: a read-only `SessionStart` hook that injects fixed context, a read-only `PreToolUse` dispatch guard that denies a helper dispatch with no run marker, or a follow-up to an assessed helper, in a session that is on, a read-only `UserPromptSubmit` check that blocks a review prompt with an invalid `optimax-stack:` line or no line when review tools are listed (a missing or unusable stack manifest permits omission; a present line must be valid and set `agentmemory=off`), and a read-only `Stop` hook that blocks a stop once while prepared runs are open. None of them can enable anything. A Codex review child has no stack-line check: Codex does not fire `UserPromptSubmit` for its task. See [review check limits](review-ladder.md).
 - **A plain CSV ledger** per user and project, which holds the scores that drive routing.
 
-Optimax provides instructions and a deterministic controller. Apart from the dispatch guard, which denies helper dispatches without a run marker where the host has trusted it, it cannot force a host to follow instructions. It cannot verify hidden native workers or change your chosen Orchestrator. The [architecture page](architecture.md) draws the boundary between what the code enforces and what the model is asked to do.
+Optimax provides instructions and a deterministic controller. Apart from the dispatch guard and the `Stop` hook, which act only where the host has trusted them, it cannot force a host to follow instructions. It cannot verify hidden native workers or change your chosen Orchestrator. The [architecture page](architecture.md) draws the boundary between what the code enforces and what the model is asked to do.
 
 ## How these docs are organised
 

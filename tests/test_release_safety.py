@@ -1,10 +1,13 @@
 """Failure safety for real release archives and promotion."""
+import _bootstrap  # noqa: F401  sets the no-bytecode flags before any skill script loads
+import _hostcase
 import importlib.util
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import warnings
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +15,19 @@ SPEC = importlib.util.spec_from_file_location('release_safety_builder', ROOT / '
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 NAMES = ('optimax-plugin.zip',)
+
+
+class BoundedMemberReadTests(unittest.TestCase):
+    def test_oversized_member_is_rejected_without_unbounded_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            member = root / 'member'
+            member.write_bytes(b'x' * (1024 * 1024 + 1))
+            with patch.object(Path, 'read_bytes', side_effect=AssertionError('unbounded read')):
+                with self.assertRaisesRegex(ValueError, 'byte limit'):
+                    builder.read_safe(root, 'member')
+            member.write_bytes(b'normal')
+            self.assertEqual(builder.read_safe(root, 'member'), b'normal')
 
 
 class ReleaseSafetyTests(unittest.TestCase):
@@ -27,6 +43,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 archive.writestr('previous-version.txt', b'previous release')
         return self.snapshot(output)
 
+    @_hostcase.needs_symlinks
     def test_legacy_asset_blocks_build_and_preserves_output(self):
         for kind in ('file', 'directory', 'broken_symlink'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
@@ -85,6 +102,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             self.assertTrue((output / NAMES[0]).is_dir())
             self.assertEqual(sorted(p.name for p in output.iterdir()), sorted((*NAMES, 'foreign')))
 
+    @_hostcase.needs_symlinks
     def test_destination_symlink_is_rejected_without_following_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / 'output'
@@ -97,6 +115,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'foreign data')
             self.assertTrue((output / NAMES[0]).is_symlink())
 
+    @_hostcase.needs_symlinks
     def test_output_parent_alias_is_canonicalized(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -105,6 +124,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             builder.build(root / 'link' / 'output')
             self.assertEqual(sorted(p.name for p in (root / 'real' / 'output').iterdir()), sorted(NAMES))
 
+    @_hostcase.needs_symlinks
     def test_output_directory_leaf_symlink_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -198,7 +218,12 @@ class ReleaseSafetyTests(unittest.TestCase):
                                 info.external_attr = 0o120777 << 16
                             target.writestr(info, data)
                         if fault == 'duplicate':
-                            target.writestr(entries[0][0], entries[0][1])
+                            with warnings.catch_warnings():
+                                # zipfile warns about the repeated name; the repeat is the injected fault. Pass the name,
+                                # not the ZipInfo already written: reusing that object points both central-directory
+                                # records at one local header, which CPython 3.9-3.12 reads as an overlapping entry.
+                                warnings.filterwarnings('ignore', message='Duplicate name', category=UserWarning)
+                                target.writestr(entries[0][0].filename, entries[0][1])
                         if fault == 'extra':
                             target.writestr('unexpected.txt', b'extra')
                     replacement.replace(path)
@@ -217,6 +242,8 @@ class ReleaseSafetyTests(unittest.TestCase):
                 self.assertEqual(foreign.read_bytes(), b'keep')
                 self.assertFalse(list(output.glob('.optimax-release-*')))
                 self.assertIsNotNone(error, f'{fault} staged plugin must be rejected')
+                if fault == 'duplicate':
+                    self.assertIn('unexpected staged archive members', str(error))
 
     def test_promotion_failure_restores_previous_archive(self):
         with tempfile.TemporaryDirectory() as tmp:

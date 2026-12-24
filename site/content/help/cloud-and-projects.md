@@ -25,7 +25,9 @@ Set environment variables in the cloud environment's settings, not in a file ins
 3. Add `OPTIMAX_USER` with a stable identifier for yourself. Use something you would be willing to see in a ledger, because a synced ledger publishes it.
 4. Start a new session.
 
-Expected result: the startup hook tells the model a default applies, and the session turns on through the same explicit `on` flow, with its source disclosed as `auto:env`.
+Expected result: the startup hook tells the model a default applies, and the session turns on through the same explicit `on` flow. On Claude Code, when the shell can verify the environment default, the controller records `source: "auto:env"`.
+
+On Codex, the startup hook identifies `OPTIMAX_DEFAULT` as the reason, but the controller records `source: "explicit"` for the printed command. The hook and the agent's shell may not share an environment. Run the printed `on` command without adding `--source`.
 
 If your platform gives you a persistent project folder, you can instead point `OPTIMAX_PREFS_PATH` at a file there, for example:
 
