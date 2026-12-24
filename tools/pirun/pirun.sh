@@ -217,9 +217,7 @@ def _own_names(p):
     return tries, tmps
 def events_file(p):
     main = p + ".events.jsonl"
-    try:
-        if os.path.getsize(main) > 0: return main
-    except OSError: pass
+    if os.path.exists(main): return main
     best = None; bestk = -1
     for k, path in _own_names(p)[0]:
         if k > bestk: bestk = k; best = path
@@ -370,7 +368,7 @@ def _fin_alive(finpid):
     return True
 def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
     _mark_ending(p, pid, started, tries, holds, held)
-    le, ls, fe = scan(p)
+    le, ls, fe = (None, None, None) if reason == "launch-failed" else scan(p)
     if reason == "launch-failed" and not fe:
         try:
             with open(p + ".stderr") as _f: _t = _f.read().strip()
@@ -519,7 +517,7 @@ def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guard
     if mark: _mark_ending(p, pid, started, tries, holds, held)
     release_scan(p, pid, guarded)
     _rerr = None
-    if extract:
+    if extract and reason != "launch-failed":
         if _still_owner(p, pid):
             _rerr = report(p, extract, pid)
     if _still_owner(p, pid):

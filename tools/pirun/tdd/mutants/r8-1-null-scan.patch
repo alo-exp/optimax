@@ -1,0 +1,13 @@
+# killer: t_launch_failed_slot_take_try2_no_try1_report
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -368,7 +368,7 @@
+     return True
+ def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error=None):
+     _mark_ending(p, pid, started, tries, holds, held)
+-    le, ls, fe = (None, None, None) if reason == "launch-failed" else scan(p)
++    le, ls, fe = scan(p)
+     if reason == "launch-failed" and not fe:
+         try:
+             with open(p + ".stderr") as _f: _t = _f.read().strip()
+             fe = _t[7:] if _t.startswith("pirun: ") else _t

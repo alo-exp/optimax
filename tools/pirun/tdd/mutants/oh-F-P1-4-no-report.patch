@@ -3,7 +3,7 @@
 +++ b/tools/pirun/pirun.sh
 @@ -475,7 +475,7 @@
      _rerr = None
-     if extract:
+     if extract and reason != "launch-failed":
          if _still_owner(p, pid):
 -            _rerr = report(p, extract, pid)
 +            _rerr = None  # MUTANT oh-F-P1-4: no report in ending
