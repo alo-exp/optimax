@@ -8822,6 +8822,145 @@ for ln in lines:
   return 0
 }
 
+
+t_doc_pool_alias_ember_rule() {
+  # r8-5 D1 (r7 exha/F-P1-2): pool_of() maps *ember-1.1-free*, *muse-ember*
+  # and muse-code/*ember* to pool ember, so both docs must state the real
+  # rule: also any muse-code/ model whose name contains ember. Pinned on
+  # the Pools sentence (README) and the Ember-aliases lines (pirun.sh
+  # usage block), not a word anywhere in the file.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rrow urows want gone ugone
+  [ -f "$readme" ] || { check "doc pool alias: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc pool alias: pirun.sh exists" 'false' ""; return; }
+  rrow=$(grep 'share pool `ember`' "${readme:?}" | head -n 1)
+  urows=$(sed -n '1,110p' "${pirun:?}" | grep -A1 'Ember aliases' | tr '\n' ' ')
+  [ -n "${rrow:-}" ] || rrow=""
+  [ -n "${urows:-}" ] || urows=""
+  want='any `muse-code/` model whose name contains `ember`'
+  gone='(`ember-1.1-free`, `muse-code/muse-ember*`)'
+  ugone='(ember-1.1-free, muse-code/muse-ember*)'
+  echo "     doc pool alias: readme=[$rrow]"
+  echo "     doc pool alias: usage=[$urows]"
+  check "doc pool alias: README Pools line states any muse-code/ model whose name contains ember" 'printf "%s" "$rrow" | grep -qF "$want"' ""
+  check "doc pool alias: README Pools line drops the closed two-item list" '! printf "%s" "$rrow" | grep -qF "$gone"' ""
+  check "doc pool alias: usage Ember lines state any muse-code/ model whose name contains ember" 'printf "%s" "$urows" | grep -qF "any muse-code/ model whose name contains ember"' ""
+  check "doc pool alias: usage Ember lines drop the closed two-item list" '! printf "%s" "$urows" | grep -qF "$ugone"' ""
+  return 0
+}
+
+
+t_doc_ending_state_in_field_lists() {
+  # r8-5 D2 (r6 exha/F-P1-4): the finalizer writes state ending (with pid
+  # and finpid) while it releases the slot and writes the report; the
+  # field lists in README and the pirun.sh usage block said only
+  # running|ended. Pin the ending sentence in the .stop paragraph
+  # (README) and in the usage field lines (pirun.sh): what ending means,
+  # that it can last up to the report bound, and that .exit written last
+  # is the signal the record is final. Also pin the old closed lists gone.
+  # Fixed strings live in variables: check() evals its condition, so a
+  # literal backtick inside the condition would run as a command.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh para urows bt
+  bt='`'
+  [ -f "$readme" ] || { check "doc ending state: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc ending state: pirun.sh exists" 'false' ""; return; }
+  para=$(sed -n '/^The `.stop` record is JSON/,/^## Stop reasons/p' "${readme:?}" | tr '\n' ' ')
+  urows=$(sed -n '1,30p' "${pirun:?}" | grep -A4 'PREFIX.stop' | tr '\n' ' ')
+  [ -n "${para:-}" ] || para=""
+  [ -n "${urows:-}" ] || urows=""
+  local want1 want2 want3 want4 gone1
+  want1="${bt}running${bt}, ${bt}ending${bt} or ${bt}ended${bt}"
+  want2="While ${bt}ending${bt}, the finalizer releases the slot and writes the report"
+  want3="it can last up to the report bound"
+  want4="${bt}.exit${bt}, written last, is the signal that the record is final"
+  gone1="${bt}running${bt} or ${bt}ended${bt}"
+  echo "     doc ending state: usage=[$urows]"
+  check "doc ending state: README field list names ending" 'printf "%s" "$para" | grep -qF "$want1"' ""
+  check "doc ending state: README explains ending while releasing and report" 'printf "%s" "$para" | grep -qF "$want2"' ""
+  check "doc ending state: README says ending can last up to the report bound" 'printf "%s" "$para" | grep -qF "$want3"' ""
+  check "doc ending state: README says .exit last is the final signal" 'printf "%s" "$para" | grep -qF "$want4"' ""
+  check "doc ending state: README drops closed running-or-ended list" '! printf "%s" "$para" | grep -qF "$gone1"' ""
+  check "doc ending state: usage field lines name ending" 'sed -n "1,110p" "$pirun" | grep -qF "state running|ending|ended"' ""
+  check "doc ending state: usage drops closed running|ended list" '! sed -n "1,110p" "$pirun" | grep -qF "state running|ended,"' ""
+  check "doc ending state: usage explains ending duration and .exit final signal" 'sed -n "1,110p" "$pirun" | grep -qF "ending can last up to the report bound" && sed -n "1,110p" "$pirun" | grep -qF "written last, is the signal that the record is final"' ""
+  return 0
+}
+
+
+t_doc_usage_block_report_error() {
+  # r8-5 D3 (r7 emxa/F-P1-3): the pirun.sh usage-block .stop field list
+  # ended at final_error and omitted report_error, which README lists
+  # and ended() emits. Pin report_error on the usage field lines
+  # themselves (t_doc_report_error greps README anywhere only).
+  local pirun=$HERE/pirun.sh urows
+  [ -f "$pirun" ] || { check "doc usage report_error: pirun.sh exists" 'false' ""; return; }
+  urows=$(sed -n '1,110p' "${pirun:?}" | grep -A2 'PREFIX.stop' | grep 'final_error' | head -n 1)
+  [ -n "${urows:-}" ] || urows=""
+  echo "     doc usage report_error: field line=[$urows]"
+  check "doc usage report_error: usage field line lists report_error after final_error" 'printf "%s" "$urows" | grep -qF "final_error, report_error"' ""
+  check "doc usage report_error: usage block state field line unchanged in shape" 'sed -n "1,110p" "$pirun" | grep -qF "last_stop_reason, final_error, report_error"' ""
+  return 0
+}
+
+
+t_doc_exit99_row_never_made_by_pirun() {
+  # r8-5 D4 (r6 emxa/F-P1-1): README exit table said 99 is never reported
+  # by pirun, but a pi that itself exits 99 passes through (rc 99, .exit
+  # 99, reason error, or the stop-reason map when pi wrote a stop
+  # reason; pinned behaviourally by the noev99 row of
+  # t_reason_every_ending_path_table). Pin the exit-99 row itself:
+  # pirun never makes 99 itself, the wrapper own 99 is recorded as 137
+  # by the watcher, and a pi exit 99 passes through. Old sentence gone
+  # from the row and from the file.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh row bt
+  bt='`'
+  [ -f "$readme" ] || { check "doc exit99: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc exit99: pirun.sh exists" 'false' ""; return; }
+  row=$(grep '^| 99 |' "${readme:?}" | head -n 1)
+  [ -n "${row:-}" ] || row=""
+  local w1 w2 w3 gone
+  w1="Never made by ${bt}pirun${bt} itself"
+  w2="wrapper exits 99 without starting pi when its parent ${bt}pirun${bt} is already gone; the watcher then writes 137"
+  w3="A pi exit 99 passes through like any other code"
+  gone="Never reported by ${bt}pirun${bt}"
+  echo "     doc exit99: row=[$row]"
+  check "doc exit99: row says never made by pirun itself" 'printf "%s" "$row" | grep -qF "$w1"' ""
+  check "doc exit99: row says wrapper 99 recorded as 137 by watcher" 'printf "%s" "$row" | grep -qF "$w2"' ""
+  check "doc exit99: row says pi exit 99 passes through" 'printf "%s" "$row" | grep -qF "$w3"' ""
+  check "doc exit99: row drops never-reported claim" '! printf "%s" "$row" | grep -qF "$gone"' ""
+  check "doc exit99: README drops never-reported claim everywhere" '! grep -qF "$gone" "$readme"' ""
+  check "doc exit99: usage block has no never-reported exit list" '! sed -n "1,110p" "$pirun" | grep -qF "$gone"' ""
+  return 0
+}
+
+
+t_doc_last_try_decides_reason() {
+  # r8-5 D5 (Advisor E.3, README :79 vs :55 precedence): the .stop
+  # paragraph must say plainly that the reason and the last_*/
+  # final_error fields are decided by the LAST try (an empty last try
+  # after an earlier try wrote events ends as a launch failure, no
+  # report; the Stop-reasons row names the reason),
+  # distinct from the ends-between-tries rule in the same paragraph.
+  # Behaviour pinned by t_launch_failed_last_try_after_retry and
+  # t_launch_empty_main_events_not_archived_try; the launch-failed row
+  # pin (t_doc_launch_failed_last_try_only) covers the row only. This
+  # pin requires the general sentence in the .stop paragraph itself.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh para bt s1 s2 s3
+  bt='`'
+  [ -f "$readme" ] || { check "doc last try decides: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc last try decides: pirun.sh exists" 'false' ""; return; }
+  para=$(sed -n '/^The `.stop` record is JSON/,/^## Stop reasons/p' "${readme:?}" | tr '\n' ' ')
+  [ -n "${para:-}" ] || para=""
+  s1="the reason and the ${bt}last_*${bt}/${bt}final_error${bt} fields are decided by the LAST try"
+  s2="an empty last try after an earlier try wrote events ends as a launch failure, no report"
+  s3="distinct from the ends-between-tries rule"
+  echo "     doc last try decides: para has s1=$({ printf "%s" "$para" | grep -qF "$s1" && echo yes || echo no; })"
+  check "doc last try decides: .stop para says reason and last fields decided by LAST try" 'printf "%s" "$para" | grep -qF "$s1"' ""
+  check "doc last try decides: .stop para gives empty-last-try launch-failed example" 'printf "%s" "$para" | grep -qF "$s2"' ""
+  check "doc last try decides: .stop para marks it distinct from between-tries rule" 'printf "%s" "$para" | grep -qF "$s3"' ""
+  check "doc last try decides: between-tries sentence still present" 'printf "%s" "$para" | grep -qF "When a run ends between tries"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
