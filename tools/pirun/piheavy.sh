@@ -5,6 +5,10 @@
 # A command is "heavy" when it matches PIHEAVYCMDS (default: "python3 -m unittest", "pytest",
 # "npm test", "go test", "cargo test" as argv prefixes/substrings); any other command, and any
 # command when PIHEAVY is unset/0, runs at once via the real binary.
+# PIHEAVYCMDS is a list of phrases separated by commas or newlines. Spaces stay inside a
+# phrase (leading/trailing blanks trimmed, empty phrases ignored); glob characters are
+# matched literally. A list of only empty phrases matches nothing (it does not fall back
+# to the defaults).
 # PIHEAVY slots (default clamp(floor(PINCPU/4),1,3); PINCPU defaults to the real core count) are taken
 # from PIHEAVYDIR (default ~/.local/state/pirun/heavy, lock dirs h<n> holding the owner's pid) before
 # the real command runs; the slot is freed when it exits. The real command is found via PIHEAVYREAL
@@ -67,7 +71,12 @@ case ${PIHEAVYCMDS:-} in
   '') case $line in
         *python3*-m\ unittest*|*pytest*|*"npm test"*|*"go test"*|*"cargo test"*) heavy=1;;
       esac;;
-  *) for _p in $PIHEAVYCMDS; do case $line in *"$_p"*) heavy=1;; esac; done;;
+  *) _list=$(printf '%s' "$PIHEAVYCMDS" | tr ',' '\n'; printf '\n')
+     while IFS= read -r _p || [ -n "$_p" ]; do
+       _p=$(printf '%s' "$_p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+       [ -n "$_p" ] || continue
+       case $line in *"$_p"*) heavy=1;; esac
+     done <<< "$_list";;
 esac
 [ "$heavy" = 1 ] || { if [ -n "$PIHEAVYREAL" ] && [ "$1" = python3 ]; then exec_or_exit "$PIHEAVYREAL" "${@:2}"; fi; exec_or_exit "$@"; }
 [ "${PIHEAVY:-1}" != 0 ] || exec_or_exit "$@"

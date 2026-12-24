@@ -175,7 +175,7 @@ One `pirun` per `--out`. A second one exits 125 at once. It uses `PREFIX.lock` a
 
 `pirun` puts its `shim/` dir first on the lane's PATH, unless `PIHEAVYPATH=0`. The shim dir has `python3`, `pytest`, `npm`, `go` and `cargo` links to `piheavy.sh`. Test and build steps then queue while thinking goes on in parallel.
 
-A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -m unittest`, `pytest`, `npm test`, `go test` and `cargo test`. Heavy slots come from `PIHEAVYDIR` (default `~/.local/state/pirun/heavy`). Lock dirs are `h<n>` holding the owner's pid. The wait is bounded by `PIHEAVYWAIT` (default 600) seconds. Then it exits 75.
+A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -m unittest`, `pytest`, `npm test`, `go test` and `cargo test`. `PIHEAVYCMDS` is a list of phrases separated by commas or newlines; spaces stay inside a phrase (leading/trailing blanks trimmed, empty phrases ignored), and glob characters match literally. A list made only of empty phrases matches nothing (it does not fall back to the defaults). Heavy slots come from `PIHEAVYDIR` (default `~/.local/state/pirun/heavy`). Lock dirs are `h<n>` holding the owner's pid. The wait is bounded by `PIHEAVYWAIT` (default 600) seconds. Then it exits 75.
 
 The shim polls every `PIWAIT` seconds, at least 1. With no args, or a
 dash-first first arg, `piheavy.sh` prints a usage line
