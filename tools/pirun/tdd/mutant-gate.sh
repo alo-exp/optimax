@@ -19,7 +19,13 @@
 #      must compile under python3 -I -B -m py_compile, else BADPY.
 #   5. KILLED only if a killer exits non-zero AND prints a FAIL line that is not
 #      "FAIL -k ... matched nothing"; matched-nothing-only is NOKILLER, all
-#      killers passing is SURVIVED.
+#      killers passing is SURVIVED. A killer cut off by the gate alarm is
+#      TIMEOUT (counted in bad, not SURVIVED); the alarm length is
+#      MUTANT_GATE_ALARM seconds (default 60) so tests can use a short alarm.
+#      A killer that exits non-zero with no FAIL line and no alarm is CRASH
+#      (counted in bad, not SURVIVED).
+#      For every non-KILLED verdict the gate prints the last 20 lines of that
+#      killer's output, each prefixed "  | ", just before the verdict line.
 #   6. LEAK if any process the gate started for this patch (each killer runs in
 #      its own process group; the gate records the killer pid, the group and
 #      their descendants) is still alive after the killers finish. The gate
@@ -47,6 +53,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$patches" ]; then echo "usage: mutant-gate.sh [--tests CMD] PATCH..." >&2; exit 2; fi
+GATE_ALARM="${MUTANT_GATE_ALARM:-60}"
+case $GATE_ALARM in ''|*[!0-9]*) GATE_ALARM=60;; esac
+if [ "$GATE_ALARM" -le 0 ] 2>/dev/null; then GATE_ALARM=60; fi
 
 
 _gate_children() { # _gate_children PID...: print descendant pids (BFS, children first), pgrep only
@@ -165,8 +174,9 @@ open(sys.argv[2], "w").write("\n".join(out) + "\n")
   # 5. killers, each in its own process group so a leftover the gate started
   # can be detected and killed without scanning other sessions' processes.
   leak_pids=
+  tailfile=
   if [ -z "$verdict" ]; then
-    killed_v=; nothing_v=
+    killed_v=; nothing_v=; timeout_v=; crash_v=
     for k in $killers; do
       kout="${work:?}/killer.out"
       kgrp=
@@ -177,16 +187,25 @@ open(sys.argv[2], "w").write("\n".join(out) + "\n")
       fi
       kpidfile="${work:?}/killer.pid"
       krcfile="${work:?}/killer.rc"
-      : > "${kpidfile:?}"; : > "${krcfile:?}"
+      ktmofile="${work:?}/killer.timedout"
+      : > "${kpidfile:?}"; : > "${krcfile:?}"; : > "${ktmofile:?}"
       # python launcher (run in the gate copy dir): own session, forks the
       # killer into its own group, records the launcher pid and, when done,
       # the killer exit code. The gate polls the rc file, so no cross-shell
-      # wait is needed. Alarm SIGKILLs the killer group at 60 s.
+      # wait is needed. Alarm SIGKILLs the killer group at GATE_ALARM s and
+      # writes the timeout marker file, so an alarm kill cannot be confused
+      # with a killer that exits 137 by itself.
       ( cd "${work:?}" && python3 -I -B -c '
 import os, signal, sys
-pidfile, rcfile = sys.argv[1], sys.argv[2]
+pidfile, rcfile, tmofile = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    alarmsecs = int(sys.argv[4])
+except Exception:
+    alarmsecs = 60
+if alarmsecs <= 0:
+    alarmsecs = 60
 os.setsid()
-cmd = sys.argv[3:]
+cmd = sys.argv[5:]
 pid = os.fork()
 if pid != 0:
     open(pidfile, "w").write(str(pid) + "\n")
@@ -196,13 +215,15 @@ if pid == 0:
         os.execvp(cmd[0], cmd)
     except Exception:
         os._exit(127)
+_fired = [False]
 def _alrm(signum, frame):
+    _fired[0] = True
     try:
         os.killpg(os.getpgid(pid), signal.SIGKILL)
     except Exception:
         pass
 signal.signal(signal.SIGALRM, _alrm)
-signal.alarm(60)
+signal.alarm(alarmsecs)
 code = 124
 while True:
     try:
@@ -217,9 +238,14 @@ while True:
         elif os.WIFSIGNALED(st):
             code = 128 + os.WTERMSIG(st)
         break
+if _fired[0]:
+    try:
+        open(tmofile, "w").write("1\n")
+    except Exception:
+        pass
 open(rcfile, "w").write(str(code) + "\n")
 sys.exit(code)
-' "${kpidfile:?}" "${krcfile:?}" "${gcmd[@]}" ) >"${kout:?}" 2>&1 &
+' "${kpidfile:?}" "${krcfile:?}" "${ktmofile:?}" "$GATE_ALARM" "${gcmd[@]}" ) >"${kout:?}" 2>&1 &
       kbg=$!
       i=0
       while [ $i -lt 50 ]; do
@@ -243,13 +269,15 @@ sys.exit(code)
       _gm2=$(_gate_group_pids "$kbg")
       for _gp in $_gm2; do case " $kgrp_members " in *" $_gp "*) continue;; esac; kgrp_members="$kgrp_members $_gp"; done
       if [ $krc != 0 ]; then
-        if grep '^FAIL ' "${kout:?}" 2>/dev/null | grep -vq 'matched nothing'; then
+        if [ -s "${ktmofile:?}" ]; then
+          timeout_v=1
+        elif grep '^FAIL ' "${kout:?}" 2>/dev/null | grep -vq 'matched nothing'; then
           killed_v=1
         elif grep -q 'matched nothing' "${kout:?}" 2>/dev/null; then
           nothing_v=1
         else
-          # non-zero exit with no FAIL line (e.g. crash): not a kill, not a miss
-          :
+          # non-zero exit with no FAIL line and no alarm: CRASH, not a kill
+          crash_v=1
         fi
       fi
       # record any still-live processes this killer left behind
@@ -292,9 +320,18 @@ sys.exit(code)
         case " $leak_pids " in *" $klead "*) :;; *) leak_pids="$leak_pids $klead";; esac
       fi
     done
-    if [ -n "$killed_v" ]; then verdict=KILLED;
+    if [ -n "$timeout_v" ]; then verdict=TIMEOUT;
+    elif [ -n "$killed_v" ]; then verdict=KILLED;
     elif [ -n "$nothing_v" ]; then verdict=NOKILLER;
+    elif [ -n "$crash_v" ]; then verdict=CRASH;
     else verdict=SURVIVED; fi
+    # killer output tail for non-KILLED verdicts: the last killer's output
+    # file (kout) is still in the copy dir; copy it aside before LEAK killing
+    # and copy removal can touch anything.
+    if [ -n "${kout:-}" ] && [ -f "${kout:?}" ]; then
+      tailfile="${work:?}/killer.tail"
+      tail -n 20 "${kout:?}" > "${tailfile:?}" 2>/dev/null || tailfile=
+    fi
     if [ -n "$leak_pids" ]; then
       # refresh descendants of recorded leftovers once more, then kill before copy removal
       extra=$(_gate_children $leak_pids)
@@ -308,9 +345,13 @@ sys.exit(code)
     SURVIVED) survived=$((survived+1));;
     *) bad=$((bad+1));;
   esac
+  if [ "$verdict" != KILLED ] && [ -n "${tailfile:-}" ] && [ -f "${tailfile:?}" ]; then
+    while IFS= read -r _tl || [ -n "${_tl:-}" ]; do printf '  | %s\n' "${_tl:?}"; done < "${tailfile:?}"
+  fi
   echo "$verdict $base $klist"
   case "${work:-}" in /private/tmp/fx-mutant-gate.*) rm -rf "${work:?}";; esac
   work=
+  tailfile=
 done
 echo "killed=$killed bad=$bad survived=$survived"
 [ $bad = 0 ] && [ $survived = 0 ]
