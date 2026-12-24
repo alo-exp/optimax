@@ -8139,6 +8139,115 @@ t_doc_heavycmds_phrases() {
   return 0
 }
 
+t_reason_stop_map_nonzero_exit() {
+  # r8-2 cycle 1 (emxa/F-P1-1): pi's last stop reason maps on any non-signal
+  # exit, with pi's own exit code kept as exit. Rows: length/7 ->
+  # cut-off-length, aborted/2 -> cut-off-aborted, error/3 -> model-error,
+  # stop/1 and toolUse/1 -> error (unmapped stop reasons), length/0 ->
+  # cut-off-length (regression row, already green today).
+  # Fake pi writes one message_end with stopReason/FRC from the env, no
+  # signals, no sleeps. PIRESUME=0 keeps a single try (rc != 0 with an
+  # assistant turn would otherwise resume).
+  local rc fstop frc want_reason out tries
+  cat > "$C/stopfake.sh" <<'EOFSTOP'
+#!/bin/bash
+cat > /dev/null
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"%s"}}\n' "${FSTOP:?}"
+exit "${FRC:?}"
+EOFSTOP
+  chmod +x "$C/stopfake.sh"
+  for row in "length 7 cut-off-length" "aborted 2 cut-off-aborted" "error 3 model-error" "stop 1 error" "toolUse 1 error" "length 0 cut-off-length"; do
+    fstop=${row%% *}
+    _rest=${row#* }
+    frc=${_rest%% *}
+    want_reason=${_rest#* }
+    out="$C/o_${fstop}_${frc}"
+    ( export PIRESUME=0 FSTOP="$fstop" FRC="$frc"; runp --out "$out" --timeout 30 --pi "$C/stopfake.sh" --prompt go ); rc=$?
+    tries=$(field "$out" tries 2>/dev/null)
+    echo "     stopmap $fstop/$frc: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) stop_exit=$(field "$out" exit 2>/dev/null) last_stop=$(field "$out" last_stop_reason 2>/dev/null) tries=$tries"
+    check "stopmap $fstop/$frc: pirun rc $frc" '[ "$rc" = "$frc" ]' "$out"
+    check "stopmap $fstop/$frc: .exit $frc" '[ "$(cat "$out.exit" 2>/dev/null)" = "$frc" ]' "$out"
+    check "stopmap $fstop/$frc: .stop exit $frc" '[ "$(field "$out" exit)" = "$frc" ]' "$out"
+    check "stopmap $fstop/$frc: reason $want_reason" '[ "$(field "$out" reason)" = "$want_reason" ]' "$out"
+    check "stopmap $fstop/$frc: single try" '[ "$tries" = 1 ]' "$out"
+  done
+  return 0
+}
+
+t_reason_stop_map_off_bound_124_and_65() {
+  # r8-2 cycle 2 (retrospective coverage): the cycle-1 fix already covers
+  # these rows, so they pin the precedence off the timeout bound. A fake
+  # that exits at once under a long timeout is off-bound (TIMEDOUT=0):
+  # 124 after stopReason=length -> cut-off-length, 124 after stopReason=stop
+  # -> error; 65 after events with stopReason=error -> model-error (the
+  # launch codes with events go through the stop-reason map, not error).
+  local rc fstop frc want_reason out tries sig
+  cat > "$C/stopfake2.sh" <<'EOFSTOP2'
+#!/bin/bash
+cat > /dev/null
+printf '{"type":"message_end","message":{"role":"assistant","stopReason":"%s"}}\n' "${FSTOP:?}"
+exit "${FRC:?}"
+EOFSTOP2
+  chmod +x "$C/stopfake2.sh"
+  for row in "length 124 cut-off-length" "stop 124 error" "error 65 model-error"; do
+    fstop=${row%% *}
+    _rest=${row#* }
+    frc=${_rest%% *}
+    want_reason=${_rest#* }
+    out="$C/o_${fstop}_${frc}"
+    ( export PIRESUME=0 FSTOP="$fstop" FRC="$frc"; runp --out "$out" --timeout 30 --pi "$C/stopfake2.sh" --prompt go ); rc=$?
+    tries=$(field "$out" tries 2>/dev/null); sig=$(field "$out" signal 2>/dev/null)
+    echo "     stopmap124 $fstop/$frc: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) stop_exit=$(field "$out" exit 2>/dev/null) sig=$sig tries=$tries"
+    check "stopmap124 $fstop/$frc: pirun rc $frc" '[ "$rc" = "$frc" ]' "$out"
+    check "stopmap124 $fstop/$frc: .exit $frc" '[ "$(cat "$out.exit" 2>/dev/null)" = "$frc" ]' "$out"
+    check "stopmap124 $fstop/$frc: .stop exit $frc" '[ "$(field "$out" exit)" = "$frc" ]' "$out"
+    check "stopmap124 $fstop/$frc: reason $want_reason" '[ "$(field "$out" reason)" = "$want_reason" ]' "$out"
+    check "stopmap124 $fstop/$frc: single try, signal empty" '[ "$tries" = 1 ] && [ -z "$sig" ]' "$out"
+  done
+  return 0
+}
+
+t_reason_signal_killed_beats_stop_map() {
+  # r8-2 cycle 3 (retrospective coverage): a named signal beats the
+  # stop-reason map. The fake writes stopReason=length, then kills itself
+  # with TERM (rc 143): expected 143 killed TERM, not cut-off-length.
+  # Written after the cycle-1 fix, which keeps the killed branch ahead of
+  # auto, so this pins precedence and passes on first run.
+  local rc out tries
+  cat > "$C/sigfake.sh" <<'EOFSIG'
+#!/bin/bash
+cat > /dev/null
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}'
+kill -TERM $$
+EOFSIG
+  chmod +x "$C/sigfake.sh"
+  ( export PIRESUME=0; runp --out "$C/out" --timeout 30 --pi "$C/sigfake.sh" --prompt go ); rc=$?
+  out="$C/out"; tries=$(field "$out" tries 2>/dev/null)
+  echo "     sigstop length+TERM: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) signal=$(field "$out" signal 2>/dev/null) stop_exit=$(field "$out" exit 2>/dev/null) last_stop=$(field "$out" last_stop_reason 2>/dev/null) tries=$tries"
+  check "sigstop: pirun rc 143" '[ "$rc" = 143 ]' "$out"
+  check "sigstop: .exit 143" '[ "$(cat "$out.exit" 2>/dev/null)" = 143 ]' "$out"
+  check "sigstop: .stop exit 143 reason killed signal TERM" '[ "$(field "$out" exit)" = 143 ] && [ "$(field "$out" reason)" = killed ] && [ "$(field "$out" signal)" = TERM ]' "$out"
+  check "sigstop: last_stop_reason length recorded" '[ "$(field "$out" last_stop_reason)" = length ]' "$out"
+  check "sigstop: single try" '[ "$tries" = 1 ]' "$out"
+  return 0
+}
+
+t_doc_stop_reason_other_codes_map() {
+  # r8-2 cycle 4 (doc pin, must fail before the doc change): README's killed
+  # row no longer says other codes simply give error; it states other codes
+  # are treated like any other pi exit (stop-reason map, else error). The
+  # launch-failed row's "after pi wrote events are error" is also reworded
+  # to the map. The error row keeps "no model stop reason above".
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc stopmap: readme exists" 'false' ""; return; }
+  check "doc stopmap: other codes treated like any other pi exit" 'grep -qE "Other codes are treated like any other pi exit" "$readme"' ""
+  check "doc stopmap: stop-reason map named for other codes" 'grep -qE "stop-reason map" "$readme"' ""
+  check "doc stopmap: no bare Other codes give error" '! grep -qE "Other codes give .error." "$readme"' ""
+  check "doc stopmap: launch codes after events use the map" 'grep -qE "after pi wrote events[^|]*stop-reason map" "$readme"' ""
+  check "doc stopmap: error row keeps no model stop reason above" 'grep -qE "Pi failed with no model stop reason above" "$readme"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
