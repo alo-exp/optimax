@@ -186,6 +186,7 @@ def parse(s):
 got = [parse(s) for s in steps]
 PRE = \"|\\nsw_vers\\necho \\\"ImageOS=\$ImageOS ImageVersion=\$ImageVersion\\\"\\nif command -v timeout >/dev/null 2>&1; then\\n  :\\nelse\\n  brew install coreutils\\n  echo \\\"\$(brew --prefix coreutils)/libexec/gnubin\\\" >> \\\"\$GITHUB_PATH\\\"\\n  export PATH=\\\"\$(brew --prefix coreutils)/libexec/gnubin:\$PATH\\\"\\nfi\\ncommand -v timeout\\ncommand -v sandbox-exec\\ncommand -v python3\\nv=\$(date +%s.%N)\\ncase \$v in *[!0-9.]*|\\x27\\x27) echo \\\"date +%s.%N not numeric: \$v\\\" >&2; exit 1;; esac\\ncase \$v in *.*) :;; *) echo \\\"date +%s.%N missing dot: \$v\\\" >&2; exit 1;; esac\\necho \\\"date +%s.%N=\$v\\\"\"
 KEEP = {\"PIRUN_KEEP\": \"\${{ github.workspace }}/pirun-kept-cases\"}
+GATE = \"|\\nset -- tools/pirun/tdd/mutants/*.patch\\necho \\\"mutant patches: \$#\\\"\\n[ \\\"\$#\\\" -ge 64 ] || { echo \\\"want at least 64 mutant patches, got \$#\\\" >&2; exit 1; }\\ntools/pirun/tdd/mutant-gate.sh \\\"\$@\\\"\"
 expected = [
     (\"Check out source\", [\"timeout-minutes\", \"uses\", \"with\"], {\"timeout-minutes\": \"10\", \"uses\": \"actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\", \"with\": {\"persist-credentials\": \"false\"}}),
     (\"Preflight tools\", [\"timeout-minutes\", \"env\", \"run\"], {\"timeout-minutes\": \"10\", \"env\": dict(KEEP), \"run\": PRE}),
@@ -195,6 +196,9 @@ expected = [
     (\"Run focused fixes timing three times\", [\"timeout-minutes\", \"env\", \"run\"], {\"timeout-minutes\": \"35\", \"env\": dict(KEEP), \"run\": \"tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27 && tools/pirun/test-fixes.sh -k \\x27*_timing_*\\x27\"}),
     (\"Run pirun test suite\", [\"timeout-minutes\", \"run\"], {\"timeout-minutes\": \"30\", \"run\": \"tools/pirun/test-pirun.sh\"}),
     (\"Upload kept case dirs on failure\", [\"if\", \"timeout-minutes\", \"uses\", \"with\"], {\"if\": \"failure()\", \"timeout-minutes\": \"5\", \"uses\": \"actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\", \"with\": {\"name\": \"pirun-kept-cases\", \"path\": \"pirun-kept-cases/\", \"retention-days\": \"1\", \"if-no-files-found\": \"ignore\"}}),
+    (\"Check out source\", [\"timeout-minutes\", \"uses\", \"with\"], {\"timeout-minutes\": \"10\", \"uses\": \"actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\", \"with\": {\"persist-credentials\": \"false\"}}),
+    (\"Preflight tools\", [\"timeout-minutes\", \"env\", \"run\"], {\"timeout-minutes\": \"10\", \"env\": dict(KEEP), \"run\": PRE}),
+    (\"Run full mutant gate\", [\"timeout-minutes\", \"run\"], {\"timeout-minutes\": \"30\", \"run\": GATE}),
 ]
 def flat_keys(d):
     out = []
@@ -240,6 +244,68 @@ if got != expected:
 print(1 if got == expected else 0)
 ' \"\$WF\" | grep -qx 1"
 
+# --- Job table: jobs in order with job-level keys and step names, by equality ---
+check_jobs() {
+  python3 -I -B - "$WF" <<'PYEOF'
+import sys, re
+t = open(sys.argv[1]).read()
+jobs = []
+job = None
+for l in t.splitlines():
+    m = re.match(r"^  ([A-Za-z0-9_-]+):$", l)
+    if m and m.group(1) in ("pirun", "mutants"):
+        job = {"name": m.group(1), "keys": {}, "steps": []}
+        jobs.append(job)
+        continue
+    if job is not None:
+        m2 = re.match(r"^    ([A-Za-z0-9_-]+):(.*)$", l)
+        if m2 and m2.group(1) != "steps":
+            job["keys"][m2.group(1)] = m2.group(2).strip()
+        m3 = re.match(r"^      - name:(.*)$", l)
+        if m3:
+            job["steps"].append(m3.group(1).strip())
+expected = [
+    {"name": "pirun", "keys": {"runs-on": "macos-15", "timeout-minutes": "90"},
+     "steps": ["Check out source", "Preflight tools", "Test workflow contract", "Test mutant gate", "Run focused fixes", "Run focused fixes timing three times", "Run pirun test suite", "Upload kept case dirs on failure"]},
+    {"name": "mutants", "keys": {"if": "github.event_name != 'pull_request'", "runs-on": "macos-15", "timeout-minutes": "45"},
+     "steps": ["Check out source", "Preflight tools", "Run full mutant gate"]},
+]
+if jobs != expected:
+    print("jobs mismatch: got=%r want=%r" % (jobs, expected), file=sys.stderr)
+print(1 if jobs == expected else 0)
+PYEOF
+}
+check "jobs pinned by equality" 'check_jobs | grep -qx 1'
+# --- Trigger block: lines from on: to permissions: equal today's text ---
+check_triggers() {
+  python3 -I -B - "$WF" <<'PYEOF'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+try:
+    s = lines.index("on:")
+    e = next(i for i, l in enumerate(lines) if l.startswith("permissions:"))
+    got = lines[s:e]
+except StopIteration:
+    got = []
+expected = [
+    "on:",
+    "  push:",
+    "    paths:",
+    "      - 'tools/pirun/**'",
+    "      - '.github/workflows/pirun.yml'",
+    "  pull_request:",
+    "    paths:",
+    "      - 'tools/pirun/**'",
+    "      - '.github/workflows/pirun.yml'",
+    "  workflow_dispatch:",
+    "",
+]
+if got != expected:
+    print("trigger block mismatch: got=%r want=%r" % (got, expected), file=sys.stderr)
+print(1 if got == expected else 0)
+PYEOF
+}
+check "trigger block pinned by equality" 'check_triggers | grep -qx 1'
 # --- Self-check: step mutations must be caught (only when PIRUN_WORKFLOW unset) ---
 if [ -z "${PIRUN_WORKFLOW:-}" ]; then
   self_root=$(mktemp -d /private/tmp/fx-wfeq.XXXXXX) || self_root=
@@ -268,6 +334,34 @@ timing_block = ("      - name: Run focused fixes timing three times\n"
 contract_block = ("      - name: Test workflow contract\n"
     "        timeout-minutes: 5\n"
     "        run: tools/pirun/test-workflow.sh\n")
+gate_block = ("      - name: Run full mutant gate\n"
+    "        timeout-minutes: 30\n"
+    "        run: |\n"
+    "          set -- tools/pirun/tdd/mutants/*.patch\n"
+    "          echo \"mutant patches: $#\"\n"
+    "          [ \"$#\" -ge 64 ] || { echo \"want at least 64 mutant patches, got $#\" >&2; exit 1; }\n"
+    "          tools/pirun/tdd/mutant-gate.sh \"$@\"\n")
+preflight_block = ("      - name: Preflight tools\n"
+    "        timeout-minutes: 10\n"
+    "        env:\n"
+    "          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases\n"
+    "        run: |\n"
+    "          sw_vers\n"
+    "          echo \"ImageOS=$ImageOS ImageVersion=$ImageVersion\"\n"
+    "          if command -v timeout >/dev/null 2>&1; then\n"
+    "            :\n"
+    "          else\n"
+    "            brew install coreutils\n"
+    "            echo \"$(brew --prefix coreutils)/libexec/gnubin\" >> \"$GITHUB_PATH\"\n"
+    "            export PATH=\"$(brew --prefix coreutils)/libexec/gnubin:$PATH\"\n"
+    "          fi\n"
+    "          command -v timeout\n"
+    "          command -v sandbox-exec\n"
+    "          command -v python3\n"
+    "          v=$(date +%s.%N)\n"
+    "          case $v in *[!0-9.]*|'') echo \"date +%s.%N not numeric: $v\" >&2; exit 1;; esac\n"
+    "          case $v in *.*) :;; *) echo \"date +%s.%N missing dot: $v\" >&2; exit 1;; esac\n"
+    "          echo \"date +%s.%N=$v\"\n")
 muts = {
     "a": (timing_line, timing_line[:-1] + " || true\n"),
     "b": ("        run: tools/pirun/test-fixes.sh\n", "        run: tools/pirun/test-fixes.sh || exit 0\n"),
@@ -278,6 +372,16 @@ muts = {
     "g": (focused_block + timing_block, timing_block + focused_block),
     "h": ("        run: tools/pirun/test-pirun.sh\n", "        continue-on-error: true\n        run: tools/pirun/test-pirun.sh\n"),
     "i": ("        run: tools/pirun/test-fixes.sh\n", "        if: false\n        run: tools/pirun/test-fixes.sh\n"),
+    "o": ("    if: github.event_name != 'pull_request'\n", "    if: github.event_name == 'pull_request'\n"),
+    "p": ("  mutants:\n    if: github.event_name != 'pull_request'\n    runs-on: macos-15\n", "  mutants:\n    if: github.event_name != 'pull_request'\n    runs-on: macos-14\n"),
+    "q": ("  mutants:\n    if: github.event_name != 'pull_request'\n    runs-on: macos-15\n    timeout-minutes: 45\n", "  mutants:\n    if: github.event_name != 'pull_request'\n    runs-on: macos-15\n    timeout-minutes: 450\n"),
+    "s": ("  push:\n", "  push:\n    branches: [main]\n"),
+    "j": (gate_block, ""),
+    "k": ("          tools/pirun/tdd/mutant-gate.sh \"$@\"\n", "          tools/pirun/tdd/mutant-gate.sh \"$@\" || true\n"),
+    "l": ("set -- tools/pirun/tdd/mutants/*.patch\n", "set -- tools/pirun/tdd/mutants/r6-*.patch\n"),
+    "m": ("[ \"$#\" -ge 64 ]", "[ \"$#\" -ge 1 ]"),
+    "n": ("      - name: Run full mutant gate\n        timeout-minutes: 30\n", "      - name: Run full mutant gate\n        timeout-minutes: 300\n"),
+    "t": (preflight_block + "      - name: Run full mutant gate\n", "      - name: Run full mutant gate\n"),
 }
 assert mut in muts, "unknown mutation %r" % mut
 old, new = muts[mut]
@@ -286,7 +390,7 @@ n = t.count(old)
 assert n == 1, "mutation %s: old text occurs %d times, want exactly 1: %r" % (mut, n, old[:120])
 open(dst, "w").write(t.replace(old, new))
 PYEOF
-    for mut in a b c d e f g h i; do
+    for mut in a b c d e f g h i o p q s j k l m n t; do
       mut_file="$self_root/mut-$mut.yml"
       mut_out="$self_root/mut-$mut.out"
       if ! python3 -I -B "$self_root/mutate.py" "$mut" "$WF" "$mut_file" >"$self_root/mutate-$mut.log" 2>&1; then
