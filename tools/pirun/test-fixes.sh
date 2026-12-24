@@ -2143,20 +2143,40 @@ t_lk_signal_in_retry_mkdir_leaves_no_lock() {  # XFSZ while pirun waits on its p
 }
 
 t_slot_timing_pidless_old_slot_reclaimed() {
-  local bg rc ppid
+  # Wall-clock 20 s waiter (the old _wait_bg 100 count claimed 20 s) per
+  # row; the run is stopped with _wall_stop_bg on a miss so the second row
+  # never starts late and the case returns well under the gate alarm.
+  local bg rc ppid _t0 _missed
   mkdir -p "$PISLOTS/s1"; : > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
   _backdate "$PISLOTS/s1/pid" 60; _backdate "$PISLOTS/s1" 60
   PIHARDCAP=1 runp --prompt finish >"$C/run1.log" 2>&1 &
   bg=$!
   bg_record "$bg"
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  ppid=$(field "$C/out" pid 2>/dev/null); bg_record "$ppid"
+  _t0=$SECONDS; _missed=0
+  while kill -0 "$bg" 2>/dev/null; do
+    if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ]; then break; fi
+    if [ $((SECONDS-_t0)) -ge 5 ]; then _missed=1; break; fi
+    sleep 0.2
+  done
+  if [ "$_missed" = 1 ]; then _wall_stop_bg "$C/out" "$bg"; rc=$WALL_RC;
+  elif _wall_wait_bg "$bg" 20; then wait "$bg" 2>/dev/null; rc=$?; else _wall_stop_bg "$C/out" "$bg"; rc=$WALL_RC; fi
   check "pidless old (empty pid): exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
   check "pidless old (empty pid): no s* left" '_no_slots "$PISLOTS"' "$C/out"
   mkdir -p "$PISLOTS/s1"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"; _backdate "$PISLOTS/s1" 60
   PIHARDCAP=1 runp --out "$C/o2" --prompt finish >"$C/run2.log" 2>&1 &
   bg=$!
   bg_record "$bg"
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/o2" "$bg"; rc=$?; fi
+  ppid=$(field "$C/o2" pid 2>/dev/null); bg_record "$ppid"
+  rm -f "$FAKELOG"
+  _t0=$SECONDS; _missed=0
+  while kill -0 "$bg" 2>/dev/null; do
+    if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ]; then break; fi
+    if [ $((SECONDS-_t0)) -ge 5 ]; then _missed=1; break; fi
+    sleep 0.2
+  done
+  if [ "$_missed" = 1 ]; then _wall_stop_bg "$C/o2" "$bg"; rc=$WALL_RC;
+  elif _wall_wait_bg "$bg" 20; then wait "$bg" 2>/dev/null; rc=$?; else _wall_stop_bg "$C/o2" "$bg"; rc=$WALL_RC; fi
   check "pidless old (no pid file): exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/o2.exit 2>/dev/null)" = 0 ]' "$C/o2"
   check "pidless old (no pid file): no s* left" '_no_slots "$PISLOTS"' "$C/o2"
 }
@@ -2957,13 +2977,36 @@ t_doc_unusable_dirs() {
 
 
 t_slot_timing_dead_owner_reclaimed() {
-  local bg rc
-  _dead_pid
+  # Wall-clock 20 s waiter (the old _wait_bg 100 count claimed 20 s) plus
+  # early detection: under the no-reclaim mutant the stale s1 (dead owner
+  # pid) is never removed and the run never starts, so the run is still
+  # parked with s1 present after the grace -- seen early, fail fast (print
+  # checks, kill only recorded pids) instead of waiting the count out.
+  local bg rc ppid _t0 _missed _dp
+  # dead pid maker (bounded): _dead_pid's TERM+wait can park on the shim's
+  # trailing sleep under the slow-host shim; KILL the holder's children,
+  # KILL the holder, wait at most 3 s wall instead.
+  sleep 60 >/dev/null 2>&1 & _dp=$!; bg_record "$_dp"
+  for _hc in $(/usr/bin/pgrep -P "$_dp" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done
+  kill -KILL "$_dp" 2>/dev/null; _wall_wait_bg "$_dp" 3; wait "$_dp" 2>/dev/null
+  DEADPID=$_dp
   mkdir -p "$PISLOTS/s1"; printf '%s\n' "$DEADPID" > "$PISLOTS/s1/pid"; printf 'codex_m1\n' > "$PISLOTS/s1/pool"
   PIPOOLSTART=1 runp --prompt finish >"$C/run.log" 2>&1 &
   bg=$!
   bg_record "$bg"
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/out" "$bg"; rc=$?; fi
+  ppid=$(field "$C/out" pid 2>/dev/null); bg_record "$ppid"
+  # Early detection: the dead owner's s1 is reclaimed in ~1 s on HEAD; if
+  # it is still there with no pi started after 5 s wall, the mutant never
+  # reclaims -- stop now (the 20 s waiter alone would stack two rows to
+  # 40 s+). The checks below still FAIL, unchanged.
+  _t0=$SECONDS; _missed=0
+  while kill -0 "$bg" 2>/dev/null; do
+    if [ ! -d "$PISLOTS/s1" ] || [ -e "$FAKELOG" ]; then break; fi
+    if [ $((SECONDS-_t0)) -ge 5 ]; then _missed=1; break; fi
+    sleep 0.2
+  done
+  if [ "$_missed" = 1 ]; then _wall_stop_bg "$C/out" "$bg"; rc=$WALL_RC;
+  elif _wall_wait_bg "$bg" 20; then wait "$bg" 2>/dev/null; rc=$?; else _wall_stop_bg "$C/out" "$bg"; rc=$WALL_RC; fi
   check "dead owner: exit 0" '[ "$rc" = 0 ] && [ "$(cat $C/out.exit 2>/dev/null)" = 0 ]' "$C/out"
   check "dead owner: no s* left" '_no_slots "$PISLOTS"' "$C/out"
 }
@@ -3135,7 +3178,12 @@ t_doc_sweep_leftover() {
 }
 
 t_slot_mkdir_error_fails_fast() {
-  local real bg rc i exited early noslots lockheld ppid
+  # Wall-clock 10 s deadline ($SECONDS) for the fast exit (the old loops
+  # claimed 50x0.2=10 s early + 50x0.2=10 s total): under the loop mutant
+  # pirun never exits and never creates a slot, so the deadline misses,
+  # the checks print FAIL at once, and only the recorded pids are killed
+  # -- well inside the gate alarm instead of a count a slow host stretches.
+  local real bg rc exited early noslots lockheld ppid t0
   real=$(command -v mkdir)
   mkdir -p "$C/shim"
   cat > "$C/shim/mkdir" <<EOSM8
@@ -3158,30 +3206,35 @@ EOSM8
   PATH="$C/shim:$PATH" runp --out "$C/o1" --timeout 30 --prompt finish >"$C/run.log" 2>&1 &
   bg=$!
   bg_record "$bg"
-  exited=0; early=0; i=0
-  while [ $i -lt 50 ]; do
+  exited=0; early=0; t0=$SECONDS
+  while :; do
     if ! kill -0 "$bg" 2>/dev/null; then exited=1; early=1; break; fi
-    sleep 0.2; i=$((i+1))
+    [ $((SECONDS-t0)) -ge 10 ] && break
+    sleep 0.2
   done
-  if [ $exited = 0 ]; then
-    i=0
-    while [ $i -lt 50 ]; do
+  if [ "$exited" = 0 ]; then
+    t0=$SECONDS
+    while :; do
       if ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
-      sleep 0.2; i=$((i+1))
+      [ $((SECONDS-t0)) -ge 10 ] && break
+      sleep 0.2
     done
   fi
   if kill -0 "$bg" 2>/dev/null; then
     exited=0
+    # record the re-exec'd pirun pid before killing bg, so cleanup reaches it
+    ppid=$(field "$C/o1" pid 2>/dev/null); bg_record "$ppid"
+    if [ -n "$ppid" ]; then kill -KILL "$ppid" 2>/dev/null; fi
     kill -KILL "$bg" 2>/dev/null
   fi
   set +m
   wait "$bg" 2>/dev/null; rc=$?
   # ppid from records for lock/cleanup checks (read from own case records only)
-  ppid=$(field $C/o1 pid 2>/dev/null); bg_record "$ppid"
+  ppid=$(field "$C/o1" pid 2>/dev/null); bg_record "$ppid"
   if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
   [ -n "$ppid" ] && kill -KILL "$ppid" 2>/dev/null
-  i=0
-  while [ $i -lt 25 ] && [ -z "$(field $C/o1 pid 2>/dev/null)" ]; do sleep 0.2; i=$((i+1)); done
+  t0=$SECONDS
+  while [ $((SECONDS-t0)) -lt 5 ] && [ -z "$(field "$C/o1" pid 2>/dev/null)" ]; do sleep 0.2; done
   noslots=1; for _d in "$PISLOTS"/s*; do [ -e "$_d" ] && noslots=0; done
   lockheld=0; [ -e "$PISTATE/pools/codex_m1.lock" ] && lockheld=1
   # pool lock name is $PSF.lock = $PISTATE/pools/<pool>.lock ; check that dir absent
@@ -3456,10 +3509,16 @@ t_signal_timing_int_hup_exit_gone_free() {
 }
 
 t_signal_timing_forward_term() {
-  local sig num want bg ppid childpid rc i
+  local sig num want bg ppid childpid rc fakepid t0
   set -m
-  # slowpi sleeps before becoming the fake pi, so pirun records `child` long
-  # before the fake pi installs its TERM trap (the race this case guards).
+  # slowpi sleeps before becoming the fake pi, so pirun records `child`
+  # long before the fake pi installs its TERM trap (the race this case
+  # guards). Every wait is a wall-clock deadline ($SECONDS) with the same
+  # seconds the old sleep counts claimed (child 20 s, pid 15 s, .exit
+  # 20 s, bg 5 s); on a miss the recorded pids are killed and the checks
+  # print FAIL at once. Under the no-child-signal mutant the fake never
+  # gets TERM, so .exit never appears: the 20 s deadline catches it well
+  # inside the gate alarm instead of a count stretched by a slow host.
   cat > "$C/slowpi.sh" <<EOSLOW
 #!/bin/bash
 sleep 1
@@ -3472,24 +3531,41 @@ EOSLOW
     runp --out "$C/o_$sig" --pi "$C/slowpi.sh" --prompt slowpid >"$C/run_$sig.log" 2>&1 &
     bg=$!
     bg_record "$bg"
-    childpid=; i=0
-    while [ $i -lt 100 ]; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+    childpid=; t0=$SECONDS
+    while :; do childpid=$(field "$C/o_$sig" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; [ $((SECONDS-t0)) -ge 20 ] && break; sleep 0.2; done
     ppid=$(field "$C/o_$sig" pid)
     bg_record "$ppid"
     bg_record "$childpid"
+    fakepid=$(cat "${FAKECOUNT:?}.pid" 2>/dev/null)
     check "fwdterm $sig: child and pirun pid seen" '[ -n "$childpid" ] && [ -n "$ppid" ]' "$C/o_$sig"
     # `child` appears as soon as pirun spawns timeout/sandbox-exec, long
     # before the (slow) pi installs its TERM trap; slowpid writes
     # $FAKECOUNT.pid only after the trap, so signal once it exists.
-    i=0
-    while [ $i -lt 75 ]; do
+    t0=$SECONDS
+    while :; do
       [ -s "${FAKECOUNT:?}.pid" ] && break
-      sleep 0.2; i=$((i+1))
+      [ $((SECONDS-t0)) -ge 15 ] && break
+      sleep 0.2
     done
+    fakepid=$(cat "${FAKECOUNT:?}.pid" 2>/dev/null)
+    bg_record "$fakepid"
     [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
-    i=0; while [ $i -lt 100 ] && [ ! -e "$C/o_$sig.exit" ]; do sleep 0.2; i=$((i+1)); done
+    t0=$SECONDS
+    while :; do [ -e "$C/o_$sig.exit" ] && break; [ $((SECONDS-t0)) -ge 20 ] && break; sleep 0.2; done
+    if [ ! -e "$C/o_$sig.exit" ]; then
+      if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+      _wall_wait_bg "$bg" 5
+      if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+      wait "$bg" 2>/dev/null; rc=$?
+      if [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+      if [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+      check "fwdterm $sig: pi got TERM (sig file has term)" 'grep -qx term "$FAKECOUNT.sig" 2>/dev/null' "$C/o_$sig"
+      check "fwdterm $sig: .exit $want rc $want record exit equal" 'false' "$C/o_$sig"
+      check "fwdterm $sig: reason killed signal $sig" 'false' "$C/o_$sig"
+      continue
+    fi
     if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
-    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    _wall_wait_bg "$bg" 5
     if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
     wait "$bg" 2>/dev/null; rc=$?
     check "fwdterm $sig: pi got TERM (sig file has term)" 'grep -qx term "$FAKECOUNT.sig" 2>/dev/null' "$C/o_$sig"
@@ -3611,31 +3687,54 @@ PYEOF
 }
 
 t_signal_timing_term_stubborn_child() {
-  local bg ppid childpid fakepid rc i gone quick
+  # Wall-clock 20 s deadline after TERM pins the <=10 s grace in onsig: a
+  # mutant that never KILLs the stubborn child leaves pirun waiting on it,
+  # so the deadline misses, the checks print FAIL at once, and only the
+  # pids this case recorded are killed. A sleep-count bound would stretch
+  # past the gate alarm on a slow host and mask the mutant as a timeout.
+  local bg ppid childpid fakepid rc gone quick t0
   set -m
   runp --out "$C/out" --timeout 60 --prompt termignore >"$C/run.log" 2>&1 &
   bg=$!
   bg_record "$bg"
-  childpid=; i=0
-  while [ $i -lt 100 ]; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; sleep 0.2; i=$((i+1)); done
+  childpid=; t0=$SECONDS
+  while :; do childpid=$(field "$C/out" child); [ -n "$childpid" ] && [ "$childpid" != 0 ] && break; [ $((SECONDS-t0)) -ge 20 ] && break; sleep 0.2; done
   ppid=$(field "$C/out" pid)
   bg_record "$ppid"
   bg_record "$childpid"
   fakepid=
-  i=0; while [ $i -lt 100 ]; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null); [ -n "$fakepid" ] && break; sleep 0.2; i=$((i+1)); done
+  t0=$SECONDS
+  while :; do fakepid=$(while read -r _q; do [ -n "$_q" ] || continue; [ "$_q" = "$bg" ] && continue; [ "$_q" = "$ppid" ] && continue; [ "$_q" = "$childpid" ] && continue; printf '%s' "$_q"; break; done < "$C/pids" 2>/dev/null); [ -n "$fakepid" ] && break; [ $((SECONDS-t0)) -ge 20 ] && break; sleep 0.2; done
   bg_record "$fakepid"
   check "term stubborn: child seen" '[ -n "$childpid" ] && [ -n "$fakepid" ]' "$C/out"
   [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
-  quick=0; i=0; while [ $i -lt 100 ]; do [ -e "$C/out.exit" ] && { quick=1; break; }; sleep 0.2; i=$((i+1)); done
+  quick=0; t0=$SECONDS
+  while :; do if [ -e "$C/out.exit" ]; then quick=1; break; fi; [ $((SECONDS-t0)) -ge 20 ] && break; sleep 0.2; done
+  if [ "$quick" != 1 ] || ! kill -0 "$bg" 2>/dev/null; then
+    if [ -n "$fakepid" ]; then for _hc in $(/usr/bin/pgrep -P "$fakepid" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$fakepid" 2>/dev/null; fi
+    if [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+    if [ -n "$ppid" ]; then kill -TERM "$ppid" 2>/dev/null; fi
+    _wall_wait_bg "$bg" 3
+    if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    gone=0; if _wall_wait_bg "$fakepid" 15; then gone=1; fi
+    if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+    check "term stubborn: .exit within 20s of TERM" '[ "$quick" = 1 ]' "$C/out"
+    check "term stubborn: .exit 143 within 20s" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+    check "term stubborn: reason killed signal TERM rc 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$rc" = 143 ]' "$C/out"
+    check "term stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
+    set +m
+    return 0
+  fi
   check "term stubborn: .exit within 20s of TERM" '[ "$quick" = 1 ]' "$C/out"
-  i=0; while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  t0=$SECONDS
+  while :; do [ -e "$C/out.exit" ] && break; [ $((SECONDS-t0)) -ge 20 ] && break; sleep 0.2; done
   if [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
-  i=0; while [ $i -lt 50 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  _wall_wait_bg "$bg" 3
   if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
   wait "$bg" 2>/dev/null; rc=$?
   set +m
-  gone=0; i=0
-  while [ $i -lt 75 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  gone=0; if _wall_wait_bg "$fakepid" 15; then gone=1; fi
   if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
   check "term stubborn: .exit 143 within 20s" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
   check "term stubborn: reason killed signal TERM rc 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$rc" = 143 ]' "$C/out"
@@ -3647,6 +3746,54 @@ t_signal_timing_term_stubborn_child() {
 # globals childpid, ppid, fakepid. BG is the runp background pid.
 # The fake pid comes from what the fake wrote to PIDSFILE (skipping BG,
 # ppid and childpid); never take the last pids line as the child.
+# Wall-clock poll helpers for the slow-host killers (r6-11). A bound expressed
+# as a sleep count stretches on a slow host (each iteration forks sleep), so
+# the deadline is $SECONDS with the same seconds the count claimed; on a miss
+# the caller prints its FAIL checks, kills only the pids it recorded, and
+# returns at once instead of waiting the mutated run out. _wall_wait_bg PID
+# SECS: 0 when PID is gone within SECS wall seconds. _wall_stop_bg PREFIX BG
+# [EXTRA...]: TERM the pirun pid recorded in PREFIX.stop (else BG), wait at
+# most 3 s wall, KILL BG, wait; EXTRA pids are KILLed first (recorded pids
+# only, e.g. a fake pi the mutant leaves behind); it leaves the waited
+# status in WALL_RC. _wall_wait_bg with an empty pid is already gone.
+_wall_wait_bg() { # _wall_wait_bg BG SECS
+  local _bg=$1 _secs=$2 _t0=$SECONDS
+  while kill -0 "$_bg" 2>/dev/null; do
+    [ $((SECONDS-_t0)) -ge "$_secs" ] && return 1
+    sleep 0.2
+  done
+  return 0
+}
+_wall_stop_bg() { # _wall_stop_bg PREFIX BG [EXTRA...]
+  # TERM the recorded pirun pid (else BG), wait at most 3 s wall, then KILL
+  # the recorded roots (BG, the pirun pid, EXTRA) and their live descendants
+  # (pgrep -P only, this case's own tree) and wait. Killing the descendants
+  # matters: a leaked gate-wait sleep inherits the case pipe, so the case
+  # command substitution would otherwise block on pipe EOF until it exits.
+  local _pfx=$1 _bg=$2 _pp="" _x="" _t0 _roots="" _desc="" _q="" _c=""
+  shift 2
+  for _x in "$@"; do case $_x in ''|*[!0-9]*) continue;; esac; kill -KILL "$_x" 2>/dev/null; _roots="$_roots $_x"; done
+  _pp=$(field "$_pfx" pid 2>/dev/null)
+  case $_pp in ''|*[!0-9]*) _pp=;; esac
+  bg_record "$_pp"
+  if [ -n "$_pp" ]; then kill -TERM "$_pp" 2>/dev/null; else kill -TERM "$_bg" 2>/dev/null; fi
+  _t0=$SECONDS
+  while kill -0 "$_bg" 2>/dev/null && [ $((SECONDS-_t0)) -lt 3 ]; do sleep 0.2; done
+  _roots="$_bg $_pp $_roots"
+  _desc="$_roots"
+  _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt 3 ]; do
+    _next=""
+    for _q in $_desc; do for _c in $(/usr/bin/pgrep -P "$_q" 2>/dev/null); do case " $_next " in *" $_c "*) continue;; esac; _next="$_next $_c"; done; done
+    [ -z "$_next" ] && break
+    _desc="$_desc $_next"
+  done
+  for _x in $_desc; do case $_x in ''|*[!0-9]*) continue;; esac; kill -KILL "$_x" 2>/dev/null; done
+  if kill -0 "$_bg" 2>/dev/null; then kill -KILL "$_bg" 2>/dev/null; fi
+  wait "$_bg" 2>/dev/null; WALL_RC=$?
+  return 0
+}
+
 _stubborn_child_pids() {
   local _out=$1 _bg=$2 _pids=$3 _loops=$4 _i _q
   childpid=; _i=0
@@ -3981,51 +4128,80 @@ t_env_zero_pool_wait_clamped() {
   # For PIPOOLMAX=0 the documented clamp is "below PIPOOLSTART becomes
   # PIPOOLSTART", so PIPOOLSTART=1 gives cap=1 as well; PISCAP never
   # changes because pstate_read replaces a 0 cap with PIPOOLSTART.
-  local bg="" rc=0 i=0 holder="" seen=0
+  # r6-11: every wait is a wall-clock deadline ($SECONDS) with the same
+  # seconds the old sleep counts claimed (75x0.2=15 s seen-wait, _wait_bg
+  # 100x0.2=20 s finish-wait), and the seen-wait also breaks on the wrong
+  # cap=0 line, a second slot, or an exit: each is the mutant's wrong
+  # behaviour seen early, so the case fails fast under the gate alarm
+  # instead of waiting the pool out. On a miss the case prints its checks,
+  # kills only the pids it recorded, and returns at once.
+  local bg="" rc=0 holder="" seen=0 wrong=0 t0=0
   # --- PIPOOLSTART=0 clamps to 1 ---
   printf '0\n' > "$C/cpu"
   rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
   mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
-  sleep 60 & holder=$!; bg_record "$holder"
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
   mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
   printf '1 %s 0 %s\n' "$(date +%s)" "$(( $(date +%s) - 7200 ))" > "${PISTATE:?}/pools/codex_m1"
   ( export PIPOOLSTART=0 PIWAIT=1; runp --out "$C/ostart" --prompt finish >"$C/run-start.log" 2>&1 ) &
   bg=$!; bg_record "$bg"
-  seen=0; i=0
-  while [ $i -lt 75 ]; do
+  seen=0; wrong=0; t0=$SECONDS
+  while :; do
     if grep -q "pool wait codex_m1 cap=1" "$C/ostart.model" 2>/dev/null; then seen=1; break; fi
+    if grep -q "pool wait codex_m1 cap=0" "$C/ostart.model" 2>/dev/null; then wrong=1; break; fi
+    if [ -d "${PISLOTS:?}/s2" ] || [ -e "$C/ostart.exit" ]; then wrong=1; break; fi
     kill -0 "$bg" 2>/dev/null || break
-    sleep 0.2; i=$((i+1))
+    [ $((SECONDS-t0)) -ge 15 ] && break
+    sleep 0.2
   done
-  echo "     poolstart0: seen=$seen i=$i model=$(cat "$C/ostart.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/ostart.exit" 2>/dev/null)"
+  echo "     poolstart0: seen=$seen wrong=$wrong model=$(cat "$C/ostart.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/ostart.exit" 2>/dev/null)"
   check "zero pool/wait: PIPOOLSTART=0 waits at cap=1 (clamped to 1)" '[ "$seen" = 1 ]' "$C/ostart"
   check "zero pool/wait: PIPOOLSTART=0 no exit while pool full" '[ ! -e "$C/ostart.exit" ]' "$C/ostart"
   check "zero pool/wait: PIPOOLSTART=0 no second slot while waiting" '[ ! -d "${PISLOTS:?}/s2" ]' "$C/ostart"
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/ostart" "$bg"; rc=999; fi
+  if [ "$seen" != 1 ]; then
+    for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null; holder=""
+    bg_record "$(field "$C/ostart" pid 2>/dev/null)"
+    _wall_stop_bg "$C/ostart" "$bg"
+    check "zero pool/wait: PIPOOLSTART=0 finishes rc0 after holder released" 'false' "$C/ostart"
+    rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
+    return 0
+  fi
+  for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null; holder=""
+  if _wall_wait_bg "$bg" 20; then wait "$bg" 2>/dev/null; rc=$?; else _wall_stop_bg "$C/ostart" "$bg"; rc=999; fi
   check "zero pool/wait: PIPOOLSTART=0 finishes rc0 after holder released" '[ $rc = 0 ] && [ "$(field $C/ostart reason)" = finished ]' "$C/ostart"
   rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
   # --- PIPOOLMAX=0 clamps to PIPOOLSTART (=1 here) ---
   printf '0\n' > "$C/cpu"
   rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
   mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
-  sleep 60 & holder=$!; bg_record "$holder"
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
   mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
   printf '1 %s 0 %s\n' "$(date +%s)" "$(( $(date +%s) - 7200 ))" > "${PISTATE:?}/pools/codex_m1"
   ( export PIPOOLSTART=1 PIPOOLMAX=0 PIWAIT=1; runp --out "$C/omax" --prompt finish >"$C/run-max.log" 2>&1 ) &
   bg=$!; bg_record "$bg"
-  seen=0; i=0
-  while [ $i -lt 75 ]; do
+  seen=0; wrong=0; t0=$SECONDS
+  while :; do
     if grep -q "pool wait codex_m1 cap=1" "$C/omax.model" 2>/dev/null; then seen=1; break; fi
+    if grep -q "pool wait codex_m1 cap=0" "$C/omax.model" 2>/dev/null; then wrong=1; break; fi
+    if [ -d "${PISLOTS:?}/s2" ] || [ -e "$C/omax.exit" ]; then wrong=1; break; fi
     kill -0 "$bg" 2>/dev/null || break
-    sleep 0.2; i=$((i+1))
+    [ $((SECONDS-t0)) -ge 15 ] && break
+    sleep 0.2
   done
-  echo "     poolmax0: seen=$seen i=$i model=$(cat "$C/omax.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/omax.exit" 2>/dev/null)"
+  echo "     poolmax0: seen=$seen wrong=$wrong model=$(cat "$C/omax.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/omax.exit" 2>/dev/null)"
   check "zero pool/wait: PIPOOLMAX=0 waits at cap=1 (below start becomes start)" '[ "$seen" = 1 ]' "$C/omax"
   check "zero pool/wait: PIPOOLMAX=0 no exit while pool full" '[ ! -e "$C/omax.exit" ]' "$C/omax"
   check "zero pool/wait: PIPOOLMAX=0 no second slot while waiting" '[ ! -d "${PISLOTS:?}/s2" ]' "$C/omax"
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/omax" "$bg"; rc=999; fi
+  if [ "$seen" != 1 ]; then
+    for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null; holder=""
+    bg_record "$(field "$C/omax" pid 2>/dev/null)"
+    _wall_stop_bg "$C/omax" "$bg"
+    check "zero pool/wait: PIPOOLMAX=0 finishes rc0 after holder released" 'false' "$C/omax"
+    rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
+    return 0
+  fi
+  for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null; holder=""
+  if _wall_wait_bg "$bg" 20; then wait "$bg" 2>/dev/null; rc=$?; else _wall_stop_bg "$C/omax" "$bg"; rc=999; fi
   check "zero pool/wait: PIPOOLMAX=0 finishes rc0 after holder released" '[ $rc = 0 ] && [ "$(field $C/omax reason)" = finished ]' "$C/omax"
   rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
   # --- PIWAIT=0 clamps to 1: a plain finish still finishes (the clamp
@@ -4036,22 +4212,33 @@ t_env_zero_pool_wait_clamped() {
   printf '0\n' > "$C/cpu"
   rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
   mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
-  sleep 60 & holder=$!; bg_record "$holder"
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
   mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
   printf '1 %s 0 %s\n' "$(date +%s)" "$(( $(date +%s) - 7200 ))" > "${PISTATE:?}/pools/codex_m1"
   ( export PIPOOLSTART=1 PIWAIT=0; runp --out "$C/owait" --prompt finish >"$C/run-wait.log" 2>&1 ) &
   bg=$!; bg_record "$bg"
-  seen=0; i=0
-  while [ $i -lt 75 ]; do
+  seen=0; wrong=0; t0=$SECONDS
+  while :; do
     if grep -q "pool wait codex_m1 cap=1" "$C/owait.model" 2>/dev/null; then seen=1; break; fi
+    if grep -q "pool wait codex_m1 cap=0" "$C/owait.model" 2>/dev/null; then wrong=1; break; fi
+    if [ -d "${PISLOTS:?}/s2" ] || [ -e "$C/owait.exit" ]; then wrong=1; break; fi
     kill -0 "$bg" 2>/dev/null || break
-    sleep 0.2; i=$((i+1))
+    [ $((SECONDS-t0)) -ge 15 ] && break
+    sleep 0.2
   done
-  echo "     piwait0: seen=$seen i=$i model=$(cat "$C/owait.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/owait.exit" 2>/dev/null)"
+  echo "     piwait0: seen=$seen wrong=$wrong model=$(cat "$C/owait.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/owait.exit" 2>/dev/null)"
   check "zero pool/wait: PIWAIT=0 pool-full wait logs cap=1 promptly" '[ "$seen" = 1 ]' "$C/owait"
   check "zero pool/wait: PIWAIT=0 no exit while pool full" '[ ! -e "$C/owait.exit" ]' "$C/owait"
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""
-  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/owait" "$bg"; rc=999; fi
+  if [ "$seen" != 1 ]; then
+    for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null; holder=""
+    bg_record "$(field "$C/owait" pid 2>/dev/null)"
+    _wall_stop_bg "$C/owait" "$bg"
+    check "zero pool/wait: PIWAIT=0 finishes rc0 after holder released" 'false' "$C/owait"
+    rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
+    return 0
+  fi
+  for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null; holder=""
+  if _wall_wait_bg "$bg" 20; then wait "$bg" 2>/dev/null; rc=$?; else _wall_stop_bg "$C/owait" "$bg"; rc=999; fi
   check "zero pool/wait: PIWAIT=0 finishes rc0 after holder released" '[ $rc = 0 ] && [ "$(field $C/owait reason)" = finished ]' "$C/owait"
   rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
   return 0
@@ -7577,12 +7764,27 @@ _r645_start_parked() { # _r645_start_parked OUTPREFIX: start one parked runp in 
   return 0
 }
 _r645_expect_parked() { # _r645_expect_parked PREFIX: 0 when park w hit and no exit yet
-  park_wait w 15 && [ ! -e "$1.exit" ]
+  # Wall-clock 15 s (park_wait's count claim): on a slow host the parks
+  # file hit lands late but the deadline does not stretch with it.
+  local _t0=$SECONDS
+  while [ ! -e "$C/park/w.hit" ]; do
+    [ $((SECONDS-_t0)) -ge 15 ] && return 1
+    sleep 0.2
+  done
+  [ ! -e "$1.exit" ]
 }
 _r645_release_parked() { # _r645_release_parked PREFIX: release park w and let pass 2 elapse (PIWAIT=2 sleep + logic); the run stays blocked by design, caller TERMs it after the pass-2 checks
   park_go w
   sleep 3
   return 0
+}
+_r645_wait_exit_or_timeout() { # _r645_wait_exit_or_timeout PREFIX SECS: wall-clock poll (same claim as the old 50x0.2 counts) until .exit exists and no slot remains, or SECS elapse
+  local _pfx=$1 _secs=$2 _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_secs" ]; do
+    if [ -e "$_pfx.exit" ] && _no_slots "$PISLOTS"; then return 0; fi
+    sleep 0.2
+  done
+  [ -e "$_pfx.exit" ] && _no_slots "$PISLOTS"
 }
 _r645_clear_park() { # _r645_clear_park: drop w hit/go so the next row parks fresh
   rm -f "${C:?}/park/w.hit" "${C:?}/park/w.go"
@@ -7598,7 +7800,12 @@ t_gate_wait_lines_once_per_reason() {
   # PIWAIT pass elapse unparked, then count again before TERMing the run.
   # Method (Advisor C): PIWAIT=2, park w sleep "2" parks the slot-wait
   # sleep. Every run below is bounded by poll timeouts and recorded pids.
-  local rc=0 i=0 parked=0 holder="" now="" n=0
+  # r6-11: every poll is a wall-clock deadline ($SECONDS) with the same
+  # seconds the old sleep counts claimed (parked 15 s, post-stop 10 s,
+  # change pass-2 15 s), holders sleep off the case pipe and are KILLed
+  # with their children, and a row whose pass-1 line is already wrong
+  # (missing or duplicated) fails fast without the pass-2 wait.
+  local rc=0 i=0 parked=0 holder="" now="" n=0 t0=0
   _r645_bg=""
   # --- row cpu ---
   printf '100\n' > "$C/cpu"
@@ -7608,18 +7815,26 @@ t_gate_wait_lines_once_per_reason() {
   echo "     gatewait cpu pass1: parked=$parked model=$(cat "$C/ocpu.model" 2>/dev/null | tr '\n' '|')"
   check "gatewait cpu: parked in slot wait (pass 1)" '[ "$parked" = 1 ]' "$C/ocpu"
   check "gatewait cpu: one cpu hold line at pass 1" '[ "$(_r645_count "cpu hold busy=" "$C/ocpu.model")" = 1 ]' "$C/ocpu"
+  if [ "$parked" != 1 ] || [ "$(_r645_count "cpu hold busy=" "$C/ocpu.model")" != 1 ]; then
+    _r645_stop "$C/ocpu" "$_r645_bg"
+    _r645_wait_exit_or_timeout "$C/ocpu" 10
+    _r645_clear_park
+    check "gatewait cpu: still exactly one cpu hold line after pass 2" 'false' "$C/ocpu"
+    check "gatewait cpu: no other wait lines" 'false' "$C/ocpu"
+    return 0
+  fi
   _r645_release_parked "$C/ocpu"
   echo "     gatewait cpu pass2: count=$(_r645_count "cpu hold busy=" "$C/ocpu.model") model=$(cat "$C/ocpu.model" 2>/dev/null | tr '\n' '|')"
   check "gatewait cpu: still exactly one cpu hold line after pass 2" '[ "$(_r645_count "cpu hold busy=" "$C/ocpu.model")" = 1 ]' "$C/ocpu"
   check "gatewait cpu: no other wait lines" '[ "$(_r645_count "pool wait" "$C/ocpu.model")" = 0 ] && [ "$(_r645_count "hardcap wait" "$C/ocpu.model")" = 0 ] && [ "$(_r645_count "starts wait" "$C/ocpu.model")" = 0 ]' "$C/ocpu"
   _r645_stop "$C/ocpu" "$_r645_bg"
-  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ocpu.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  _r645_wait_exit_or_timeout "$C/ocpu" 10
   _r645_clear_park
   # --- row pool: PIPOOLSTART=1, one live slot in this pool ---
   printf '0\n' > "$C/cpu"
   rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
   mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
-  sleep 60 & holder=$!; bg_record "$holder"
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
   mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
   printf '1 %s 0 %s\n' "$(date +%s)" "$(date +%s)" > "${PISTATE:?}/pools/codex_m1"
   export PIWAIT=2 PICPUWIN=2 PICPUSTEP=1 PISTARTS=50 PIPOOLSTART=1 PIPOOLMAX=1; _r645_start_parked "$C/opool"
@@ -7627,33 +7842,55 @@ t_gate_wait_lines_once_per_reason() {
   echo "     gatewait pool: parked=$parked model=$(cat "$C/opool.model" 2>/dev/null | tr '\n' '|')"
   check "gatewait pool: parked in slot wait" '[ "$parked" = 1 ]' "$C/opool"
   check "gatewait pool: one pool wait line" '[ "$(_r645_count "pool wait codex_m1" "$C/opool.model")" = 1 ]' "$C/opool"
+  if [ "$parked" != 1 ] || [ "$(_r645_count "pool wait codex_m1" "$C/opool.model")" != 1 ]; then
+    _r645_stop "$C/opool" "$_r645_bg"
+    t0=$SECONDS; while [ $((SECONDS-t0)) -lt 10 ] && { [ ! -e "$C/opool.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; done
+    rm -rf "${PISLOTS:?}/s1"
+    for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null
+    _r645_clear_park
+    rm -f "${PISTATE:?}/pools/codex_m1"
+    check "gatewait pool: still exactly one pool wait line after pass 2" 'false' "$C/opool"
+    check "gatewait pool: no other wait lines" 'false' "$C/opool"
+    return 0
+  fi
   _r645_release_parked "$C/opool"
   check "gatewait pool: still exactly one pool wait line after pass 2" '[ "$(_r645_count "pool wait" "$C/opool.model")" = 1 ]' "$C/opool"
   check "gatewait pool: no other wait lines" '[ "$(_r645_count "cpu hold" "$C/opool.model")" = 0 ] && [ "$(_r645_count "hardcap wait" "$C/opool.model")" = 0 ] && [ "$(_r645_count "starts wait" "$C/opool.model")" = 0 ]' "$C/opool"
   _r645_stop "$C/opool" "$_r645_bg"
-  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/opool.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; i=$((i+1)); done
+  t0=$SECONDS; while [ $((SECONDS-t0)) -lt 10 ] && { [ ! -e "$C/opool.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; done
   rm -rf "${PISLOTS:?}/s1"
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null
   _r645_clear_park
   rm -f "${PISTATE:?}/pools/codex_m1"
   # --- row hardcap: PIHARDCAP=1, s1 held from another pool, pool room free ---
   printf '0\n' > "$C/cpu"
   rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
   mkdir -p "${PISLOTS:?}"
-  sleep 60 & holder=$!; bg_record "$holder"
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
   mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'otherpool\n' > "${PISLOTS:?}/s1/pool"
   export PIWAIT=2 PICPUWIN=2 PICPUSTEP=1 PISTARTS=50 PIHARDCAP=1; _r645_start_parked "$C/ohard"
   parked=0; if _r645_expect_parked "$C/ohard"; then parked=1; fi
   echo "     gatewait hardcap: parked=$parked model=$(cat "$C/ohard.model" 2>/dev/null | tr '\n' '|')"
   check "gatewait hardcap: parked in slot wait" '[ "$parked" = 1 ]' "$C/ohard"
   check "gatewait hardcap: one hardcap wait line naming cap and running" '[ "$(_r645_count "hardcap wait cap=1 running=1" "$C/ohard.model")" = 1 ]' "$C/ohard"
+  if [ "$parked" != 1 ] || [ "$(_r645_count "hardcap wait cap=1 running=1" "$C/ohard.model")" != 1 ]; then
+    _r645_stop "$C/ohard" "$_r645_bg"
+    t0=$SECONDS; while [ $((SECONDS-t0)) -lt 10 ] && { [ ! -e "$C/ohard.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; done
+    rm -rf "${PISLOTS:?}/s1"
+    for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null
+    unset PIHARDCAP
+    _r645_clear_park
+    check "gatewait hardcap: still exactly one hardcap wait line after pass 2" 'false' "$C/ohard"
+    check "gatewait hardcap: no other wait lines" 'false' "$C/ohard"
+    return 0
+  fi
   _r645_release_parked "$C/ohard"
   check "gatewait hardcap: still exactly one hardcap wait line after pass 2" '[ "$(_r645_count "hardcap wait" "$C/ohard.model")" = 1 ]' "$C/ohard"
   check "gatewait hardcap: no other wait lines" '[ "$(_r645_count "cpu hold" "$C/ohard.model")" = 0 ] && [ "$(_r645_count "pool wait" "$C/ohard.model")" = 0 ] && [ "$(_r645_count "starts wait" "$C/ohard.model")" = 0 ]' "$C/ohard"
   _r645_stop "$C/ohard" "$_r645_bg"
-  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ohard.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; i=$((i+1)); done
+  t0=$SECONDS; while [ $((SECONDS-t0)) -lt 10 ] && { [ ! -e "$C/ohard.exit" ] || [ -d "${PISLOTS:?}/s2" ]; }; do sleep 0.2; done
   rm -rf "${PISLOTS:?}/s1"
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null
   unset PIHARDCAP
   _r645_clear_park
   # --- row starts: fresh stamps fill PISTARTS, cpu open, pool room free ---
@@ -7665,11 +7902,19 @@ t_gate_wait_lines_once_per_reason() {
   echo "     gatewait starts: parked=$parked model=$(cat "$C/ostarts.model" 2>/dev/null | tr '\n' '|')"
   check "gatewait starts: parked in slot wait" '[ "$parked" = 1 ]' "$C/ostarts"
   check "gatewait starts: one starts wait line naming max and per" '[ "$(_r645_count "starts wait max=2 per=60s" "$C/ostarts.model")" = 1 ]' "$C/ostarts"
+  if [ "$parked" != 1 ] || [ "$(_r645_count "starts wait max=2 per=60s" "$C/ostarts.model")" != 1 ]; then
+    _r645_stop "$C/ostarts" "$_r645_bg"
+    _r645_wait_exit_or_timeout "$C/ostarts" 10
+    _r645_clear_park
+    check "gatewait starts: still exactly one starts wait line after pass 2" 'false' "$C/ostarts"
+    check "gatewait starts: no other wait lines" 'false' "$C/ostarts"
+    return 0
+  fi
   _r645_release_parked "$C/ostarts"
   check "gatewait starts: still exactly one starts wait line after pass 2" '[ "$(_r645_count "starts wait" "$C/ostarts.model")" = 1 ]' "$C/ostarts"
   check "gatewait starts: no other wait lines" '[ "$(_r645_count "cpu hold" "$C/ostarts.model")" = 0 ] && [ "$(_r645_count "pool wait" "$C/ostarts.model")" = 0 ] && [ "$(_r645_count "hardcap wait" "$C/ostarts.model")" = 0 ]' "$C/ostarts"
   _r645_stop "$C/ostarts" "$_r645_bg"
-  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ostarts.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  _r645_wait_exit_or_timeout "$C/ostarts" 10
   _r645_clear_park
   # --- row change: cpu gate closed (pass 1), then cpu file flips to 0 and
   # starts stamps appear, so the reason changes cpu -> starts ---
@@ -7679,19 +7924,28 @@ t_gate_wait_lines_once_per_reason() {
   parked=0; if _r645_expect_parked "$C/ochange"; then parked=1; fi
   echo "     gatewait change pass1: parked=$parked model=$(cat "$C/ochange.model" 2>/dev/null | tr '\n' '|')"
   check "gatewait change: parked cpu-blocked at pass 1" '[ "$parked" = 1 ] && [ "$(_r645_count "cpu hold busy=" "$C/ochange.model")" = 1 ] && [ "$(_r645_count "starts wait" "$C/ochange.model")" = 0 ]' "$C/ochange"
+  if [ "$parked" != 1 ] || [ "$(_r645_count "cpu hold busy=" "$C/ochange.model")" != 1 ] || [ "$(_r645_count "starts wait" "$C/ochange.model")" != 0 ]; then
+    _r645_stop "$C/ochange" "$_r645_bg"
+    _r645_wait_exit_or_timeout "$C/ochange" 10
+    _r645_clear_park
+    check "gatewait change: cpu line once and starts line once after reason change" 'false' "$C/ochange"
+    return 0
+  fi
   printf '0\n' > "$C/cpu"
   now=$(date +%s); printf '%s\n%s\n' "$now" "$now" > "${PISTATE:?}/starts"
   rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
   park_go w
-  i=0; while [ $i -lt 75 ]; do
-    if [ "$(_r645_count "starts wait" "$C/ochange.model")" -ge 1 ]; then break; fi
+  t0=$SECONDS; i=0
+  while :; do
+    if [ "$(_r645_count "starts wait" "$C/ochange.model")" -ge 1 ]; then i=1; break; fi
     kill -0 "$_r645_bg" 2>/dev/null || break
-    sleep 0.2; i=$((i+1))
+    [ $((SECONDS-t0)) -ge 15 ] && break
+    sleep 0.2
   done
   echo "     gatewait change pass2: model=$(cat "$C/ochange.model" 2>/dev/null | tr '\n' '|') i=$i"
   check "gatewait change: cpu line once and starts line once after reason change" '[ "$(_r645_count "cpu hold busy=" "$C/ochange.model")" = 1 ] && [ "$(_r645_count "starts wait" "$C/ochange.model")" = 1 ]' "$C/ochange"
   _r645_stop "$C/ochange" "$_r645_bg"
-  i=0; while [ $i -lt 50 ] && { [ ! -e "$C/ochange.exit" ] || ! _no_slots "$PISLOTS"; }; do sleep 0.2; i=$((i+1)); done
+  _r645_wait_exit_or_timeout "$C/ochange" 10
   _r645_clear_park
   return 0
 }
