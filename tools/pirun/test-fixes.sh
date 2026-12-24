@@ -8961,6 +8961,340 @@ t_doc_last_try_decides_reason() {
   return 0
 }
 
+# --- r9-1 admission re-validation (ehia/F-P1-1 class) ---
+# One shared helper plus thin t_admission_recheck_rN rows, so each mutant
+# names only its own row inside the mutant gate alarm (60 s). Holds are
+# seeded at now+600 with --hold 1; the positive event waited for is the
+# "pool hold until" line in PREFIX.model; then the POOLFILE is removed
+# and the run must finish rc 0. No clock races.
+_adm_wait_bg() { # _adm_wait_bg PID SECS: wall-clock wait, 0 when exited
+  local _bg=$1 _secs=${2:-15} _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_secs" ]; do
+    kill -0 "$_bg" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  ! kill -0 "$_bg" 2>/dev/null
+}
+_adm_wait_line() { # _adm_wait_line FILE PATTERN SECS: 0 when PATTERN lands; stops early if the fake pi spawned or the run exited
+  local _f=$1 _pat=$2 _secs=${3:-15} _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_secs" ]; do
+    grep -q "$_pat" "$_f" 2>/dev/null && return 0
+    [ -e "${FAKELOG:-}" ] && return 1
+    [ -e "${_f%.model}.exit" ] && return 1
+    sleep 0.2
+  done
+  grep -q "$_pat" "$_f" 2>/dev/null
+}
+_adm_stop() { # _adm_stop PFX BG: TERM the recorded pirun pid and the bg pid, bounded
+  local _pfx=$1 _bg=$2 _pp
+  _pp=$(field "$_pfx" pid 2>/dev/null)
+  case $_pp in ''|*[!0-9]*) :;; *) bg_record "$_pp"; kill -TERM "$_pp" 2>/dev/null;; esac
+  kill -TERM "$_bg" 2>/dev/null
+  _adm_wait_bg "$_bg" 10 || kill -KILL "$_bg" 2>/dev/null
+  wait "$_bg" 2>/dev/null
+  return 0
+}
+_adm_finish() { # _adm_finish BG SECS: wait for bg, capture rc into _adm_rc (999 on timeout; caller stops it)
+  local _bg=$1 _secs=${2:-15}
+  if _adm_wait_bg "$_bg" "$_secs"; then wait "$_bg" 2>/dev/null; _adm_rc=$?; else _adm_rc=999; fi
+  return 0
+}
+_adm_seed_hold() { # _adm_seed_hold OFFSET: pool hold file for codex_m1 ending now+OFFSET
+  printf '%s\n' "$(( $(date +%s) + $1 ))" > "${PIHOLDS:?}/codex_m1"
+}
+_adm_reset() { # _adm_reset: per-row clean slate (fake-pi log, shared state files, poolfile)
+  rm -f "${FAKELOG:?}" "${FAKELOG:?}.all" "${FAKELOG:?}.stdin" "${FAKELOG:?}.stdin.all" "${FAKELOG:?}.args" "${FAKELOG:?}.args.all" "${FAKELOG:?}.path" "${FAKELOG:?}.cwd" "${FAKELOG:?}.env" "${FAKELOG:?}.reexec"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts" "${PIHOLDS:?}/codex_m1"
+  printf '0\n' > "$C/cpu"
+  return 0
+}
+_adm_poolhold_tail() { # _adm_poolhold_tail O BG LABEL: after park_go, wait for the pool hold line, assert shut, drop the r7 hold unless _adm_seeded (R7 passes its own hold in _adm_pool_seeded), expect rc 0 finished
+  local o=$1 bg=$2 lbl=$3 logged=0 faked=0 slotted=0 exited=0
+  if _adm_wait_line "$o.model" "pool hold until" 15; then logged=1; fi
+  [ -e "$FAKELOG" ] && faked=1
+  _no_slots "$PISLOTS" || slotted=1
+  [ -e "$o.exit" ] && exited=1
+  echo "     admission $lbl: logged=$logged faked=$faked slotted=$slotted exited=$exited model=$(cat "$o.model" 2>/dev/null | tr '\n' '|')"
+  check "admission $lbl: pool hold line logged while shut" '[ "$logged" = 1 ]' "$o"
+  check "admission $lbl: no fake pi spawn while hold in future" '[ "$faked" = 0 ]' "$o"
+  check "admission $lbl: no slot taken while hold in future" '[ "$slotted" = 0 ]' "$o"
+  check "admission $lbl: no .exit while hold in future" '[ "$exited" = 0 ]' "$o"
+  if [ -z "${_adm_seeded:-}" ]; then rm -f "${PIHOLDS:?}/codex_m1"; fi; _adm_seeded=
+  _adm_finish "$bg" 15
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  check "admission $lbl: rc 0 after hold removed" '[ "$_adm_rc" = 0 ]' "$o"
+  check "admission $lbl: reason finished after hold removed" '[ "$(field "$o" reason)" = finished ]' "$o"
+}
+
+t_admission_recheck_r1() { # pool hold seeded during the CPU wait: no spawn, no slot, no .exit while shut
+  local o="$C/o-r1" bg="" hit=0
+  _adm_reset
+  printf '100\n' > "$C/cpu"
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/sleep.parks"; rm -f "${C:?}/park/w.hit" "${C:?}/park/w.go"
+  park w sleep "1"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r1.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait w 15; then hit=1; fi
+  check "admission r1: parked in CPU wait sleep" '[ "$hit" = 1 ]' "$o"
+  _adm_seed_hold 600
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  printf '0\n' > "$C/cpu"
+  park_go w
+  _adm_poolhold_tail "$o" "$bg" r1
+  assert_clean "$o" 0
+}
+
+t_admission_recheck_r1b() { # pool hold seeded while parked on the PSF.lock take
+  local o="$C/o-r1b" bg="" hit=0
+  _adm_reset
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/lkpsf.hit" "${C:?}/park/lkpsf.go"
+  park lkpsf mkdir "*/pools/*.lock"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r1b.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait lkpsf 15; then hit=1; fi
+  check "admission r1b: parked on PSF.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  _adm_seed_hold 600
+  park_go lkpsf
+  _adm_poolhold_tail "$o" "$bg" r1b
+  assert_clean "$o" 0
+}
+
+t_admission_recheck_r1c() { # pool hold seeded while parked on the starts.lock take (the last wait before the stamp)
+  local o="$C/o-r1c" bg="" hit=0
+  _adm_reset
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/st1.hit" "${C:?}/park/st1.go"
+  park st1 mkdir "*/starts.lock"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r1c.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait st1 15; then hit=1; fi
+  check "admission r1c: parked on starts.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  _adm_seed_hold 600
+  park_go st1
+  _adm_poolhold_tail "$o" "$bg" r1c
+  assert_clean "$o" 0
+}
+
+_adm_cpu_tail() { # _adm_cpu_tail O BG LABEL: wait for the cpu hold line, assert shut, open the gate (cpu file 0, drop samples+gate), expect rc 0 finished
+  local o=$1 bg=$2 lbl=$3 logged=0 faked=0 slotted=0 exited=0
+  if _adm_wait_line "$o.model" "cpu hold busy=" 15; then logged=1; fi
+  [ -e "$FAKELOG" ] && faked=1
+  _no_slots "$PISLOTS" || slotted=1
+  [ -e "$o.exit" ] && exited=1
+  echo "     admission $lbl: logged=$logged faked=$faked slotted=$slotted exited=$exited model=$(cat "$o.model" 2>/dev/null | tr '\n' '|')"
+  check "admission $lbl: cpu hold line logged while gate closed" '[ "$logged" = 1 ]' "$o"
+  check "admission $lbl: no fake pi spawn while cpu gate closed" '[ "$faked" = 0 ]' "$o"
+  check "admission $lbl: no slot taken while cpu gate closed" '[ "$slotted" = 0 ]' "$o"
+  check "admission $lbl: no .exit while cpu gate closed" '[ "$exited" = 0 ]' "$o"
+  printf '0\n' > "$C/cpu"; rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  _adm_finish "$bg" 15
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  check "admission $lbl: rc 0 after cpu gate opens" '[ "$_adm_rc" = 0 ]' "$o"
+  check "admission $lbl: reason finished after cpu gate opens" '[ "$(field "$o" reason)" = finished ]' "$o"
+}
+
+t_admission_recheck_r2() { # CPU gate goes closed while parked on the starts.lock take; staged as a peer leaves it (cpu.gate=closed, high samples, cpu file 100)
+  local o="$C/o-r2" bg="" hit=0
+  _adm_reset
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/st2.hit" "${C:?}/park/st2.go"
+  park st2 mkdir "*/starts.lock"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r2.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait st2 15; then hit=1; fi
+  check "admission r2: parked on starts.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  printf 'closed\n' > "${PISTATE:?}/cpu.gate"
+  printf '%s 100\n' "$(date +%s)" > "${PISTATE:?}/cpu.samples"
+  printf '100\n' > "$C/cpu"
+  park_go st2
+  _adm_cpu_tail "$o" "$bg" r2
+  assert_clean "$o" 0
+}
+
+t_admission_recheck_r2b() { # re-check must not resample: cpu.lock is held by a live foreign holder and the gate closes during the starts.lock park; a resampling re-check hangs on cpu.lock while parked, a read-only one logs cpu and waits
+  local o="$C/o-r2b" bg="" hit=0 holder="" logged=0 faked=0 slotted=0
+  _adm_reset
+  printf '0\n' > "$C/cpu"
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/pst.hit" "${C:?}/park/pst.go"
+  park pst mkdir "*/starts.lock"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r2b.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait pst 15; then hit=1; fi
+  check "admission r2b: parked on starts.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  if [ "$hit" != 1 ]; then _adm_stop "$o" "$bg"; return 0; fi
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISTATE:?}"; mkdir "${PISTATE:?}/cpu.lock" && printf '%s\n' "$holder" > "${PISTATE:?}/cpu.lock/pid"
+  printf 'closed\n' > "${PISTATE:?}/cpu.gate"
+  printf '%s 100\n' "$(date +%s)" > "${PISTATE:?}/cpu.samples"
+  printf '100\n' > "$C/cpu"
+  park_go pst
+  if _adm_wait_line "$o.model" "cpu hold busy=" 15; then logged=1; fi
+  [ -e "$FAKELOG" ] && faked=1
+  _no_slots "$PISLOTS" || slotted=1
+  echo "     admission r2b: logged=$logged faked=$faked slotted=$slotted model=$(cat "$o.model" 2>/dev/null | tr '\n' '|') stderr=$(head -c 200 "$o.stderr" 2>/dev/null)"
+  check "admission r2b: cpu hold line logged while cpu.lock held (re-check did not hang)" '[ "$logged" = 1 ]' "$o"
+  check "admission r2b: no fake pi spawn while cpu.lock held" '[ "$faked" = 0 ]' "$o"
+  check "admission r2b: no slot taken while cpu.lock held" '[ "$slotted" = 0 ]' "$o"
+  rm -rf "${PISTATE:?}/cpu.lock"
+  kill -KILL "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  printf '0\n' > "$C/cpu"; rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  _adm_finish "$bg" 15
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  check "admission r2b: rc 0 after gate opens (re-check read cpu.gate, never sampled)" '[ "$_adm_rc" = 0 ]' "$o"
+  check "admission r2b: reason finished after gate opens" '[ "$(field "$o" reason)" = finished ]' "$o"
+  assert_clean "$o" 0
+}
+
+t_admission_recheck_r7() { # the starts-check re-validation (step 4): a stamp appears while parked on starts.lock, PISTARTS=1; no spawn, no new stamp, starts wait logged
+  local o="$C/o-r7" bg="" hit=0 logged=0 faked=0 before="" after=""
+  _adm_reset
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/st7.hit" "${C:?}/park/st7.go"
+  park st7 mkdir "*/starts.lock"
+  PISTARTS=1 PICPUSTEP=3600 PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r7.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait st7 15; then hit=1; fi
+  check "admission r7: parked on starts.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  if [ "$hit" != 1 ]; then _adm_stop "$o" "$bg"; return 0; fi
+  printf '%s\n' "$(date +%s)" > "${PISTATE:?}/starts"
+  before=$(awk 'END{print NR+0}' "${PISTATE:?}/starts" 2>/dev/null); case $before in ''|*[!0-9]*) before=0;; esac
+  park_go st7
+  if _adm_wait_line "$o.model" "starts wait max=1 per=3600s" 15; then logged=1; fi
+  [ -e "$FAKELOG" ] && faked=1
+  after=$(awk 'END{print NR+0}' "${PISTATE:?}/starts" 2>/dev/null); case $after in ''|*[!0-9]*) after=0;; esac
+  echo "     admission r7: logged=$logged faked=$faked starts_before=$before starts_after=$after model=$(cat "$o.model" 2>/dev/null | tr '\n' '|')"
+  check "admission r7: starts wait line logged (starts-check re-validation held it)" '[ "$logged" = 1 ]' "$o"
+  check "admission r7: no fake pi spawn while starts budget spent" '[ "$faked" = 0 ]' "$o"
+  check "admission r7: no new starts stamp from the held pass" '[ "$after" = "$before" ]' "$o"
+  check "admission r7: no slot taken while starts budget spent" '_no_slots "$PISLOTS"' "$o"
+  printf '0\n' > "$C/cpu"; rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  rm -f "${PISTATE:?}/starts"
+  _adm_finish "$bg" 15
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  check "admission r7: rc 0 after starts file cleared" '[ "$_adm_rc" = 0 ]' "$o"
+  check "admission r7: reason finished after starts file cleared" '[ "$(field "$o" reason)" = finished ]' "$o"
+  unset PISTARTS; export PISTARTS=50
+  assert_clean "$o" 0
+}
+t_admission_recheck_r4() { # PIHARDCAP=1: a pislot-style slot appears while parked on the starts.lock take; no spawn while it exists, rc 0 after it goes
+  local o="$C/o-r4" bg="" hit=0 holder="" logged=0 faked=0 existed=0 other=0
+  _adm_reset
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/st4.hit" "${C:?}/park/st4.go"
+  park st4 mkdir "*/starts.lock"
+  PIHARDCAP=1 PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r4.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait st4 15; then hit=1; fi
+  check "admission r4: parked on starts.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  sleep 60 >/dev/null 2>&1 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'otherpool\n' > "${PISLOTS:?}/s1/pool"
+  : > "$C/procalive.$holder"
+  park_go st4
+  if _adm_wait_line "$o.model" "hardcap wait cap=1 running=1" 15; then logged=1; fi
+  [ -e "$FAKELOG" ] && faked=1
+  [ -d "${PISLOTS:?}/s1" ] && existed=1
+  [ -d "${PISLOTS:?}/s2" ] && other=1
+  echo "     admission r4: logged=$logged faked=$faked existed=$existed other=$other model=$(cat "$o.model" 2>/dev/null | tr '\n' '|')"
+  check "admission r4: hardcap wait line logged while slot exists" '[ "$logged" = 1 ]' "$o"
+  check "admission r4: no fake pi spawn while hardcap slot exists" '[ "$faked" = 0 ]' "$o"
+  check "admission r4: seeded slot still there while shut" '[ "$existed" = 1 ]' "$o"
+  check "admission r4: no second slot taken while hardcap full" '[ "$other" = 0 ]' "$o"
+  rm -rf "${PISLOTS:?}/s1"
+  for _hc in $(/usr/bin/pgrep -P "$holder" 2>/dev/null); do kill -KILL "$_hc" 2>/dev/null; done; kill -KILL "$holder" 2>/dev/null; _wall_wait_bg "$holder" 3; wait "$holder" 2>/dev/null
+  rm -f "$C/procalive.$holder"
+  _adm_finish "$bg" 15
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  check "admission r4: rc 0 after seeded slot goes" '[ "$_adm_rc" = 0 ]' "$o"
+  check "admission r4: reason finished after seeded slot goes" '[ "$(field "$o" reason)" = finished ]' "$o"
+  unset PIHARDCAP
+  assert_clean "$o" 0
+}
+
+t_admission_recheck_r5() { # a hold beyond --max-hold seeded during the CPU wait gives exit 75 capacity-exhausted promptly, held_secs <= --max-hold
+  local o="$C/o-r5" bg="" hit=0 hs="" el=0 t0=0
+  _adm_reset
+  printf '100\n' > "$C/cpu"
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/sleep.parks"; rm -f "${C:?}/park/w.hit" "${C:?}/park/w.go"
+  park w sleep "1"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 60 >"$C/run-r5.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait w 15; then hit=1; fi
+  check "admission r5: parked in CPU wait sleep" '[ "$hit" = 1 ]' "$o"
+  t0=$SECONDS
+  _adm_seed_hold 600
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  printf '0\n' > "$C/cpu"
+  park_go w
+  _adm_finish "$bg" 15
+  el=$((SECONDS-t0))
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  hs=$(field "$o" held_secs)
+  echo "     admission r5: rc=$_adm_rc elapsed=${el}s held_secs=$hs model=$(cat "$o.model" 2>/dev/null | tr '\n' '|')"
+  check "admission r5: exit 75 capacity-exhausted" '[ "$_adm_rc" = 75 ] && [ "$(field "$o" reason)" = capacity-exhausted ]' "$o"
+  check "admission r5: prompt (under 15 s)" '[ "$el" -lt 15 ]' "$o"
+  check "admission r5: held_secs within --max-hold 60" 'case $hs in ""|*[!0-9-]*) false;; *) [ "$hs" -le 60 ];; esac' "$o"
+  check "admission r5: no fake pi spawned" '[ ! -e "$FAKELOG" ]' "$o"
+  check "admission r5: no slot left" '_no_slots "$PISLOTS"' "$o"
+  rm -f "${PIHOLDS:?}/codex_m1"
+  assert_clean "$o" 75
+}
+
+t_admission_recheck_r6() { # a failed re-check (cpu closed) leaves no new line in PISTATE/starts
+  local o="$C/o-r6" bg="" hit=0 before="" after="" logged=0
+  _adm_reset
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mkdir.parks"; rm -f "${C:?}/park/st6.hit" "${C:?}/park/st6.go"
+  park st6 mkdir "*/starts.lock"
+  PATH=$(park_path) runp --out "$o" --prompt finish --hold-on nowhere --hold 1 --max-hold 3600 >"$C/run-r6.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait st6 15; then hit=1; fi
+  check "admission r6: parked on starts.lock mkdir" '[ "$hit" = 1 ]' "$o"
+  if [ "$hit" != 1 ]; then _adm_stop "$o" "$bg"; return 0; fi
+  printf 'closed\n' > "${PISTATE:?}/cpu.gate"
+  printf '%s 100\n' "$(date +%s)" > "${PISTATE:?}/cpu.samples"
+  printf '100\n' > "$C/cpu"
+  before=$(awk 'END{print NR+0}' "${PISTATE:?}/starts" 2>/dev/null); case $before in ''|*[!0-9]*) before=0;; esac
+  park_go st6
+  if _adm_wait_line "$o.model" "cpu hold busy=" 15; then logged=1; fi
+  after=$(awk 'END{print NR+0}' "${PISTATE:?}/starts" 2>/dev/null); case $after in ''|*[!0-9]*) after=0;; esac
+  echo "     admission r6: logged=$logged starts_before=$before starts_after=$after model=$(cat "$o.model" 2>/dev/null | tr '\n' '|')"
+  check "admission r6: cpu hold line logged (failed re-check happened)" '[ "$logged" = 1 ]' "$o"
+  check "admission r6: no new starts stamp after failed re-check" '[ "$after" = "$before" ]' "$o"
+  printf '0\n' > "$C/cpu"; rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate"
+  _adm_finish "$bg" 15
+  if [ "$_adm_rc" = 999 ]; then _adm_stop "$o" "$bg"; fi
+  check "admission r6: rc 0 after gate opens" '[ "$_adm_rc" = 0 ]' "$o"
+  check "admission r6: reason finished after gate opens" '[ "$(field "$o" reason)" = finished ]' "$o"
+  assert_clean "$o" 0
+}
+
+t_doc_admission_recheck() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hline rline
+  [ -f "$readme" ] || { check "doc recheck: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc recheck: pirun.sh exists" 'false' ""; return; }
+  hline=$(grep -F 'Before every try a run waits out its pool' "$pirun" 2>/dev/null | head -n 1); [ -n "${hline:-}" ] || hline=""
+  rline=$(grep -F 'Before every try a run waits out its pool' "$readme" 2>/dev/null | head -n 1); [ -n "${rline:-}" ] || rline=""
+  echo "     doc recheck: header line=[$hline]"
+  echo "     doc recheck: readme line=[$rline]"
+  check "doc recheck: header says hold and gates re-checked when slot taken" 'printf "%s" "$hline" | grep -qF "re-checked when the slot is taken"' ""
+  check "doc recheck: README says hold and gates re-checked when slot taken" 'printf "%s" "$rline" | grep -qF "re-checked when the slot is taken"' ""
+  check "doc recheck: header keeps before-every-try waits out hold" 'printf "%s" "$hline" | grep -qF "Before every try a run waits out its pool'"'"'s hold"' ""
+  check "doc recheck: README keeps before-every-try waits out hold" 'printf "%s" "$rline" | grep -qF "Before every try a run waits out its pool'"'"'s hold"' ""
+  return 0
+}
+
+t_doc_hardcap_capped_only() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh rpara hline rline bt
+  bt='`'
+  [ -f "$readme" ] || { check "doc hardcap capped: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc hardcap capped: pirun.sh exists" 'false' ""; return; }
+  hline=$(sed -n '1,110p' "$pirun" | grep -F 'PIHARDCAP, if set, is a hard cap on all live slots in PISLOTS, checked under one Mac-wide lock.' | head -n 1); [ -n "${hline:-}" ] || hline=""
+  rpara=$(grep -F '`pislot.sh` interop:' "$readme" 2>/dev/null | head -n 1); [ -n "${rpara:-}" ] || rpara=""
+  rline=$(grep -F 'it limits all live slots in' "$readme" 2>/dev/null | head -n 1); [ -n "${rline:-}" ] || rline=""
+  echo "     doc hardcap capped: header line=[$hline]"
+  echo "     doc hardcap capped: pislot para=[$rpara]"
+  echo "     doc hardcap capped: readme line=[$rline]"
+  check "doc hardcap capped: header says lock only by PIHARDCAP runs, cap holds only among capped runs" 'printf "%s" "$hline" | grep -qF "taken only by runs that set PIHARDCAP, so the cap holds only among capped runs"' ""
+  check "doc hardcap capped: README pislot para says pislot.sh ignores the cap and its lock" 'printf "%s" "$rpara" | grep -qF "ignores the cap and its lock"' ""
+  check "doc hardcap capped: README says lock only by PIHARDCAP runs, cap holds only among capped runs" 'printf "%s" "$rline" | grep -qF "taken only by runs that set PIHARDCAP, so the cap holds only among capped runs"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
