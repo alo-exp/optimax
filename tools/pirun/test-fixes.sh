@@ -1224,6 +1224,7 @@ PYEOF
   check "term during report once: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
   check "term during report once: reason killed signal TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
   check "term during report once: report holds done" 'grep -q "^done$" "$C/out.report.md" 2>/dev/null' "$C/out"
+  check "term during report once: report_error empty on success" '[ -z "$(field $C/out report_error)" ]' "$C/out"
   if [ "$nlines" != 1 ]; then echo "     runs file:"; cat "$C/runs" 2>/dev/null; fi
 }
 
@@ -8457,6 +8458,118 @@ PYEOF1B
   check "empty main: main events file present and empty" '[ -e "$out.events.jsonl" ] && [ ! -s "$out.events.jsonl" ]' "$out"
   check "empty main: archived try1 kept" '[ -f "$out.try1.events.jsonl" ] && grep -q "503: overloaded" "$out.try1.events.jsonl"' "$out"
   check "empty main: extract ran on empty main (report 0 events)" '[ -e "$C/lf1b/extract.ran" ] && grep -q "extract ran 0" "$out.report.md" 2>/dev/null' "$out"
+  return 0
+}
+
+t_signal_timing_term_after_report_timeout_keeps_report_error() {
+  local bg ppid rc i nlines repcontent
+  # r8-3 cycle 1 (emxa/F-P1-2): TERM during a --report extract that
+  # outlives PIREPORTTO. The first ending pass times the extract out,
+  # keeps the partial report and writes ended with report_error; TERM
+  # is trapped after that pass returns but before DONE=1, so onsig
+  # runs finish() again with no extract. The final record must keep
+  # report_error (reason killed, TERM, 143) and the partial
+  # report.md; today the second pass rewrites .stop without it.
+  cat > "$C/slow.py" <<PYEOF
+import os, sys, time
+with open("$C/runs", "a") as f: f.write("run\n")
+sys.stdout.write("partial\n")
+sys.stdout.flush()
+open("$C/rep.started", "w").write("started\n")
+_n = 0
+while not os.path.exists("$C/termsent") and _n < 600:
+    time.sleep(0.05); _n += 1
+time.sleep(60)
+PYEOF
+  PIREPORTTO=5 runp --report "$C/slow.py" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/rep.started" ]; do sleep 0.2; i=$((i+1)); done
+  ppid=
+  i=0
+  while [ $i -lt 100 ]; do
+    ppid=$(field $C/out pid)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    ppid=$(cat "$C/out.lock/pid" 2>/dev/null)
+    [ -n "$ppid" ] && [ "$ppid" != 0 ] && break
+    sleep 0.2; i=$((i+1))
+  done
+  [ -n "$ppid" ] && kill -TERM "$ppid" 2>/dev/null
+  : > "$C/termsent"
+  i=0
+  while [ $i -lt 150 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+  if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+  wait "$bg" 2>/dev/null; rc=$?
+  i=0
+  while [ $i -lt 100 ] && [ ! -e "$C/out.exit" ]; do sleep 0.2; i=$((i+1)); done
+  nlines=0; [ -f "$C/runs" ] && nlines=$(wc -l < "$C/runs" | tr -d ' ')
+  repcontent=$(cat "$C/out.report.md" 2>/dev/null)
+  echo "     term after report timeout: rc=$rc ppid=$ppid exit=$(cat $C/out.exit 2>/dev/null) stop=$(cat $C/out.stop 2>/dev/null) report=[$repcontent] runs=$nlines"
+  bg_record "$bg"
+  bg_record "$ppid"
+  check "term after report timeout: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+  check "term after report timeout: .exit 143" '[ "$(cat $C/out.exit 2>/dev/null)" = 143 ]' "$C/out"
+  check "term after report timeout: reason killed signal TERM exit 143" '[ "$(field $C/out reason)" = killed ] && [ "$(field $C/out signal)" = TERM ] && [ "$(field $C/out exit)" = 143 ]' "$C/out"
+  check "term after report timeout: report_error starts with extract timed out" 'field $C/out report_error | grep -q "^extract timed out"' "$C/out"
+  check "term after report timeout: report holds exactly partial" '[ "$repcontent" = "partial" ]' "$C/out"
+  check "term after report timeout: extract ran exactly once" '[ "$nlines" = 1 ]' "$C/out"
+  return 0
+}
+
+t_report_error_carry_no_extract_only() {
+  local o="$C/out" ours="" other="" dead="" pyt="" ex="$C/good.py" rerr=""
+  # r8-3 cycle 2 (counter-row): the carry fires only when this pass has
+  # no extract. Rows on the embedded program: (a) no extract + own ended
+  # record with report_error -> carried; (b) no extract + own ended
+  # record with no report_error -> none; (c) no extract + other-pid
+  # record with report_error -> none; (d) with extract -> the extract
+  # result wins (good extract clears nothing into the record).
+  # Rows (b)-(d) kill an unconditional carry.
+  mkdir -p "${C:?}"
+  cat > "$ex" <<PYEOF
+print("good")
+PYEOF
+  pyt=$(_py_text)
+  check "carry rows: embedded program extracted" '[ -n "$pyt" ]' ""
+  sleep 30 & ours=$!
+  bg_record "$ours"
+  sleep 30 & other=$!
+  bg_record "$other"
+  sleep 30 & dead=$!
+  bg_record "$dead"
+  trap - EXIT; kill "$dead" 2>/dev/null; wait "$dead" 2>/dev/null; trap cleanup EXIT
+  printf '{"state": "ended", "pid": %s, "started": "t0", "ended": "t1", "exit": 0, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0, "report_error": "extract timed out after 5s"}\n' "$ours" > "$C/seed.json"
+  printf '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}\n' > "$C/out.events.jsonl"
+  _carry_row() {
+    local _label=$1 _seed=$2 _x=$3 _want=$4
+    rm -rf "${o:?}.lock"; mkdir "${o:?}.lock"; printf '%s\n' "$ours" > "${o:?}.lock/pid"
+    printf '%s\n' "$_seed" > "${o:?}.stop"
+    rm -f "${o:?}.exit" "${o:?}.report.md"
+    python3 -I -B -c "$pyt" ending "$o" "$ours" t0 143 killed TERM 1 0 0 "$_x" 0 >/dev/null 2>&1
+    rerr=$(field "$o" report_error 2>/dev/null)
+    echo "     carry row $_label: report_error=[$rerr] stop=$(cat ${o:?}.stop 2>/dev/null)"
+    check "carry row $_label: report_error is [$_want]" '[ "$rerr" = "$_want" ]' "$o"
+  }
+  _seed_own_err=$(cat "$C/seed.json")
+  _seed_own_clean=$(printf '{"state": "ended", "pid": %s, "started": "t0", "ended": "t1", "exit": 0, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0}\n' "$ours")
+  _seed_other_err=$(printf '{"state": "ended", "pid": %s, "started": "t0", "ended": "t1", "exit": 0, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0, "report_error": "extract timed out after 5s"}\n' "$other")
+  _carry_row "own-err-noextract" "$_seed_own_err" "" "extract timed out after 5s"
+  _carry_row "own-clean-noextract" "$_seed_own_clean" "" ""
+  _carry_row "other-err-noextract" "$_seed_other_err" "" ""
+  _carry_row "own-err-withextract" "$_seed_own_err" "$ex" ""
+  kill "$ours" 2>/dev/null; wait "$ours" 2>/dev/null; kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; :
+  return 0
+}
+
+t_doc_report_error_partial_report() {
+  # r8-3 cycle 3 (doc pin, must fail before the doc change): with
+  # report_error, report.md holds what the extract printed before it
+  # stopped. Pinned on the report_error field text near the fields list.
+  local readme=$HERE/README.md
+  [ -f "$readme" ] || { check "doc report_error partial: readme exists" 'false' ""; return; }
+  check "doc report_error partial: with report_error report.md holds what the extract printed" 'grep -qE "With .report_error., .report\\.md. holds what the extract printed" "$readme"' ""
+  check "doc report_error partial: before it stopped wording" 'grep -qE "before it stopped" "$readme"' ""
   return 0
 }
 
