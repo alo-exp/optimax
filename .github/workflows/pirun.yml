@@ -77,3 +77,41 @@ jobs:
           path: pirun-kept-cases/
           retention-days: 1
           if-no-files-found: ignore
+  mutants:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        timeout-minutes: 10
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Preflight tools
+        timeout-minutes: 10
+        env:
+          PIRUN_KEEP: ${{ github.workspace }}/pirun-kept-cases
+        run: |
+          sw_vers
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+          if command -v timeout >/dev/null 2>&1; then
+            :
+          else
+            brew install coreutils
+            echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+            export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          fi
+          command -v timeout
+          command -v sandbox-exec
+          command -v python3
+          v=$(date +%s.%N)
+          case $v in *[!0-9.]*|'') echo "date +%s.%N not numeric: $v" >&2; exit 1;; esac
+          case $v in *.*) :;; *) echo "date +%s.%N missing dot: $v" >&2; exit 1;; esac
+          echo "date +%s.%N=$v"
+      - name: Run full mutant gate
+        timeout-minutes: 30
+        run: |
+          set -- tools/pirun/tdd/mutants/*.patch
+          echo "mutant patches: $#"
+          [ "$#" -ge 64 ] || { echo "want at least 64 mutant patches, got $#" >&2; exit 1; }
+          tools/pirun/tdd/mutant-gate.sh "$@"
