@@ -337,5 +337,69 @@ check "mutant gate trap: TERMed gate exits with the signal status (143)" '[ "$pr
 [ "$pk_pid_dead" = 1 ] || kill -KILL "$pk_pid" 2>/dev/null
 case $pk_dir in /private/tmp/fx-mutant-gate.*) [ -d "$pk_dir" ] && rm -rf "${pk_dir:?}";; esac
 kill_decoys
+
+# --- F: every shipped mutant applies cleanly to this tree (r6-14) ---
+# For each tools/pirun/tdd/mutants/*.patch, copy tools/pirun to a fresh dir
+# under ROOT (this test's mktemp dir), remove tdd/mutants from the copy (as
+# the gate does), and apply the patch exactly as mutant-gate.sh does:
+# `patch --batch -p3 --dry-run` must exit 0, then a real
+# `patch --batch -p3 --verbose` must exit 0 with no fuzz line in its log
+# and no .rej file anywhere in the copy. A patch with no "# killer:" header
+# is also a failure (the gate calls that BADPATCH). The case prints the
+# name of every patch that does not apply cleanly, and how many it checked.
+# It runs no test/killer, never touches the checkout, and only deletes
+# paths under ROOT.
+applylog="${ROOT:?}/apply-all.log"
+: > "${applylog:?}"
+applyfail=""
+applycount=0
+applywork="${ROOT:?}/apply-work"
+printf '%s\n' "checked=0" > "${ROOT:?}/applycount.out"
+for apatch in "${HERE:?}/tdd/mutants/"*.patch; do
+  [ -f "${apatch:?}" ] || continue
+  abase=$(basename "${apatch:?}")
+  applycount=$((applycount+1))
+  aok=1; areason=""
+  if ! grep -q '^# killer:' "${apatch:?}" 2>/dev/null; then aok=0; areason="no killer header"; fi
+  if [ "$aok" = 1 ]; then
+    case "${applywork:?}" in /private/tmp/fx-r5a-mutants.*) rm -rf "${applywork:?}";; *) aok=0; areason="bad work dir";; esac
+  fi
+  if [ "$aok" = 1 ]; then
+    mkdir -p "${applywork:?}" || { aok=0; areason="mkdir failed"; }
+  fi
+  if [ "$aok" = 1 ]; then
+    cp -R "${HERE:?}/." "${applywork:?}/" 2>/dev/null || { aok=0; areason="copy failed"; }
+  fi
+  if [ "$aok" = 1 ]; then
+    case "${applywork:?}" in /private/tmp/fx-r5a-mutants.*) rm -rf "${applywork:?}/tdd/mutants";; *) aok=0; areason="bad work dir (mutants rm)";; esac
+  fi
+  if [ "$aok" = 1 ]; then
+    ( cd "${applywork:?}" && perl -e 'alarm 20; exec @ARGV' patch --batch -p3 --dry-run < "${apatch:?}" ) >"${ROOT:?}/apply-dry.log" 2>&1 || { aok=0; areason="dry-run patch failed"; }
+  fi
+  if [ "$aok" = 1 ]; then
+    ( cd "${applywork:?}" && perl -e 'alarm 20; exec @ARGV' patch --batch -p3 --verbose < "${apatch:?}" ) >"${ROOT:?}/apply-patch.log" 2>&1; arc=$?
+    arej=$(find "${applywork:?}" -name '*.rej' -print 2>/dev/null | head -1)
+    if [ "$arc" != 0 ] || [ -n "$arej" ]; then aok=0; areason="patch failed or .rej present";
+    elif grep -q 'fuzz' "${ROOT:?}/apply-patch.log" 2>/dev/null; then aok=0; areason="patch applied with fuzz"; fi
+  fi
+  if [ "$aok" = 1 ]; then
+    printf 'ok applies %s\n' "$abase" >> "${applylog:?}"
+  else
+    printf 'BADPATCH %s %s\n' "$abase" "$areason" >> "${applylog:?}"
+    applyfail="${applyfail} ${abase:?}"
+  fi
+  printf 'checked=%s\n' "$applycount" > "${ROOT:?}/applycount.out"
+done
+case "${applywork:?}" in /private/tmp/fx-r5a-mutants.*) rm -rf "${applywork:?}";; esac
+echo "     shipped-mutants: $(cat "${ROOT:?}/applycount.out" 2>/dev/null) bad=${applyfail}"
+check "every shipped mutant applies cleanly to this tree" '[ -z "$applyfail" ] && [ "$applycount" -gt 0 ]'
+check "shipped-mutants case checked at least one patch (not vacuous)" '[ "$applycount" -gt 0 ]'
+# The failure above must name every unappliable patch; keep those names in
+# the test output even when the case fails.
+if [ -n "$applyfail" ]; then echo "     unappliable shipped mutants:${applyfail}"; fi
+if [ -s "${applylog:?}" ]; then grep '^BADPATCH ' "${applylog:?}" | sed 's/^/     /' || true; fi
+printf '     shipped-mutants checked=%s ls-count=%s\n' "$applycount" "$(ls "${HERE:?}/tdd/mutants/"*.patch 2>/dev/null | wc -l | tr -d ' ')"
+check "shipped-mutants count equals ls of mutants dir" '[ "$applycount" = "$(ls "${HERE:?}/tdd/mutants/"*.patch 2>/dev/null | wc -l | tr -d " ")" ]'
+
 echo "pass=$pass fail=$fail"
 [ $fail = 0 ]
