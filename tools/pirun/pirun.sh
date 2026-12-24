@@ -175,21 +175,44 @@ def put(path, text):
     except OSError:
         try: os.remove(path + ".tmp")
         except OSError: pass
+def _ascii_digits(s):
+    return len(s) > 0 and all("0" <= c <= "9" for c in s)
+def _own_names(p):
+    # Exact listdir matcher for the own try-events and report-tmp
+    # files: one listing of dirname(p), kept only when the name is exactly
+    # basename(p)+".try"+<ASCII digits>+".events.jsonl" or exactly
+    # basename(p)+".report.md."+<ASCII digits>+".tmp". No globbing on a user
+    # path, so hostile prefixes cannot match other paths and sibling
+    # prefixes (o.try1.x, o.report.md) never match. Returns (tries, tmps):
+    # lists of (k, path) for tries and paths for report tmps.
+    d = os.path.dirname(p) or "."
+    b = os.path.basename(p)
+    tries = []; tmps = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return tries, tmps
+    _tb = b + ".try"; _te = ".events.jsonl"
+    _rb = b + ".report.md."; _re = ".tmp"
+    for name in names:
+        if name.startswith(_tb) and name.endswith(_te):
+            mid = name[len(_tb):-len(_te)]
+            if _ascii_digits(mid):
+                try: tries.append((int(mid), os.path.join(d, name)))
+                except ValueError: pass
+        elif name.startswith(_rb) and name.endswith(_re):
+            mid = name[len(_rb):-len(_re)]
+            if _ascii_digits(mid):
+                tmps.append(os.path.join(d, name))
+    return tries, tmps
 def events_file(p):
     main = p + ".events.jsonl"
     try:
         if os.path.getsize(main) > 0: return main
     except OSError: pass
     best = None; bestk = -1
-    d = os.path.dirname(p) or "."
-    base = os.path.basename(p) + ".try"
-    try:
-        for name in os.listdir(d):
-            if name.startswith(base) and name.endswith(".events.jsonl"):
-                mid = name[len(base):-len(".events.jsonl")]
-                if mid.isdigit() and int(mid) > bestk:
-                    bestk = int(mid); best = os.path.join(d, name)
-    except OSError: pass
+    for k, path in _own_names(p)[0]:
+        if k > bestk: bestk = k; best = path
     return best if best is not None else main
 def scan(p):
     last_event = last_stop = final_error = None
@@ -358,8 +381,8 @@ def _clear_run(p):
     # taking the lock can never leave a stale .exit/.stop behind: either the
     # clear has happened and the watcher is live, or the shell has not taken
     # the lock yet and the old records still belong to the old run.
-    import glob as _glob
-    for _path in [p + ".exit", p + ".stop", p + ".report.md", p + ".events.jsonl", p + ".stderr", p + ".child"] + _glob.glob(p + ".report.md.*.tmp") + _glob.glob(p + ".try*.events.jsonl"):
+    _tries, _tmps = _own_names(p)
+    for _path in [p + ".exit", p + ".stop", p + ".report.md", p + ".events.jsonl", p + ".stderr", p + ".child"] + _tmps + [_p for _k, _p in _tries]:
         try: os.remove(_path)
         except OSError: pass
 def _read_pid(path):
