@@ -1,0 +1,18 @@
+# killer: t_heavy_cmds_list
+--- a/tools/pirun/piheavy.sh
++++ b/tools/pirun/piheavy.sh
+@@ -71,12 +71,8 @@
+   '') case $line in
+         *python3*-m\ unittest*|*pytest*|*"npm test"*|*"go test"*|*"cargo test"*) heavy=1;;
+       esac;;
+-  *) _list=$(printf '%s' "$PIHEAVYCMDS" | tr ',' '\n'; printf '\n')
+-     while IFS= read -r _p || [ -n "$_p" ]; do
+-       _p=$(printf '%s' "$_p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+-       [ -n "$_p" ] || continue
+-       case $line in *"$_p"*) heavy=1;; esac
+-     done <<< "$_list";;
++  *) set -f; _list=$(printf '%s' "$PIHEAVYCMDS" | tr ',' '\n'; printf '\n'); set +f
++     for _p in $_list; do [ -n "$_p" ] || continue; case $line in *"$_p"*) heavy=1;; esac; done;; # MUTANT r6-13: pathname expansion of phrases
+ esac
+ [ "$heavy" = 1 ] || { if [ -n "$PIHEAVYREAL" ] && [ "$1" = python3 ]; then exec_or_exit "$PIHEAVYREAL" "${@:2}"; fi; exec_or_exit "$@"; }
+ [ "${PIHEAVY:-1}" != 0 ] || exec_or_exit "$@"

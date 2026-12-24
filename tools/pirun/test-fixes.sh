@@ -8023,6 +8023,122 @@ t_doc_gate_wait_lines() {
   return 0
 }
 
+
+t_heavy_cmds_list() {
+  # r6-13 cycle 1+2 (ehia/F-P1-2, accepted S3): PIHEAVYCMDS is a list of
+  # phrases separated by commas or newlines; spaces inside a phrase are
+  # part of it. The old unquoted loop split a phrase into words, so
+  # PIHEAVYCMDS='python3 -m unittest' also made the light command
+  # `python3 -c pass` heavy (it queued on the held slot and exited 75).
+  # Killed by r6-13-heavycmds-split.patch (restores word splitting) and
+  # r6-13-heavycmds-glob.patch (re-enables pathname expansion; that patch
+  # also restores word splitting). The one-word list keeps working.
+  # c2glob pins only that a '*' phrase is literal in a cwd holding files;
+  # by itself it does not detect pathname expansion (known gap, not fixed
+  # in r6-13b).
+  # r6-13b hermetic: every shim call has $C/fakebin first on PATH (fake npm
+  # and go, each recording "ran <name>" in $C/heavy.ran), so a light command
+  # that is not python3 execs a fake and never the real binary (the r6-13
+  # review found c2light running the real npm). python3 keeps PIHEAVYREAL.
+  local shim="$HERE/piheavy.sh" holder bg rc label log _fk
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"
+  mkdir -p "${C:?}/fakebin"
+  for _fk in npm go; do
+    cat > "${C:?}/fakebin/$_fk" <<EOSH2
+#!/bin/bash
+echo ran $_fk >> "$C/heavy.ran"
+exit 0
+EOSH2
+    chmod +x "${C:?}/fakebin/$_fk"
+  done
+  # the light command needs a real binary: PIHEAVYREAL is used for python3
+  # when light (and for the heavy command's slot run below)
+  sleep 60 &
+  holder=$!
+  bg_record "$holder"
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+  for label in c1light c1heavy c2npmtest c2gotest c2light c2glob c2oneword c2empty; do
+    log="$C/heavy-$label.log"
+    rm -f "$C/heavy.ran"
+    mkdir -p "${PIHEAVYDIR:?}/h1"
+    printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+    case $label in
+      c1light)  PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='python3 -m unittest' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -c pass >"$log" 2>&1 & ;;
+      c1heavy)  PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='python3 -m unittest' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest x >"$log" 2>&1 & ;;
+      c2npmtest) PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='npm test, go test' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" npm test >"$log" 2>&1 & ;;
+      c2gotest) PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='npm test, go test' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" go test ./... >"$log" 2>&1 & ;;
+      c2light)  PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='npm test, go test' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" npm install >"$log" 2>&1 & ;;
+      c2glob)   ( cd "$C" && PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='*' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -c pass >"$log" 2>&1 ) & ;;
+      c2oneword) PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS='pytest' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m pytest -q >"$log" 2>&1 & ;;
+      c2empty)  PATH="$C/fakebin:$PATH" PIHEAVY=1 PIHEAVYCMDS=' , , ' PIHEAVYWAIT=2 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$log" 2>&1 & ;;
+    esac
+    bg=$!
+    bg_record "$bg"
+    if _wait_bg "$bg" 75; then wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+    echo "     heavycmds $label: rc=$rc ran=$( [ -e "$C/heavy.ran" ] && echo yes || echo no) logtail=$(tail -1 "$log" 2>/dev/null)"
+    case $label in
+      c1light)
+        check "heavycmds phrase: python3 -c pass is light under 'python3 -m unittest' (rc 0, not 75)" '[ "$rc" = 0 ]' ""
+        check "heavycmds phrase: light command ran the fake" '[ -e "$C/heavy.ran" ]' ""
+        ;;
+      c1heavy)
+        check "heavycmds phrase: python3 -m unittest x still heavy (exit 75 under held slot)" '[ "$rc" = 75 ]' ""
+        check "heavycmds phrase: heavy command did not run while queued" '[ ! -e "$C/heavy.ran" ]' ""
+        ;;
+      c2npmtest)
+        check "heavycmds comma: 'npm test,' phrase is heavy (exit 75)" '[ "$rc" = 75 ]' ""
+        check "heavycmds comma: npm test did not run while queued" '[ ! -e "$C/heavy.ran" ]' ""
+        ;;
+      c2gotest)
+        check "heavycmds comma: ' go test' phrase is heavy after trim (exit 75)" '[ "$rc" = 75 ]' ""
+        check "heavycmds comma: go test did not run while queued" '[ ! -e "$C/heavy.ran" ]' ""
+        ;;
+      c2light)
+        check "heavycmds comma: npm install is light (rc 0)" '[ "$rc" = 0 ]' ""
+        check "heavycmds comma: npm install ran the fake npm" 'grep -qx "ran npm" "$C/heavy.ran" 2>/dev/null' ""
+        ;;
+      c2glob)
+        check "heavycmds glob: '*' pattern does not expand to cwd names (light rc 0, not 75)" '[ "$rc" = 0 ]' ""
+        check "heavycmds glob: light command ran the fake" '[ -e "$C/heavy.ran" ]' ""
+        ;;
+      c2oneword)
+        check "heavycmds one-word: PIHEAVYCMDS=pytest still heavy (exit 75)" '[ "$rc" = 75 ]' ""
+        check "heavycmds one-word: python3 -m pytest did not run while queued" '[ ! -e "$C/heavy.ran" ]' ""
+        ;;
+      c2empty)
+        check "heavycmds empty-list: only-empty phrases match nothing, not the defaults (rc 0)" '[ "$rc" = 0 ]' ""
+        check "heavycmds empty-list: command ran the fake" '[ -e "$C/heavy.ran" ]' ""
+        ;;
+    esac
+  done
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  rm -rf "${PIHEAVYDIR:?}/h1"
+}
+
+t_doc_heavycmds_phrases() {
+  # r6-13 cycle 3 (docs): piheavy.sh header and README say PIHEAVYCMDS is
+  # phrases separated by commas or newlines, spaces stay inside a phrase,
+  # and a list of only empty phrases matches nothing (no default fallback).
+  # Killed by r6-13-heavycmds-doc.patch (drops the separator sentence
+  # from README).
+  local readme=$HERE/README.md heavy=$HERE/piheavy.sh hdr sec
+  hdr=$(sed -n '1,30p' "${heavy:?}" | sed 's/^# //' | tr '\n' ' ')
+  sec=$(awk '/^## PATH shim and `piheavy\.sh`/{f=1} /^## Environment/{f=0} f' "${readme:?}")
+  check "doc heavycmds: header names commas or newlines as separators" 'printf "%s" "$hdr" | grep -qiE "separat(ed)? by (commas|newlines)|commas or newlines|comma or newline"' ""
+  check "doc heavycmds: header says spaces stay inside a phrase" 'printf "%s" "$hdr" | grep -qiE "spaces (stay|inside)|spaces inside a phrase|space.{0,20}part of the phrase"' ""
+  check "doc heavycmds: header states empty-list rule (matches nothing, no defaults)" 'printf "%s" "$hdr" | grep -qiE "empty phrases?[^.]*matches nothing|only empty[^.]*nothing|matches nothing[^.]*default|no default[^.]*empty"' ""
+  check "doc heavycmds: README names commas or newlines as separators" 'printf "%s" "$sec" | grep -qiE "separat(ed)? by (commas|newlines)|commas or newlines|comma or newline"' ""
+  check "doc heavycmds: README says spaces stay inside a phrase" 'printf "%s" "$sec" | grep -qiE "spaces (stay|inside)|spaces inside a phrase|space.{0,20}part of the phrase"' ""
+  check "doc heavycmds: README states empty-list rule (matches nothing, no defaults)" 'printf "%s" "$sec" | grep -qiE "empty phrases?[^.]*matches nothing|only empty[^.]*nothing|matches nothing[^.]*default|no default[^.]*empty"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
