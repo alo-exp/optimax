@@ -378,7 +378,7 @@ def ended(p, pid, started, rc, reason, sig, tries, holds=0, held=0, report_error
             fe = fe[:300] or fe
         except OSError: fe = None
     if reason == "auto":
-        reason = {"length": "cut-off-length", "aborted": "cut-off-aborted", "error": "model-error"}.get(ls, "finished")
+        reason = {"length": "cut-off-length", "aborted": "cut-off-aborted", "error": "model-error"}.get(ls, "finished" if int(rc) == 0 else "error")
     recd = dict(state="ended", pid=int(pid), started=started, ended=now(), exit=int(rc),
         reason=reason, signal=sig or None, tries=int(tries), holds=int(holds or 0), held_secs=int(held or 0),
         last_event=le, last_stop_reason=ls, final_error=fe)
@@ -1216,9 +1216,9 @@ done
 [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ] && rm -f "$POOLFILE" 2>/dev/null   # a success clears the pool hold
 case $rc in
   0) finish 0 auto "";;
-  124) if [ "$TIMEDOUT" = 1 ]; then finish 124 timeout ""; else finish 124 error ""; fi;;
-  65|71|125|126|127) if [ ! -s "$OUT.events.jsonl" ]; then finish $rc launch-failed ""; else finish $rc error ""; fi;;
+  124) if [ "$TIMEDOUT" = 1 ]; then finish 124 timeout ""; else finish 124 auto ""; fi;;
+  65|71|125|126|127) if [ ! -s "$OUT.events.jsonl" ]; then finish $rc launch-failed ""; else finish $rc auto ""; fi;;
   137) if [ "$TIMEDOUT" = 1 ]; then finish 137 timeout ""; else finish 137 killed KILL; fi;;
-  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z0-9]*) finish $rc error "";; *) finish $rc killed "$_sig";; esac;;
+  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z0-9]*) finish $rc auto "";; *) finish $rc killed "$_sig";; esac;;
 esac
 exit $rc

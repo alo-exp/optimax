@@ -1,6 +1,11 @@
 # killer: t_exit_usr_signals_killed
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -685,1 +685,1 @@
--  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z0-9]*) finish $rc error "";; *) finish $rc killed "$_sig";; esac;;
-+  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z]*) finish $rc error "";; *) finish $rc killed "$_sig";; esac;;
+@@ -1219,6 +1219,6 @@
+   124) if [ "$TIMEDOUT" = 1 ]; then finish 124 timeout ""; else finish 124 auto ""; fi;;
+   65|71|125|126|127) if [ ! -s "$OUT.events.jsonl" ]; then finish $rc launch-failed ""; else finish $rc auto ""; fi;;
+   137) if [ "$TIMEDOUT" = 1 ]; then finish 137 timeout ""; else finish 137 killed KILL; fi;;
+-  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z0-9]*) finish $rc auto "";; *) finish $rc killed "$_sig";; esac;;
++  *) _sig=""; if [ $rc -ge 129 ] && [ $rc -le 159 ]; then _sig=$(kill -l $((rc-128)) 2>/dev/null); fi; case $_sig in ''|*[!A-Z]*) finish $rc auto "";; *) finish $rc killed "$_sig";; esac;;
+ esac
+ exit $rc

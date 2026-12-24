@@ -1,0 +1,13 @@
+# killer: t_reason_stop_map_nonzero_exit
+# killer: t_reason_stop_map_off_bound_124_and_65
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -378,7 +378,7 @@
+             fe = fe[:300] or fe
+         except OSError: fe = None
+     if reason == "auto":
+-        reason = {"length": "cut-off-length", "aborted": "cut-off-aborted", "error": "model-error"}.get(ls, "finished" if int(rc) == 0 else "error")
++        reason = {"length": "cut-off-length", "aborted": "cut-off-aborted", "error": "model-error"}.get(ls, "finished") if int(rc) == 0 else "error"
+     recd = dict(state="ended", pid=int(pid), started=started, ended=now(), exit=int(rc),
+         reason=reason, signal=sig or None, tries=int(tries), holds=int(holds or 0), held_secs=int(held or 0),
+         last_event=le, last_stop_reason=ls, final_error=fe)
