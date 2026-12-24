@@ -1,0 +1,12 @@
+# killer: t_gate_wait_lines_once_per_reason
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -966,7 +966,7 @@
+     if [ -n "$gate_reason" ] && [ "$gate_reason" != "$gate_lastlog" ]; then
+       case $gate_reason in
+         pool) echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model";;
+-        hardcap) echo "hardcap wait cap=$PIHARDCAP running=$tot $(now)" >> "$OUT.model";;
++        hardcap) : ;;
+         starts) echo "starts wait max=$PISTARTS per=${PICPUSTEP}s $(now)" >> "$OUT.model";;
+       esac
+       gate_lastlog=$gate_reason

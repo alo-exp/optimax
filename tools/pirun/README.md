@@ -126,7 +126,11 @@ A slot whose pid cannot be signalled for lack of permission (EPERM, "Operation n
 
 The CPU gate is Mac-wide. State is in `PISTATE` (default `~/.local/state/pirun`). Busy percent of all cores is sampled every `PICPUSTEP` (default 15) seconds. It is averaged over `PICPUWIN` (default 180) seconds. Samples go to `PISTATE/cpu.samples`.
 
-New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. A wait logs `cpu hold busy=<avg>%` once in `PREFIX.model`. It uses no try. A running lane is never stopped by any gate.
+`PISTATE/cpu.samples` and `PISTATE/starts` are kept for one env-independent retention of 86400 seconds by every run, whatever its own `PICPUWIN`/`PICPUSTEP`; values above 86400 are refused with exit 2.
+
+New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. It uses no try. A running lane is never stopped by any gate.
+
+Every blocking reason logs one line to `PREFIX.model` once per change of reason: a CPU-blocked wait logs `cpu hold busy=<avg>% hi=<PICPUHI> lo=<PICPULO> <now>`, a pool-room wait logs `pool wait <pool> cap=<n> running=<n> <now>`, a `PIHARDCAP`-blocked wait logs `hardcap wait cap=<PIHARDCAP> running=<tot> <now>`, and a `PISTARTS`-blocked wait logs `starts wait max=<PISTARTS> per=<PICPUSTEP>s <now>`. A steady wait logs once; the next line appears only when the blocking reason changes.
 
 On macOS the sample uses `top`. On Linux it uses `/proc/stat`. Tests can set `PICPUCMD` to a command that prints the percent.
 
@@ -194,8 +198,8 @@ Numeric environment variables must be a whole number of at most 9 digits after r
 | `PIPOOLIDLE` | 3600 | refuse with exit 2 | used as given (0) |
 | `PICPUHI` | 80 | refuse with exit 2 | used as given (0) |
 | `PICPULO` | 70 | refuse with exit 2 | used as given (0) |
-| `PICPUWIN` | 180 | refuse with exit 2 | used as given (0) |
-| `PICPUSTEP` | 15 | refuse with exit 2 | used as given (0) |
+| `PICPUWIN` | 180 | refuse with exit 2 | used as given (0); above 86400 refused with exit 2 |
+| `PICPUSTEP` | 15 | refuse with exit 2 | used as given (0); above 86400 refused with exit 2 |
 | `PISTARTS` | 2 | refuse with exit 2 | counts as 1 |
 | `PIHARDCAP` | (none) | refuse with exit 2 | counts as 1 |
 | `PIREPORTTO` | 300 | default with a note in `PREFIX.model` | 0 gives 300 |

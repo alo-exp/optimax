@@ -66,9 +66,13 @@
 #   for PIPOOLIDLE (default 3600) s starts again at PIPOOLSTART. A run waiting for room logs "pool wait <pool> cap=<n>".
 #   CPU gate (Mac-wide, PISTATE default ~/.local/state/pirun): busy % of all cores is sampled every PICPUSTEP
 #   (default 15) s (top on macOS, /proc/stat on Linux, or PICPUCMD for tests) into PISTATE/cpu.samples and averaged
-#   over PICPUWIN (default 180) s. New runs wait while the gate is closed: it closes at an average >= PICPUHI
+#   over PICPUWIN (default 180) s. PISTATE/cpu.samples and PISTATE/starts are kept for one env-independent
+#   retention of 86400 s by every run, whatever its own PICPUWIN/PICPUSTEP. New runs wait while the gate is closed: it closes at an average >= PICPUHI
 #   (default 80) and reopens below PICPULO (default 70). At most PISTARTS (default 2) runs start per PICPUSTEP s, so a
-#   burst ramps up while the samples catch up. Waits log "cpu hold busy=<avg>%" once and use no try. A running lane
+#   burst ramps up while the samples catch up. Waits use no try. Every blocking reason logs one line to PREFIX.model
+#   once per change of reason (cpu, pool, hardcap, starts): "cpu hold busy=<avg>% hi=<PICPUHI> lo=<PICPULO> <now>",
+#   "pool wait <pool> cap=<n> running=<n> <now>", "hardcap wait cap=<PIHARDCAP> running=<tot> <now>" and
+#   "starts wait max=<PISTARTS> per=<PICPUSTEP>s <now>"; a steady wait logs once. A running lane
 #   is never stopped by any gate.
 #   Holds by default: with no --hold-on, PIHOLDDEFAULT (default 1) holds on a 429 with "resets at" and a 503 "all
 #   targets were skipped"; --max-hold defaults to 7200 s (owner, 2026-12-16). Only how a failed try ended is matched
@@ -97,7 +101,8 @@
 # be a whole number of at most 9 digits after removing leading zeros ("08" is 8, "0" is 0); unset or empty
 # still means the default. Bad values: refuse-group vars (PIWAIT, PIPOOLSTART, PIPOOLMAX, PIPOOLSTEP,
 # PIPOOLIDLE, PICPUHI, PICPULO, PICPUWIN, PICPUSTEP, PISTARTS, PIHARDCAP) are a usage error with exit 2
-# before any slot is taken; default-group vars (PIREPORTTO, PISLOTGRACE, PIMAXRESUME) use the default and
+# before any slot is taken (PICPUWIN/PICPUSTEP above 86400 are refused the same way, 86400 is the accepted maximum);
+# default-group vars (PIREPORTTO, PISLOTGRACE, PIMAXRESUME) use the default and
 # write one note line to PREFIX.model. Below-1 handling is unchanged per var (see README Environment).
 
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
@@ -131,6 +136,7 @@ env_num_good() { # env_num_good VALUE: true when VALUE is 1-9 digits after remov
   _s=${_v#"${_v%%[!0]*}"}; [ -n "$_s" ] || _s=0
   [ "${#_s}" -le 9 ]
 }
+PIRETAIN=86400; readonly PIRETAIN  # env-independent retention (s) for the Mac-wide cpu.samples/starts files
 env_num() { # env_num NAME DEFAULT POLICY
   local _name=$1 _def=$2 _pol=$3 _raw _s _q
   _raw=${!_name:-}
@@ -820,6 +826,8 @@ done
 [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
 [ "$PISTARTS" -ge 1 ] || PISTARTS=1
 [ "$PIWAIT" -ge 1 ] || PIWAIT=1
+[ "$PICPUWIN" -gt "$PIRETAIN" ] && usage "PICPUWIN must be at most 86400"
+[ "$PICPUSTEP" -gt "$PIRETAIN" ] && usage "PICPUSTEP must be at most 86400"
 if [ -n "${PIHARDCAP:-}" ]; then env_num PIHARDCAP 0 refuse; [ "$PIHARDCAP" -ge 1 ] || PIHARDCAP=1; fi
 pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
   local m=${1#omniroute/} pat pool
@@ -893,7 +901,7 @@ cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP 
   mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock" || return 1; t=$(date +%s)
   last=$(tail -1 "$f" 2>/dev/null | cut -d' ' -f1); case $last in ''|*[!0-9]*) last=0;; esac
   if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
-  [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
+  [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f")
   ulk "$PISTATE/cpu.lock"
 }
@@ -908,21 +916,22 @@ start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wi
   local f=$PISTATE/starts t n
   if ! lk "$PISTATE/starts.lock"; then ulk "$PSF.lock"; return 2; fi
   t=$(date +%s)
-  [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
+  [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
   n=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $n in ''|*[!0-9]*) n=0;; esac
   if [ "$n" -lt "$PISTARTS" ]; then echo "$t" >> "$f"; ulk "$PISTATE/starts.lock"; return 0; fi
   ulk "$PISTATE/starts.lock"; return 1
 }
 launch_failed() { echo "pirun: $2" > "$OUT.stderr"; finish $1 launch-failed ""; exit $1; }
 slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take a slot
-  local cpulog=0 poollog=0 t c n tot i d ok
+  local gate_reason= gate_lastlog= t c n tot i d ok
   mkdir -p "$PISLOTS" 2>/dev/null || launch_failed 125 "cannot create slot dir $PISLOTS"
   mkdir -p "$PISTATE/pools" 2>/dev/null || launch_failed 125 "cannot create state dir $PISTATE/pools"
   while :; do
     _gaterc=0; cpu_open; _gaterc=$?
     if [ $_gaterc = 2 ]; then launch_failed 125 "cannot take lock $PISTATE/cpu.lock"; fi
     if [ $_gaterc != 0 ]; then
-      [ $cpulog = 0 ] && { echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; cpulog=1; }
+      gate_reason=cpu
+      if [ "$gate_reason" != "$gate_lastlog" ]; then echo "cpu hold busy=${CPUAVG}% hi=$PICPUHI lo=$PICPULO $(now)" >> "$OUT.model"; gate_lastlog=$gate_reason; fi
       sleep "$PIWAIT" & BG=$!; wait $BG; BG=; continue
     fi
     ok=0; _hclock=0
@@ -936,19 +945,32 @@ slot_take() {  # wait for the CPU gate and room in the pool (AIMD-t), then take 
     fi
     [ "$PCAP" -gt "$PIPOOLMAX" ] && PCAP=$PIPOOLMAX
     PSEEN=$t; pstate_write
+    gate_reason=
     if [ "$n" -lt "$PCAP" ] && { [ -z "${PIHARDCAP:-}" ] || [ "$tot" -lt "$PIHARDCAP" ]; }; then
       start_ok; _startrc=$?
       if [ $_startrc = 2 ]; then [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; launch_failed 125 "cannot take lock $PISTATE/starts.lock"; fi
       if [ $_startrc = 0 ]; then
         i=1; while :; do d=$PISLOTS/s$i; SIGQ=1; if mkdir "$d" 2>/dev/null; then SLOT=$d; echo $$ > "$d/pid"; sig_replay; echo "$POOL" > "$d/pool"; break; fi; if [ ! -e "$d" ]; then sig_replay; [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"; ulk "$PSF.lock"; launch_failed 125 "cannot create slot dir $d"; fi; sig_replay; i=$((i+1)); done
         ok=1
+      else
+        gate_reason=starts
       fi
-    elif [ $poollog = 0 ] && [ "$n" -ge "$PCAP" ]; then
-      echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model"; poollog=1
+    elif [ "$n" -ge "$PCAP" ]; then
+      gate_reason=pool
+    else
+      gate_reason=hardcap
     fi
     [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"
     ulk "$PSF.lock"
     [ $ok = 1 ] && return 0
+    if [ -n "$gate_reason" ] && [ "$gate_reason" != "$gate_lastlog" ]; then
+      case $gate_reason in
+        pool) echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model";;
+        hardcap) echo "hardcap wait cap=$PIHARDCAP running=$tot $(now)" >> "$OUT.model";;
+        starts) echo "starts wait max=$PISTARTS per=${PICPUSTEP}s $(now)" >> "$OUT.model";;
+      esac
+      gate_lastlog=$gate_reason
+    fi
     sleep "$PIWAIT" & BG=$!; wait $BG; BG=
   done
 }
