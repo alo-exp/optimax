@@ -64,6 +64,29 @@ check() {
 
 field() { python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print("" if v is None else v)' "$1.stop" "$2" 2>/dev/null; }
 
+bg_record() { # bg_record PID: record a pid this case started in $C/pids (the only pids cleanup may kill)
+  local _p=${1:-}
+  case $_p in ''|*[!0-9]*) return 0;; esac
+  [ -n "$C" ] && [ -d "$C" ] || return 0
+  printf '%s\n' "$_p" >> "$C/pids"
+}
+
+_pids_children() { # _pids_children PID...: print descendant pids (BFS, children first), pgrep only, never ps
+  local _seen="" _frontier="" _next="" _q="" _c="" _pc=""
+  for _q in "$@"; do case $_q in ''|*[!0-9]*) continue;; esac; case " $_seen " in *" $_q "*) continue;; esac; _seen="$_seen $_q"; _frontier="$_frontier $_q"; done
+  while [ -n "$_frontier" ]; do
+    _next=""
+    for _q in $_frontier; do
+      for _c in $(/usr/bin/pgrep -P "$_q" 2>/dev/null); do
+        case $_c in ''|*[!0-9]*) continue;; esac
+        case " $_seen " in *" $_c "*) continue;; esac
+        _seen="$_seen $_c"; _next="$_next $_c"; printf '%s\n' "$_c"
+      done
+    done
+    _frontier=$_next
+  done
+}
+
 cleanup() {
   local p
   if [ -n "$C" ] && [ -f "$C/pids" ]; then

@@ -12,7 +12,26 @@ check() { if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail
 
 ROOT=$(mktemp -d /private/tmp/fx-r5a-mutants.XXXXXX)
 ROOT=$(cd "${ROOT:?}" && pwd -P)
-cleanup() { case "${ROOT:-}" in /private/tmp/fx-r5a-mutants.*) rm -rf "${ROOT:?}";; esac; }
+DECOY="${ROOT:?}/decoy"
+alive_of() { # alive_of NAME: print 1 while the decoy NAME's recorded pid still runs its recorded argv (pgrep -f), else 0
+  local _p="" _pat=""
+  _p=$(cat "${DECOY:?}/$1.pid" 2>/dev/null); _pat=$(cat "${DECOY:?}/$1.pat" 2>/dev/null)
+  case $_p in ''|*[!0-9]*) echo 0; return 0;; esac
+  [ -n "$_pat" ] || { echo 0; return 0; }
+  if /usr/bin/pgrep -f "$_pat" 2>/dev/null | grep -qx "$_p"; then echo 1; else echo 0; fi
+}
+kill_decoys() { # kill_decoys: KILL each decoy this run recorded that still runs its recorded argv (pid from NAME.pid, never by name)
+  local _f="" _n="" _p=""
+  for _f in "${DECOY:?}"/*.pat; do
+    [ -f "$_f" ] || continue
+    _n=$(basename "$_f" .pat)
+    [ "$(alive_of "$_n")" = 1 ] || continue
+    _p=$(cat "${DECOY:?}/$_n.pid" 2>/dev/null)
+    case $_p in ''|*[!0-9]*) continue;; esac
+    kill -KILL "$_p" 2>/dev/null
+  done
+}
+cleanup() { kill_decoys; case "${ROOT:-}" in /private/tmp/fx-r5a-mutants.*) rm -rf "${ROOT:?}";; esac; }
 trap cleanup EXIT
 
 # --- A: test-fixes.sh -k with no value must exit 2, not loop ---
@@ -64,6 +83,11 @@ set -u
 case "${1:-}" in
   t_fake_fail) echo "FAIL $1 :: fake failure"; echo "pass=0 fail=1"; exit 1;;
   t_fake_nothing) echo "FAIL -k $1 matched nothing"; echo "pass=0 fail=1"; exit 1;;
+  t_fake_leak) echo "FAIL $1 :: fake leak failure"; /bin/bash -c 'echo $$ > "$1"; exec sleep 60' leak "$PIRUN_LEAK_PIDFILE" </dev/null >/dev/null 2>&1 & echo "pass=0 fail=1"; exit 1;;
+  t_fake_leak_decoy) python3 -I -B -c 'import os,sys; os.setsid(); os.execv("/bin/sleep", [sys.argv[1], "60"])' "fake-pirun $(pwd -P)/pirun.sh" </dev/null >/dev/null 2>&1 &
+    echo "$!" > "${PIRUN_DECOY_LEAKPID:?}.tmp" && mv "${PIRUN_DECOY_LEAKPID:?}.tmp" "${PIRUN_DECOY_LEAKPID:?}"
+    _gi=0; while [ ! -e "${PIRUN_DECOY_GO:?}" ] && [ "$_gi" -lt 300 ]; do sleep 0.1; _gi=$((_gi+1)); done
+    echo "FAIL $1 :: fake decoy-leak failure"; echo "pass=0 fail=1"; exit 1;;
   *) echo "ok   $1"; echo "pass=1 fail=0"; exit 0;;
 esac
 FAKEEOF
@@ -81,6 +105,7 @@ mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-nothing.patch" t_fa
 mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-noheader.patch"
 # A patch with a killer header but a second killer that fails: still KILLED.
 mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-second.patch" t_fake_ok t_fake_fail
+mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-leak.patch" t_fake_leak
 # Hunk does not apply: corrupt two context lines of the good patch.
 python3 -I -B -c '
 import sys
@@ -131,7 +156,81 @@ check "mutant gate: relative patch path exits 0" '[ "$grc" = 0 ]'
 grc=$(cd "${ROOT:?}" && perl -e 'alarm 20; exec @ARGV' "$GATE" --tests "$FAKE" patches/no-such.patch >"${ROOT:?}/g-rel-missing.out" 2>&1; echo $?)
 check "mutant gate: missing relative patch is BADPATCH" 'grep -q "^BADPATCH no-such.patch" "${ROOT:?}/g-rel-missing.out" && [ "$grc" != 0 ]'
 
+# --- C: a killer that leaves a background process alive is LEAK, killed before copy removal ---
+export PIRUN_LEAK_PIDFILE="${ROOT:?}/leak.pid"
+rm -f "${PIRUN_LEAK_PIDFILE:?}"
+grc=$(run_gate "${ROOT:?}/g-leak.out" "${gdir:?}/good-leak.patch")
+sleep 1
+leakpid=$(cat "${PIRUN_LEAK_PIDFILE:?}" 2>/dev/null)
+case $leakpid in ''|*[!0-9]*) leakpid= ;; esac
+check "mutant gate: leaking killer gives LEAK" 'grep -q "^LEAK good-leak.patch" "${ROOT:?}/g-leak.out"'
+check "mutant gate: LEAK exits non-zero" '[ "$grc" != 0 ]'
+check "mutant gate: LEAK summary counts as bad" 'grep -qx "killed=0 bad=1 survived=0" "${ROOT:?}/g-leak.out"'
+check "mutant gate: leaked pid recorded by fake runner" '[ -n "$leakpid" ]'
+leakal=0; [ -n "$leakpid" ] && kill -0 "$leakpid" 2>/dev/null && leakal=1
+check "mutant gate: gate killed leaked leftover" '[ "$leakal" = 0 ]'
+[ -n "$leakpid" ] && kill -KILL "$leakpid" 2>/dev/null
+check "mutant gate: header documents LEAK verdict" 'grep -qi "LEAK" "$GATE"'
 check "mutant gate: never mentions test-pirun" '! grep -q "test-pirun" "${ROOT:?}/g-killed.out"'
 
+# --- D: the gate's watcher match is exact ---
+# The gate finds a leaked pirun by its argv (the gate copy's pirun.sh) and kills
+# the watcher that names its pid. A watcher is only the real shape: "watch PREFIX
+# PID STARTED ..." with PREFIX under a /private/tmp/pirun-case.* dir and STARTED a
+# UTC timestamp. The decoys are sleepers this test starts; each has "watch" and the
+# leaked pid in a slot that is not that shape, and must survive the gate. The
+# control watcher has the real shape and must die.
+DECOY="${ROOT:?}/decoy"; mkdir -p "${DECOY:?}"
+start_sleeper() { # start_sleeper NAME TEXT: sleep 60 whose argv is "TEXT 60" (python execv keeps the pid, so $! is the sleeper); records NAME.pat (dots quoted) and NAME.pid; 0 once alive
+  local _n=$1 _t=$2 _i=0 _re=""
+  _re=$(printf '%s' "$_t" | sed 's/\./\\./g')
+  printf '^%s 60$\n' "$_re" > "${DECOY:?}/$_n.pat"
+  python3 -I -B -c 'import os,sys; os.execv("/bin/sleep", [sys.argv[1], "60"])' "$_t" </dev/null >/dev/null 2>&1 &
+  while [ "$_i" -lt 100 ]; do
+    _q=$(/usr/bin/pgrep -f "$(cat "${DECOY:?}/$_n.pat")" 2>/dev/null | head -1)
+    case $_q in ''|*[!0-9]*) :;; *) printf '%s\n' "$_q" > "${DECOY:?}/$_n.pid"; return 0;; esac
+    sleep 0.05; _i=$((_i+1))
+  done
+  return 1
+}
+# The gate runs in the background: the fake killer starts a leaked stand-in in the
+# gate copy and then waits for the GO file, so the decoys exist before the gate
+# scans for watchers.
+export PIRUN_DECOY_LEAKPID="${ROOT:?}/decoy-leak.pid" PIRUN_DECOY_GO="${ROOT:?}/decoy-go"
+rm -f "${PIRUN_DECOY_LEAKPID:?}" "${PIRUN_DECOY_GO:?}"
+mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-leak-decoy.patch" t_fake_leak_decoy
+( perl -e 'alarm 40; exec @ARGV' "$GATE" --tests "$FAKE" "${gdir:?}/good-leak-decoy.patch" >"${ROOT:?}/g-decoy.out" 2>&1; echo $? > "${ROOT:?}/g-decoy.rc" ) &
+gpid=$!
+lp=; i=0
+while [ "$i" -lt 200 ]; do
+  lp=$(cat "${PIRUN_DECOY_LEAKPID:?}" 2>/dev/null)
+  case $lp in ''|*[!0-9]*) lp=;; *) break;; esac
+  sleep 0.1; i=$((i+1))
+done
+if [ -n "$lp" ]; then
+  printf '%s\n' "$lp" > "${DECOY:?}/leak.pid"
+  printf '%s\n' '^fake-pirun .*/pirun\.sh 60$' > "${DECOY:?}/leak.pat"
+  start_sleeper d1 "watch x 1 2 $lp end" || echo "     decoy d1 did not start"
+  start_sleeper d2 "watch /private/tmp/pirun-case.fakeX/o 1 $lp 2026-12-23T00:00:00Z" || echo "     decoy d2 did not start"
+  start_sleeper d3 "watch /private/tmp/pirun-case.fakeX/o $lp notatime" || echo "     decoy d3 did not start"
+  start_sleeper d5 "watch /private/tmp/fx-other.fakeY/o $lp 2026-12-23T00:00:00Z /private/tmp/fx-other.fakeY/o.report" || echo "     decoy d5 did not start"
+  start_sleeper watcher "python3 -I -B -c PYSRC watch /private/tmp/pirun-case.realX/o $lp 2026-12-23T00:00:00Z /private/tmp/pirun-case.realX/o.report" || echo "     watcher did not start"
+fi
+lpre=$(alive_of leak); d1pre=$(alive_of d1); d2pre=$(alive_of d2); d3pre=$(alive_of d3); d5pre=$(alive_of d5); wpre=$(alive_of watcher)
+check "mutant gate: decoy setup: leak stand-in and all decoys alive before the gate" '[ "$lpre" = 1 ] && [ "$d1pre" = 1 ] && [ "$d2pre" = 1 ] && [ "$d3pre" = 1 ] && [ "$d5pre" = 1 ] && [ "$wpre" = 1 ]'
+: > "${PIRUN_DECOY_GO:?}"
+wait "$gpid"
+grc=$(cat "${ROOT:?}/g-decoy.rc" 2>/dev/null)
+echo "     decoy-gate rc=$grc lp=$lp d1=$(cat "${DECOY:?}/d1.pid" 2>/dev/null) d5=$(cat "${DECOY:?}/d5.pid" 2>/dev/null) watcher=$(cat "${DECOY:?}/watcher.pid" 2>/dev/null)"; sed -n '1,5p' "${ROOT:?}/g-decoy.out" | sed 's/^/     gate: /'
+d1al=$(alive_of d1); d2al=$(alive_of d2); d3al=$(alive_of d3); d5al=$(alive_of d5); wal=$(alive_of watcher); pal=$(alive_of leak)
+check "mutant gate: leaking killer gives LEAK (decoy patch)" 'grep -q "^LEAK good-leak-decoy.patch" "${ROOT:?}/g-decoy.out"'
+check "mutant gate: LEAK exits non-zero (decoy patch)" '[ -n "$grc" ] && [ "$grc" != 0 ]'
+check "mutant gate: decoy d1 (watch x ..., leaked pid in a non-PID slot) survives" '[ "$d1al" = 1 ]'
+check "mutant gate: decoy d2 (PREFIX under pirun-case, leaked pid not the PID token) survives" '[ "$d2al" = 1 ]'
+check "mutant gate: decoy d3 (PID token right, STARTED not a timestamp) survives" '[ "$d3al" = 1 ]'
+check "mutant gate: decoy d5 (PID and STARTED right, PREFIX not under pirun-case) survives" '[ "$d5al" = 1 ]'
+check "mutant gate: real-shaped watcher of the leaked pirun is killed (control)" '[ "$wal" = 0 ]'
+check "mutant gate: leaked pirun killed" '[ "$pal" = 0 ]'
+kill_decoys
 echo "pass=$pass fail=$fail"
 [ $fail = 0 ]
