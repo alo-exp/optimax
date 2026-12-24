@@ -504,22 +504,44 @@ def _committed(p, pid):
     # PREFIX.exit exists and belongs to this run (launch removes it under the lock):
     # the commit mark is set, so a later pass only releases, never writes.
     return os.path.exists(p + ".exit") and _still_owner(p, pid)
+def _prior_report_error(p, pid):
+    # The own ended record of this run before this pass overwrites .stop: only a
+    # record naming this pid and carrying report_error carries anything,
+    # so a record of another pid or an error-free earlier record carries none.
+    try:
+        with open(p + ".stop") as f: r = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(r, dict) or r.get("state") != "ended": return None
+    try:
+        if int(r.get("pid")) != int(pid): return None
+    except (TypeError, ValueError):
+        return None
+    _e = r.get("report_error")
+    return _e if isinstance(_e, str) and _e else None
 def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded, mark=True):
     # Ending: mark ending with our own pid first (the watcher waits for that
     # pid), then release admission resources, then the report (when the path
     # has one) and the ended .stop. PREFIX.exit is not touched: it is the commit.
     # The watcher takeover passes mark=False: it already waited for the
     # finalizer pid, and re-marking would make its own ended() stand down.
+    # When this pass has no extract (the second finish after a TERM trapped
+    # between the ending and commit stages), carry report_error from this
+    # own earlier ended record into ended(), before _mark_ending
+    # overwrites .stop; a pass with an extract uses its own result.
     if _committed(p, pid):
         release_scan(p, pid, guarded)
         _release_dir(p + ".lock", pid, guarded)
         return
+    _carry = None if (extract and reason != "launch-failed") else _prior_report_error(p, pid)
     if mark: _mark_ending(p, pid, started, tries, holds, held)
     release_scan(p, pid, guarded)
     _rerr = None
     if extract and reason != "launch-failed":
         if _still_owner(p, pid):
             _rerr = report(p, extract, pid)
+    elif _carry is not None:
+        _rerr = _carry
     if _still_owner(p, pid):
         ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
 def _commit(p, pid, rc, guarded):

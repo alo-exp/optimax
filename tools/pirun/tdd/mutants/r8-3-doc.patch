@@ -1,0 +1,12 @@
+# killer: t_doc_report_error_partial_report
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -64,7 +64,7 @@
+ `.exit`, the `.stop` `exit` field and `pirun`'s own exit code always agree, also when a signal arrives while the report is being written. The exception is a pirun killed by a fault signal or by `KILL`: it has no exit code of its own, and the watcher writes 137 instead.
+ 
+ 
+-The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. With `report_error`, `report.md` holds what the extract printed before it stopped. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`. While a hold is open it also has `hold_start` (epoch seconds) and `hold_cap` (seconds); when no hold is open both are `null`. The ended record has neither `hold_start` nor `hold_cap`.
++The `.stop` record is JSON. Fields: `state` (`running` or `ended`), `pid`, `started`, `ended`, `exit`, `reason`, `signal`, `tries`, `holds`, `held_secs`, `last_event`, `last_stop_reason`, `final_error`, `report_error`. `report_error` is set only when the report timed out, failed to run or exited non-zero; `.stop` and `.exit` are written either way. When a run ends between tries (during a backoff or a hold), the report and `final_error` come from the latest try's events. A running record also has `try`, `child` and `slot`. While a hold is open it also has `hold_start` (epoch seconds) and `hold_cap` (seconds); when no hold is open both are `null`. The ended record has neither `hold_start` nor `hold_cap`.
+ 
+ ## Stop reasons
+ 
