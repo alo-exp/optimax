@@ -11,10 +11,13 @@
 # and writes:
 #   PREFIX.events.jsonl  pi's stdout          PREFIX.stderr     pi's stderr
 #   PREFIX.model         one "slot ..." line per try is appended (the launcher writes the header line first)
-#   PREFIX.report.md     python3 EXTRACT.py PREFIX.events.jsonl, when --report is given (also after a kill)
+#   PREFIX.report.md     python3 EXTRACT.py PREFIX.events.jsonl, when --report is given (also after a kill;
+#                        no report.md when the run failed before pi started (usage or launch failure);
+#                        .exit and .stop are still written)
 #   PREFIX.stop          JSON: state running|ended, pid, started, ended, exit, reason, signal, tries,
 #                        holds, held_secs, last_event, last_stop_reason, final_error
 #   PREFIX.exit          the exit code, written last, so its presence means everything else is in place
+#   PREFIX.paths       absolute PISLOTS/PISTATE/PIHOLDS for this run, left in place after the run
 # Reasons: finished, cut-off-length, cut-off-aborted, model-error, error, timeout, launch-failed, killed,
 # quota-exhausted (exit 75), capacity-exhausted (exit 75).
 # The timeout verdict uses elapsed time in milliseconds: a try is a timeout iff its exit is 124 or 137 and its elapsed time
