@@ -1,0 +1,12 @@
+# killer: t_doc_outputs_paths_and_report_exception
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -52,7 +52,7 @@
+ | `PREFIX.stderr` | pi's stderr. |
+ | `PREFIX.model` | One `slot ...` line per try. The launcher writes its header line first. |
+ | `PREFIX.try<k>.events.jsonl` | Events of a try that was retried or held. |
+-| `PREFIX.report.md` | Output of the `--report` script. It is written even after a kill. Exception: no report.md is written when the run failed before pi started (a usage or launch failure, with no events file); `.exit` and `.stop` are still written. |
++| `PREFIX.report.md` | Output of the `--report` script. It is written even after a kill. |
+ | `PREFIX.stop` | JSON record. See below. |
+ | `PREFIX.exit` | The exit code. It is written last. Its presence means the rest is in place. |
+ | `PREFIX.lock` | Lock directory. One `pirun` runs per `--out`. |

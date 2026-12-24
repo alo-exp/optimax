@@ -1,0 +1,12 @@
+# killer: t_doc_env_table
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -196,7 +196,7 @@
+ 
+ | Variable | Default | Policy | Value below 1 |
+ |---|---|---|---|
+-| `PIWAIT` | 20 | refuse with exit 2 | counts as 1 |
++| `PIWAIT` | 999 | refuse with exit 2 | counts as 1 |
+ | `PIPOOLSTART` | 3 | refuse with exit 2 | counts as 1 |
+ | `PIPOOLMAX` | 12 | refuse with exit 2 | below `PIPOOLSTART` becomes `PIPOOLSTART` |
+ | `PIPOOLSTEP` | 300 | refuse with exit 2 | used as given (0) |

@@ -114,6 +114,9 @@ t_harness_real_tool_follows_path() {
 }
 
 t_harness_newcase_clears_ambient_settings() {
+  # r6-7 cycle 4 RED: PIPOOLS and PICAP are exported ambiently and listed
+  # below; dropping them from testlib.sh's newcase unset list
+  # (mutant r6-7-testlib-keep-picap.patch) must fail this case.
   local callerroot stillfile innerfile innerdir runlog runrc rc rrc leftdirs d v val innerleft
   callerroot=$C/callerroot
   mkdir -p "$callerroot"
@@ -122,7 +125,7 @@ t_harness_newcase_clears_ambient_settings() {
   runlog=$C/inner-run.log
   runrc=$C/inner-run.rc
   (
-    export PIRESUME=0 PISESSROOT="$callerroot" PI_FREEHAND=1 QUEUED=1 PIHARDCAP=1
+    export PIRESUME=0 PISESSROOT="$callerroot" PI_FREEHAND=1 QUEUED=1 PIHARDCAP=1 PIPOOLS="$callerroot/pools" PICAP=1
     export PICPUHI=99 PICPULO=1 PIHOLDDEFAULT=0 PILEAN=0 PIMAXRESUME=9
     export PIHEAVY=9 PIHEAVYCMDS=zz-no-match PIHEAVYPATH=1 PIHEAVYREAL=/bin/true PIHEAVYWAIT=9 PIHEAVY_HELD=1
     export PIREPORTTO=9 PISLOTGRACE=9 PIPOOLMAX=9 PIPOOLSTEP=9 PIPOOLIDLE=9 PIBIN=zz-no-pi PIRUN_REEXEC=0
@@ -131,7 +134,7 @@ t_harness_newcase_clears_ambient_settings() {
     trap - EXIT
     printf '%s\n' "$C" > "$innerfile"
     : > "$stillfile"
-    for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PIHARDCAP PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
+    for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PIHARDCAP PIPOOLS PICAP PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
       val=
       eval "val=\${$v+set}"
       [ -n "$val" ] && printf '%s\n' "$v" >> "$stillfile"
@@ -158,13 +161,21 @@ t_harness_newcase_clears_ambient_settings() {
   check "newcase clears: inner case dir is gone after the case's own teardown" '[ -n "$innerdir" ] && [ "$innerleft" = 0 ]' ""
 }
 t_harness_pirun_top_clears_ambient_settings() {
+  # r6-7 cycle 4 RED (see the note at the unset check below): PIPOOLS and
+  # PICAP join THE LIST; test-pirun.sh's top unset names neither at HEAD.
   local top before missing=""
   top=$(awk '/^[[:space:]]*cat > \$T\/fakepi\.sh/{exit} {print}' "$HERE/test-pirun.sh")
   before=$(printf '%s\n' "$top" | awk '/^export PISLOTS=/{exit} {print}')
-  for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
+  for v in PIRESUME PISESSROOT PI_FREEHAND QUEUED PIPOOLS PICAP PICPUHI PICPULO PIHOLDDEFAULT PILEAN PIMAXRESUME PIHEAVY PIHEAVYCMDS PIHEAVYPATH PIHEAVYREAL PIHEAVYWAIT PIHEAVY_HELD PIREPORTTO PISLOTGRACE PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PIBIN PIRUN_REEXEC; do
     case " $before " in *" $v "*) :;; *) missing="$missing $v";; esac
   done
   if [ -n "$missing" ]; then echo "pirun top: unset before export PISLOTS names missing:$missing"; fi
+  # r6-7 cycle 4 RED: PIPOOLS and PICAP join THE LIST here. test-pirun.sh's
+  # top unset (before export PISLOTS) names neither (verified at HEAD), and
+  # its later export PICAP=1 / unset PICAP pair is deliberate test setup,
+  # not ambient clearing; the "except PIHARDCAP" wording stays because
+  # PIHARDCAP is exported =2 on that line by design. If the top unset is
+  # later extended with PIPOOLS/PICAP this check passes unchanged.
   check "pirun top: unset names every LIST name except PIHARDCAP" '[ -z "$missing" ]' ""
   check "pirun top: export PISLOTS line present" 'printf "%s\n" "$top" | grep -q "^export PISLOTS="' ""
   check "pirun top: PIHARDCAP=2 still set on export line" 'grep -q "PIHARDCAP=2" "$HERE/test-pirun.sh"' ""
@@ -1360,7 +1371,11 @@ t_signal_timing_other_signals_recorded() {
 }
 
 t_doc_signals_trapped() {
-  local readme=$HERE/README.md pirun=$HERE/pirun.sh sig rline hline missing="" term=""
+  # r6-7 cycle 1 RED: pin the literal trapped set (pirun.sh SIGTAB_TERM)
+  # and require the documented sets to EQUAL it, so a doc listing an extra
+  # signal the code does not trap fails. The extra-signal mutant is
+  # r6-7-sig-doc-extra.patch (README names SIGUSR3 as trapped).
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh sig rline hline missing="" term="" want="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2" rset="" hset="" rextra="" hextra="" rmiss="" hmiss=""
   term=$(sed -n 's/^SIGTAB_TERM="\([^"]*\)".*/\1/p' "$pirun" | head -1)
   [ -n "$term" ] || term="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
   rline=$(grep "are trapped" "$readme" 2>/dev/null | head -1)
@@ -1372,6 +1387,22 @@ t_doc_signals_trapped() {
   check "doc signals: README paragraph names exactly the trapped group" '[ -n "$rline" ] && ! printf "%s" "$missing" | grep -q "readme:"' ""
   check "doc signals: pirun.sh header names exactly the trapped group" '[ -n "$hline" ] && ! printf "%s" "$missing" | grep -q "header:"' ""
   [ -n "$missing" ] && echo "     missing:$missing"
+  # r6-7 cycle 1: equality in both places and for SIGTAB_TERM itself. A
+  # documented name is any signal-shaped word on the trapped line; the
+  # pinned set has no overlaps (USR1/USR2 are distinct words).
+  for sig in HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 USR3; do
+    printf '%s' "$rline" | grep -qw -- "$sig" && rset="$rset $sig"
+    printf '%s' "$hline" | grep -qw -- "$sig" && hset="$hset $sig"
+  done
+  for sig in $rset; do case " $want " in *" $sig "*) :;; *) rextra="$rextra $sig";; esac; done
+  for sig in $want; do case " $rset " in *" $sig "*) :;; *) rmiss="$rmiss $sig";; esac; done
+  for sig in $hset; do case " $want " in *" $sig "*) :;; *) hextra="$hextra $sig";; esac; done
+  for sig in $want; do case " $hset " in *" $sig "*) :;; *) hmiss="$hmiss $sig";; esac; done
+  if [ -n "$rextra$rmiss" ]; then echo "     doc signals: README set [$rset] want [$want] extra:$rextra missing:$rmiss"; fi
+  if [ -n "$hextra$hmiss" ]; then echo "     doc signals: header set [$hset] want [$want] extra:$hextra missing:$hmiss"; fi
+  check "doc signals: README documented set equals the pinned trapped set" '[ -z "$rextra$rmiss" ]' ""
+  check "doc signals: header documented set equals the pinned trapped set" '[ -z "$hextra$hmiss" ]' ""
+  check "doc signals: SIGTAB_TERM equals the pinned trapped set" '[ "$term" = "$want" ]' ""
   return 0
 }
 
@@ -3884,6 +3915,98 @@ EOS7
   check "term before traps: reason killed" '[ "$(field $C/out reason)" = killed ]' "$C/out"
   check "term before traps: lock gone" '[ ! -e "$C/out.lock" ]' "$C/out"
   check "term before traps: pirun rc 143" '[ $rc = 143 ]' "$C/out"
+}
+
+t_env_zero_pool_wait_clamped() {
+  # r6-7 cycle 3 RED: the below-1 clamps for PIPOOLSTART, PIPOOLMAX and
+  # PIWAIT (pirun.sh ~:826-828, README env table) have no check. Observable
+  # through .model pool-wait lines (cap=<n>) and a start that only happens
+  # at the clamped value, never through a bare finish (a clamped-to-0
+  # mutant would also finish when the pool is empty). Method (gatewait
+  # pool row): seed one live same-pool slot held by a recorded sleeper,
+  # seed an idle pool state file (last_seen 7200s ago, past the
+  # 3600s PIPOOLIDLE, so the cap resets to PIPOOLSTART each pass: a
+  # plain cap=1 seed would mask a PIPOOLSTART=0 clamp mutant), run
+  # with the zero var in the
+  # background, wait for the "pool wait ... cap=1" line and the absence
+  # of exit/slot, then release the holder and require rc 0 finished.
+  # For PIPOOLMAX=0 the documented clamp is "below PIPOOLSTART becomes
+  # PIPOOLSTART", so PIPOOLSTART=1 gives cap=1 as well; PISCAP never
+  # changes because pstate_read replaces a 0 cap with PIPOOLSTART.
+  local bg="" rc=0 i=0 holder="" seen=0
+  # --- PIPOOLSTART=0 clamps to 1 ---
+  printf '0\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
+  sleep 60 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
+  printf '1 %s 0 %s\n' "$(date +%s)" "$(( $(date +%s) - 7200 ))" > "${PISTATE:?}/pools/codex_m1"
+  ( export PIPOOLSTART=0 PIWAIT=1; runp --out "$C/ostart" --prompt finish >"$C/run-start.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  seen=0; i=0
+  while [ $i -lt 75 ]; do
+    if grep -q "pool wait codex_m1 cap=1" "$C/ostart.model" 2>/dev/null; then seen=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     poolstart0: seen=$seen i=$i model=$(cat "$C/ostart.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/ostart.exit" 2>/dev/null)"
+  check "zero pool/wait: PIPOOLSTART=0 waits at cap=1 (clamped to 1)" '[ "$seen" = 1 ]' "$C/ostart"
+  check "zero pool/wait: PIPOOLSTART=0 no exit while pool full" '[ ! -e "$C/ostart.exit" ]' "$C/ostart"
+  check "zero pool/wait: PIPOOLSTART=0 no second slot while waiting" '[ ! -d "${PISLOTS:?}/s2" ]' "$C/ostart"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/ostart" "$bg"; rc=999; fi
+  check "zero pool/wait: PIPOOLSTART=0 finishes rc0 after holder released" '[ $rc = 0 ] && [ "$(field $C/ostart reason)" = finished ]' "$C/ostart"
+  rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
+  # --- PIPOOLMAX=0 clamps to PIPOOLSTART (=1 here) ---
+  printf '0\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
+  sleep 60 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
+  printf '1 %s 0 %s\n' "$(date +%s)" "$(( $(date +%s) - 7200 ))" > "${PISTATE:?}/pools/codex_m1"
+  ( export PIPOOLSTART=1 PIPOOLMAX=0 PIWAIT=1; runp --out "$C/omax" --prompt finish >"$C/run-max.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  seen=0; i=0
+  while [ $i -lt 75 ]; do
+    if grep -q "pool wait codex_m1 cap=1" "$C/omax.model" 2>/dev/null; then seen=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     poolmax0: seen=$seen i=$i model=$(cat "$C/omax.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/omax.exit" 2>/dev/null)"
+  check "zero pool/wait: PIPOOLMAX=0 waits at cap=1 (below start becomes start)" '[ "$seen" = 1 ]' "$C/omax"
+  check "zero pool/wait: PIPOOLMAX=0 no exit while pool full" '[ ! -e "$C/omax.exit" ]' "$C/omax"
+  check "zero pool/wait: PIPOOLMAX=0 no second slot while waiting" '[ ! -d "${PISLOTS:?}/s2" ]' "$C/omax"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/omax" "$bg"; rc=999; fi
+  check "zero pool/wait: PIPOOLMAX=0 finishes rc0 after holder released" '[ $rc = 0 ] && [ "$(field $C/omax reason)" = finished ]' "$C/omax"
+  rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
+  # --- PIWAIT=0 clamps to 1: a plain finish still finishes (the clamp
+  # cannot park), and a pool-full wait re-polls every ~1s so the
+  # "pool wait cap=1" line appears promptly. A clamped-to-0 mutant
+  # (sleep 0 tight loop) or an unclamped park is caught by the bounded
+  # wait: the run must finish rc0 within 20s of the holder release. ---
+  printf '0\n' > "$C/cpu"
+  rm -f "${PISTATE:?}/cpu.samples" "${PISTATE:?}/cpu.gate" "${PISTATE:?}/starts"
+  mkdir -p "${PISTATE:?}/pools" "${PISLOTS:?}"
+  sleep 60 & holder=$!; bg_record "$holder"
+  mkdir -p "${PISLOTS:?}/s1"; printf '%s\n' "$holder" > "${PISLOTS:?}/s1/pid"; printf 'codex_m1\n' > "${PISLOTS:?}/s1/pool"
+  printf '1 %s 0 %s\n' "$(date +%s)" "$(( $(date +%s) - 7200 ))" > "${PISTATE:?}/pools/codex_m1"
+  ( export PIPOOLSTART=1 PIWAIT=0; runp --out "$C/owait" --prompt finish >"$C/run-wait.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  seen=0; i=0
+  while [ $i -lt 75 ]; do
+    if grep -q "pool wait codex_m1 cap=1" "$C/owait.model" 2>/dev/null; then seen=1; break; fi
+    kill -0 "$bg" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     piwait0: seen=$seen i=$i model=$(cat "$C/owait.model" 2>/dev/null | tr '\n' '|') exit=$(cat "$C/owait.exit" 2>/dev/null)"
+  check "zero pool/wait: PIWAIT=0 pool-full wait logs cap=1 promptly" '[ "$seen" = 1 ]' "$C/owait"
+  check "zero pool/wait: PIWAIT=0 no exit while pool full" '[ ! -e "$C/owait.exit" ]' "$C/owait"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; holder=""
+  if _wait_bg "$bg" 100; then wait "$bg" 2>/dev/null; rc=$?; else _stop_bg "$C/owait" "$bg"; rc=999; fi
+  check "zero pool/wait: PIWAIT=0 finishes rc0 after holder released" '[ $rc = 0 ] && [ "$(field $C/owait reason)" = finished ]' "$C/owait"
+  rm -rf "${PISLOTS:?}/s1" "${PISTATE:?}/pools/codex_m1"
+  return 0
 }
 
 t_env_zero_limits_clamped() {
@@ -6689,6 +6812,45 @@ t_doc_reexec_after_lock_watcher() {
 # before "## Install and test" (one table: variable, default, policy,
 # below-1 behaviour, 9-digit rule; every env var named in the design)
 # and the pirun.sh header carries one short paragraph saying the same.
+t_doc_outputs_paths_and_report_exception() {
+  # r6-7 cycles 5+6 RED (docs): (5) PREFIX.paths is written (pirun.sh
+  # ~:773, absolute PISLOTS/PISTATE/PIHOLDS, never removed) and must be
+  # named in both outputs lists with what it holds and that it is left in
+  # place; (6) with --report a usage or launch failure writes no
+  # PREFIX.report.md (report() returns None without an events file) yet
+  # .exit/.stop are still written - both places must state that exception.
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh hdr="" rsec=""
+  hdr=$(sed -n '1,110p' "$pirun" | sed 's/^# //' | tr '\n' ' ')
+  rsec=$(awk '/^## What it writes/,/^## Stop reasons/' "$readme")
+  [ -n "$rsec" ] || rsec=$(cat "$readme")
+  check "doc outputs: README names PREFIX.paths" 'printf "%s" "$rsec" | grep -q "PREFIX.paths"' ""
+  check "doc outputs: README paths row says what it holds" 'printf "%s" "$rsec" | grep -q "PISLOTS" && printf "%s" "$rsec" | grep -q "PISTATE" && printf "%s" "$rsec" | grep -q "PIHOLDS"' ""
+  check "doc outputs: README says paths left in place after the run" 'printf "%s" "$rsec" | grep -qiE "left in place|not (removed|deleted)|kept after the run"' ""
+  check "doc outputs: header names PREFIX.paths" 'printf "%s" "$hdr" | grep -q "PREFIX.paths"' ""
+  check "doc outputs: header paths line says what it holds" 'printf "%s" "$hdr" | grep -q "PISLOTS" && printf "%s" "$hdr" | grep -q "PISTATE" && printf "%s" "$hdr" | grep -q "PIHOLDS"' ""
+  check "doc outputs: header says paths left in place after the run" 'printf "%s" "$hdr" | grep -qiE "left in place|not (removed|deleted)|kept after the run"' ""
+  check "doc report exception: README row states no report on usage/launch failure" 'printf "%s" "$rsec" | grep -qiE "no [^.]*(report\.md|report)[^.]*usage|usage[^.]*no [^.]*(report\.md|report)|launch[^.]*no [^.]*(report\.md|report)|failed before pi started[^.]*report|before pi started[^.]*no [^.]*(report\.md|report)"' ""
+  check "doc report exception: README states .exit and .stop still written" 'printf "%s" "$rsec" | grep -qiE "\.exit[^.]*\.stop[^.]*still|\.stop[^.]*\.exit[^.]*still"' ""
+  check "doc report exception: header states no report on usage/launch failure" 'printf "%s" "$hdr" | grep -qiE "no [^.]*(report\.md|report)[^.]*usage|usage[^.]*no [^.]*(report\.md|report)|launch[^.]*no [^.]*(report\.md|report)|failed before pi started[^.]*report|before pi started[^.]*no [^.]*(report\.md|report)"' ""
+  check "doc report exception: header states .exit and .stop still written" 'printf "%s" "$hdr" | grep -qiE "\.exit[^.]*\.stop[^.]*still|\.stop[^.]*\.exit[^.]*still"' ""
+  return 0
+}
+
+t_report_usage_failure_no_reportmd() {
+  # r6-7 cycle 6 (characterization): a usage failure with --report gives
+  # exit 2, .exit and .stop present, and no .report.md (report() returns
+  # None without an events file). Pins current behaviour; passes on HEAD.
+  local rc=0
+  printf 'import sys\nprint("report of", sum(1 for _ in open(sys.argv[1])), "events")\n' > "$C/extract.py"
+  runp --report "$C/extract.py" --tries 0 --prompt finish >"$C/run.log" 2>&1; rc=$?
+  check "report usage: rc 2" '[ $rc = 2 ]' "$C/out"
+  check "report usage: .exit 2 present" '[ "$(cat $C/out.exit 2>/dev/null)" = 2 ]' "$C/out"
+  check "report usage: .stop present exit 2" '[ -f "$C/out.stop" ] && [ "$(field $C/out exit)" = 2 ]' "$C/out"
+  check "report usage: no .report.md" '[ ! -e "$C/out.report.md" ]' "$C/out"
+  return 0
+}
+
+
 t_doc_env_table() {
   local hdr readme envsec var rowvars missing=""
   hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
@@ -6714,6 +6876,45 @@ t_doc_env_table() {
   check "doc env: header paragraph names the rule" 'printf "%s" "$hdr" | grep -q "at most 9 digits"' ""
   check "doc env: header paragraph refuse exit 2" 'printf "%s" "$hdr" | grep -qi "refuse-group vars" && printf "%s" "$hdr" | grep -q "exit 2 before any slot is taken"' ""
   check "doc env: header paragraph default note" 'printf "%s" "$hdr" | grep -qi "default-group vars" && printf "%s" "$hdr" | grep -q "one note line to PREFIX.model"' ""
+  # r6-7 cycle 2 RED: per row, pin the Default cell and the below-1 cell
+  # against the values the code uses. Pinned literals (comment points at
+  # the env_num calls / clamps in pirun.sh):
+  #   PIWAIT env_num 20 (~:823), clamp to 1 (~:828);
+  #   PIPOOLSTART env_num 3 (~:819), clamp to 1 (~:826);
+  #   PIPOOLMAX env_num 12 (~:819), below start becomes start (~:826);
+  #   PIPOOLSTEP env_num 300, PICPUHI 80, PICPULO 70, PICPUWIN 180,
+  #   PICPUSTEP 15, PISTARTS 2 (clamp 1), PIHARDCAP (none, clamp 1);
+  #   PIPOOLIDLE env_num 3600; PIREPORTTO env_num 300 + clamp to 300
+  #   (~:699); PISLOTGRACE env_num 5; PIMAXRESUME env_num 2 (~:700-701);
+  #   flags PIHOLDDEFAULT/PIRESUME/PILEAN default 1 in code.
+  # Row text may wrap only within the single table line; matching is
+  # per-variable on that variable's own table line.
+  local wantdef="" wantlow=""
+  for var in PIWAIT PIPOOLSTART PIPOOLMAX PIPOOLSTEP PIPOOLIDLE PICPUHI PICPULO PICPUWIN PICPUSTEP PISTARTS PIHARDCAP PIREPORTTO PISLOTGRACE PIMAXRESUME PIHOLDDEFAULT PIRESUME PILEAN; do
+    case $var in
+      PIWAIT) wantdef="20"; wantlow="counts as 1";;
+      PIPOOLSTART) wantdef="3"; wantlow="counts as 1";;
+      PIPOOLMAX) wantdef="12"; wantlow="below";;
+      PIPOOLSTEP) wantdef="300"; wantlow="used as given (0)";;
+      PIPOOLIDLE) wantdef="3600"; wantlow="used as given (0)";;
+      PICPUHI) wantdef="80"; wantlow="used as given (0)";;
+      PICPULO) wantdef="70"; wantlow="used as given (0)";;
+      PICPUWIN) wantdef="180"; wantlow="used as given (0)";;
+      PICPUSTEP) wantdef="15"; wantlow="used as given (0)";;
+      PISTARTS) wantdef="2"; wantlow="counts as 1";;
+      PIHARDCAP) wantdef="(none)"; wantlow="counts as 1";;
+      PIREPORTTO) wantdef="300"; wantlow="300";;
+      PISLOTGRACE) wantdef="5"; wantlow="stays 0";;
+      PIMAXRESUME) wantdef="2"; wantlow="stays 0";;
+      PIHOLDDEFAULT) wantdef="1"; wantlow="turns it off";;
+      PIRESUME) wantdef="1"; wantlow="turns it off";;
+      PILEAN) wantdef="1"; wantlow="turns it off";;
+    esac
+    rowvars=$(printf "%s" "$envsec" | grep -F "| \`$var\`" | head -1)
+    if [ -z "$rowvars" ]; then rowvars=$(printf "%s" "$envsec" | grep "$var" | head -1); fi
+    check "doc env cell $var: Default cell" 'printf "%s" "$rowvars" | grep -qF "| $wantdef |"' ""
+    check "doc env cell $var: below-1 cell" 'printf "%s" "$rowvars" | grep -qF "$wantlow"' ""
+  done
 }
 
 

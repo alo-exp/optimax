@@ -1,0 +1,12 @@
+# killer: t_env_zero_pool_wait_clamped
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -823,7 +823,7 @@
+     PISTARTS) env_num "$v" 2 refuse;; PIWAIT) env_num "$v" 20 refuse;;
+   esac
+ done
+-[ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
++[ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=0; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
+ [ "$PISTARTS" -ge 1 ] || PISTARTS=1
+ [ "$PIWAIT" -ge 1 ] || PIWAIT=1
+ [ "$PICPUWIN" -gt "$PIRETAIN" ] && usage "PICPUWIN must be at most 86400"
