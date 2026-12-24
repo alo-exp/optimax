@@ -87,10 +87,62 @@ _pids_children() { # _pids_children PID...: print descendant pids (BFS, children
   done
 }
 
+_kill_recorded() { # _kill_recorded SIG PID...: kill only these pids (callers pass recorded pids and their descendants)
+  local _sig=$1; shift
+  local _p=""
+  for _p in "$@"; do case $_p in ''|*[!0-9]*) continue;; esac; kill -"$_sig" "$_p" 2>/dev/null; done
+}
+
 cleanup() {
-  local p
+  local p roots="" desc="" all="" a="" i=0
   if [ -n "$C" ] && [ -f "$C/pids" ]; then
-    while read -r p; do case $p in ''|*[!0-9]*) continue;; esac; kill "$p" 2>/dev/null; done < "$C/pids"
+    while read -r p; do case $p in ''|*[!0-9]*) continue;; esac; case " $roots " in *" $p "*) continue;; esac; roots="$roots $p"; done < "$C/pids"
+  fi
+  desc=$(_pids_children $roots)
+  for a in $roots $desc; do case " $all " in *" $a "*) continue;; esac; all="$all $a"; done
+  # also: pids named by this case's own run records (re-exec'd pirun pid and
+  # its detached watcher), tied to $C by the record paths themselves.
+  for _sf in "$C"/*.stop; do
+    [ -f "$_sf" ] || continue
+    _sp=$(python3 -I -B -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1])); v=d.get("pid"); print("" if v is None else v)
+except Exception: print("")' "$_sf" 2>/dev/null)
+    case $_sp in ''|0|*[!0-9]*) continue;; esac
+    kill -0 "$_sp" 2>/dev/null || continue
+    # a live pid is this case's only if its argv names this case dir (a pirun's --out does);
+    # a pid reused after the run ended does not, so it is never killed
+    /usr/bin/pgrep -f "$C/" 2>/dev/null | grep -qx "$_sp" || continue
+    case " $roots " in *" $_sp "*) :;; *) roots="$roots $_sp";; esac
+    _pfx=${_sf%.stop}
+    for _wp in $(/usr/bin/pgrep -f "watch ${_pfx} ${_sp} [0-9]+" 2>/dev/null); do
+      case $_wp in ''|*[!0-9]*) continue;; esac
+      case " $roots " in *" $_wp "*) :;; *) roots="$roots $_wp";; esac
+    done
+  done
+  desc=$(_pids_children $roots)
+  for a in $roots $desc; do case " $all " in *" $a "*) continue;; esac; all="$all $a"; done
+  if [ -n "$all" ]; then
+    _kill_recorded TERM $all
+    i=0
+    while [ $i -lt 25 ]; do
+      desc=$(_pids_children $roots)
+      for a in $desc; do case " $all " in *" $a "*) continue;; esac; all="$all $a"; _kill_recorded TERM $a; done
+      a=; for p in $all; do kill -0 "$p" 2>/dev/null && a="$a $p"; done
+      [ -z "$a" ] && break
+      sleep 0.2; i=$((i+1))
+    done
+    desc=$(_pids_children $roots)
+    for a in $desc; do case " $all " in *" $a "*) continue;; esac; all="$all $a"; done
+    _kill_recorded KILL $all
+    i=0
+    while [ $i -lt 25 ]; do
+      desc=$(_pids_children $roots)
+      for a in $desc; do case " $all " in *" $a "*) continue;; esac; all="$all $a"; _kill_recorded KILL $a; done
+      a=; for p in $all; do kill -0 "$p" 2>/dev/null && a="$a $p"; done
+      [ -z "$a" ] && break
+      sleep 0.2; i=$((i+1))
+    done
   fi
   if [ -n "$C" ] && [ -d "$C" ]; then
     if [ $fail -gt 0 ] && [ -n "${PIRUN_KEEP:-}" ]; then
