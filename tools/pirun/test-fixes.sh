@@ -8573,6 +8573,255 @@ t_doc_report_error_partial_report() {
   return 0
 }
 
+t_reason_every_ending_path_table() {
+  # r8-4 retrospective coverage (round 7 class closure): ONE table with
+  # one row per ending path. Each row uses in-test fakes only, runs
+  # pirun through runp, and asserts pirun rc, PREFIX.exit, and the
+  # .stop exit/reason/signal fields. Rows already pinned elsewhere are
+  # re-pinned here so a drift in any one ending path fails here:
+  #   stop/0 finished, stop/1 error, length/7 cut-off-length,
+  #   aborted/2 cut-off-aborted, error/3 model-error, no-event 99 error
+  #   (passthrough), timeout firing timeout/124, off-bound 124 with
+  #   stopReason length cut-off-length/124, 65 no events launch-failed,
+  #   65 after events through the map, launch failure at try 2
+  #   launch-failed, TERM to pirun killed/TERM/143, pi killed by KILL
+  #   without the timeout firing killed/KILL/137, quota-exhausted/75,
+  #   capacity-exhausted/75.
+  # Deterministic markers only: the slow fake writes its pid before
+  # sleeping; the TERM/KILL rows wait for that marker/child record.
+  # Kept out (already pinned deterministically elsewhere): watcher
+  # 137/KILL after SIGKILL to pirun (t_signal_timing_*), usage failure
+  # launch-failed/2 (t_usage_*, t_report_usage_failure_no_reportmd),
+  # pool_wait capacity-exhausted (needs a seeded pool hold; the direct
+  # hold-budget paths below pin the same reason/exit/signal), and the
+  # 137 timeout-at-bound row (needs a TERM-ignoring pi: t_resume_timing_
+  # timeout_term_ignored_not_resumed shape, ~66 s).
+  # The reason words produced here are pinned against the README
+  # "Stop reasons" table by t_reason_bash_passes_only_known_reasons
+  # companion case t_reason_readme_table_matches_table_rows.
+  local rc out sig le_raw
+  cat > "$C/rtfake.sh" <<'EOFRT'
+#!/bin/bash
+set -u
+cat > /dev/null
+case ${RFMODE:?} in
+  plain)
+    if [ -n "${FSTOP:-}" ]; then printf '{"type":"message_end","message":{"role":"assistant","stopReason":"%s"}}\n' "${FSTOP:?}"; fi
+    exit "${FRC:?}" ;;
+  ev65)
+    printf '{"type":"message_end","message":{"role":"assistant","stopReason":"%s"}}\n' "${FSTOP:?}"
+    exit "${FRC:?}" ;;
+  slowmark)
+    trap 'exit 143' TERM
+    if [ -n "${RFMARK:-}" ]; then printf '%s\n' "$$" > "${RFMARK:?}"; fi
+    printf '{"type":"tool_execution_start"}\n'
+    _i=0; while [ $_i -lt 300 ]; do sleep 0.2; _i=$((_i+1)); done ;;
+  killself)
+    printf '{"type":"agent_start"}\n'
+    kill -KILL $$ ;;
+esac
+EOFRT
+  chmod +x "$C/rtfake.sh"
+  _rt_row() {
+    local _label=$1 _want_rc=$2 _want_reason=$3 _want_sig=$4 _out=$5
+    sig=$(field "$_out" signal 2>/dev/null)
+    le_raw=$(field "$_out" last_stop_reason 2>/dev/null)
+    echo "     rtrow $_label: rc=$rc exit=$(cat "$_out.exit" 2>/dev/null) reason=$(field "$_out" reason 2>/dev/null) signal=$sig stop_exit=$(field "$_out" exit 2>/dev/null) last_stop=$le_raw"
+    check "rtrow $_label: pirun rc $_want_rc" '[ "$rc" = "$_want_rc" ]' "$_out"
+    check "rtrow $_label: .exit $_want_rc" '[ "$(cat "$_out.exit" 2>/dev/null)" = "$_want_rc" ]' "$_out"
+    check "rtrow $_label: .stop exit $_want_rc reason $_want_reason signal $_want_sig" '[ "$(field "$_out" exit)" = "$_want_rc" ] && [ "$(field "$_out" reason)" = "$_want_reason" ] && [ "$sig" = "$_want_sig" ]' "$_out"
+  }
+  # -- auto map rows (finish ... auto -> ended()) --------------------
+  for row in "stop0 stop 0 0 finished" "stop1 stop 1 1 error" "len7 length 7 7 cut-off-length" "abort2 aborted 2 2 cut-off-aborted" "err3 error 3 3 model-error" "noev99 NONE 99 99 error"; do
+    set -- $row
+    _label=$1; _fs=$2; _frc=$3; _wrc=$4; _wr=$5
+    out="$C/rt_$_label"
+    if [ "$_fs" = NONE ]; then
+      ( export PIRESUME=0 RFMODE=plain FRC="$_frc"; unset FSTOP; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+    else
+      ( export PIRESUME=0 RFMODE=plain FSTOP="$_fs" FRC="$_frc"; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+    fi
+    _rt_row "$_label" "$_wrc" "$_wr" "" "$out"
+  done
+  # -- timeout firing (bound 1 s, slow fake) -------------------------
+  out="$C/rt_timeoutfire"
+  ( export PIRESUME=0 RFMODE=slowmark; runp --out "$out" --timeout 1 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+  _rt_row "timeoutfire" 124 timeout "" "$out"
+  # -- 124 without the timeout firing, stopReason length -------------
+  out="$C/rt_124len"
+  ( export PIRESUME=0 RFMODE=plain FSTOP=length FRC=124; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+  _rt_row "124len" 124 cut-off-length "" "$out"
+  # -- 65 no events -> launch-failed; 65 after events -> map ----------
+  out="$C/rt_65noev"
+  ( export PIRESUME=0 RFMODE=plain FRC=65; unset FSTOP; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+  _rt_row "65noev" 65 launch-failed "" "$out"
+  out="$C/rt_65ev"
+  ( export PIRESUME=0 RFMODE=ev65 FSTOP=error FRC=65; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+  _rt_row "65ev" 65 model-error "" "$out"
+  # -- launch failure at try 2 (r8-1 shape, mini) ---------------------
+  cat > "$C/rtlf2.sh" <<'EOFLF2'
+#!/bin/bash
+set -u
+_n=0
+if [ -f "${EVCOUNT:?}" ]; then _n=$(cat "${EVCOUNT:?}"); fi
+_n=$((_n+1)); printf '%s\n' "$_n" > "${EVCOUNT:?}"
+cat > /dev/null
+if [ "$_n" = 1 ]; then
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1
+fi
+echo "bad profile" >&2
+exit 65
+EOFLF2
+  chmod +x "$C/rtlf2.sh"
+  out="$C/rt_lf2"
+  ( export EVCOUNT="$C/rtlf2.count" PIRESUME=0; runp --out "$out" --pi "$C/rtlf2.sh" --prompt go --retry-on 503 --tries 3 --backoff 1 ) > "$C/rt_lf2.log" 2>&1; rc=$?
+  _rt_row "lf2" 65 launch-failed "" "$out"
+  check "rtrow lf2: tries 2" '[ "$(field "$out" tries)" = 2 ]' "$out"
+  # -- pi killed by KILL without the timeout firing -------------------
+  out="$C/rt_killself"
+  ( export PIRESUME=0 RFMODE=killself; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ); rc=$?
+  _rt_row "killself" 137 killed KILL "$out"
+  # -- TERM to pirun -> killed/TERM/143 -------------------------------
+  out="$C/rt_term"
+  rm -f "$C/rt_term.mark"
+  ( export PIRESUME=0 RFMODE=slowmark RFMARK="$C/rt_term.mark"; runp --out "$out" --timeout 30 --pi "$C/rtfake.sh" --prompt go ) > "$C/rt_term.log" 2>&1 &
+  local _bg=$! _i=0 _ppid=""
+  bg_record "$_bg"
+  while [ $_i -lt 100 ] && [ ! -e "$C/rt_term.mark" ]; do sleep 0.2; _i=$((_i+1)); done
+  check "rtrow term: slow fake marker seen" '[ -e "$C/rt_term.mark" ]' "$out"
+  _i=0
+  while [ $_i -lt 100 ]; do
+    _ppid=$(field "$out" pid 2>/dev/null)
+    [ -n "$_ppid" ] && [ "$_ppid" != 0 ] && break
+    _ppid=$(cat "$out.lock/pid" 2>/dev/null)
+    [ -n "$_ppid" ] && break
+    sleep 0.2; _i=$((_i+1))
+  done
+  bg_record "$_ppid"
+  [ -n "$_ppid" ] && kill -TERM "$_ppid" 2>/dev/null
+  _i=0; while [ $_i -lt 150 ] && kill -0 "$_bg" 2>/dev/null; do sleep 0.2; _i=$((_i+1)); done
+  if kill -0 "$_bg" 2>/dev/null; then kill -KILL "$_bg" 2>/dev/null; fi
+  wait "$_bg" 2>/dev/null; rc=$?
+  _i=0; while [ $_i -lt 100 ] && [ ! -e "$out.exit" ]; do sleep 0.2; _i=$((_i+1)); done
+  _rt_row "term" 143 killed TERM "$out"
+  # -- quota-exhausted/75 (reset far beyond a tiny budget) ------------
+  cat > "$C/rtquota.sh" <<'EOFQT'
+#!/bin/bash
+set -u
+cat > /dev/null
+echo '{"type":"auto_retry_end","success":false,"finalError":"429: quota exhausted. Your usage window resets at 2099-01-01T00:00:00Z."}'
+exit 1
+EOFQT
+  chmod +x "$C/rtquota.sh"
+  out="$C/rt_quota"
+  ( export PIRESUME=0; runp --out "$out" --pi "$C/rtquota.sh" --prompt go --hold-on 429 --hold 1 --hold-pad 0 --max-hold 1 --timeout 30 ) > "$C/rt_quota.log" 2>&1; rc=$?
+  _rt_row "quota" 75 quota-exhausted "" "$out"
+  # -- capacity-exhausted/75 (hold budget used up) --------------------
+  # Modelled on t_hold_timing_held_secs_counts_scheduled_hold: --hold 2
+  # with --max-hold 1 holds 1 s, then the next try's 503 finds no budget.
+  out="$C/rt_cap"
+  ( export PIRESUME=0; runp --out "$out" --model omniroute/capbudget/m1 --hold-on 503 --hold 2 --max-hold 1 --tries 3 --prompt down --timeout 30 ) > "$C/rt_cap.log" 2>&1; rc=$?
+  _rt_row "capacity" 75 capacity-exhausted "" "$out"
+  return 0
+}
+
+
+t_reason_readme_table_matches_table_rows() {
+  # r8-4 (r6 emxb/F-P1-3): every reason word in the README "Stop reasons"
+  # table is produced by at least one row of
+  # t_reason_every_ending_path_table, and every reason a row produces
+  # is in that README table. The produced set is the _rt_row expected
+  # reasons in that case plus the reason produced by the existing
+  # cases named in the table case header (watcher 137/KILL and usage
+  # launch-failed both produce words already in the table rows, so
+  # the table is still the producer for every word). A README row with
+  # no producer, or a produced reason with no README row, fails here.
+  # Exhaustive reason universe (pirun.sh header + README table):
+  # finished cut-off-length cut-off-aborted model-error error timeout
+  # launch-failed killed quota-exhausted capacity-exhausted.
+  local readme=$HERE/README.md table_case=$HERE/test-fixes.sh
+  [ -f "$readme" ] || { check "readme reasons: readme exists" 'false' ""; return; }
+  local _rows _produced _readme_reasons _r _w _missing="" _extra=""
+  _rows=$(awk '/^t_reason_every_ending_path_table\(\)/,/^t_reason_readme_table_matches_table_rows\(\)/' "$table_case" 2>/dev/null)
+  check "readme reasons: table case found" '[ -n "$_rows" ]' ""
+  _produced=$(printf '%s\n' "$_rows" | grep -oE '_rt_row "[^"]*" [0-9]+ [a-z][a-z-]*' | awk '{print $4}' | sort -u)
+  # rows whose reason comes from the loop variable _wr (auto map rows):
+  # expand the loop list literally.
+  _produced=$( { printf '%s\n' "$_produced"; printf '%s\n' "stop0 stop 0 0 finished" "stop1 stop 1 1 error" "len7 length 7 7 cut-off-length" "abort2 aborted 2 2 cut-off-aborted" "err3 error 3 3 model-error" "noev99 NONE 99 99 error" | awk '{print $5}'; } | sort -u)
+  _readme_reasons=$(awk '/^## Stop reasons/,/^## Exit codes/' "$readme" 2>/dev/null | grep -oE '^\| `[^`]+`' | sed 's/| `//; s/`$//' | sort -u)
+  echo "     readme reasons: produced=[$(printf '%s' "$_produced" | tr '\n' ' ')] readme=[$(printf '%s' "$_readme_reasons" | tr '\n' ' ')]"
+  _produced=$(printf '%s\n' "$_produced" | tr '\n' ' ')
+  _readme_reasons=$(printf '%s\n' "$_readme_reasons" | tr '\n' ' ')
+  check "readme reasons: README table has rows" '[ -n "$_readme_reasons" ]' ""
+  check "readme reasons: table rows produce reasons" '[ -n "$_produced" ]' ""
+  for _r in $_readme_reasons; do
+    case " $_produced " in *" $_r "*) :;; *) _missing="$_missing $_r";; esac
+  done
+  for _w in $_produced; do
+    case " $_readme_reasons " in *" $_w "*) :;; *) _extra="$_extra $_w";; esac
+  done
+  if [ -n "$_missing" ]; then echo "     readme reasons: README rows with no table producer:$_missing"; fi
+  if [ -n "$_extra" ]; then echo "     readme reasons: produced reasons with no README row:$_extra"; fi
+  check "readme reasons: every README reason is produced by a table row" '[ -z "$_missing" ]' ""
+  check "readme reasons: every produced reason is in the README table" '[ -z "$_extra" ]' ""
+  check "readme reasons: produced set equals README set" '[ "$_produced" = "$_readme_reasons" ]' ""
+  return 0
+}
+
+
+t_reason_bash_passes_only_known_reasons() {
+  # r8-4 structural guard: the bash side of pirun.sh may only pass the
+  # known unmapped reasons to finish(). The model stop-reason map
+  # (finished/error/model-error/cut-off-*) lives only in ended() in the
+  # PY block; a bash call passing one of those words would bypass it.
+  # Finds every bash finish call site (outside the PY block, outside
+  # comments, excluding the finish() definition) and fails unless the
+  # second word is one of auto, timeout, killed, launch-failed,
+  # quota-exhausted, capacity-exhausted. Also fails if no call sites
+  # are found and if any known reason disappears, so the guard cannot
+  # pass vacuously.
+  local pirun=$HERE/pirun.sh
+  [ -f "$pirun" ] || { check "bash reasons: pirun.sh exists" 'false' ""; return; }
+  local _calls="" _reasons="" _n=0 _bad="" _r=""
+  _calls=$(python3 -I -B -c '
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+on = False
+for ln in lines:
+    if not on and ln == "PY=" + chr(39):
+        on = True; continue
+    if on and ln == chr(39):
+        on = False; continue
+    if on: continue
+    s = ln.strip()
+    if s.startswith("#"): continue
+    s = s.split("#", 1)[0]
+    for m in re.finditer(r"(?:^|[;|\s(])finish\s+(\S+)\s+(\S+)", s):
+        print(m.group(1) + " " + m.group(2))
+' "$pirun" 2>/dev/null)
+  _reasons=$(printf '%s\n' "$_calls" | awk 'NF{print $2}' | sort -u)
+  _reasons=$(printf '%s\n' "$_reasons" | tr '\n' ' ')
+  _n=$(printf '%s\n' "$_calls" | grep -c . 2>/dev/null); _n=$(printf '%s' "$_n" | tr -d ' ')
+  echo "     bash reasons: found $_n bash finish call site(s):"
+  printf '%s\n' "$_calls" | sed 's/^/       /'
+  echo "     bash reasons: distinct reasons: $(printf '%s' "$_reasons" | tr '\n' ' ')"
+  check "bash reasons: at least one finish call site found (non-vacuous)" '[ "$_n" -ge 1 ]' ""
+  local _cov=1 _kr=""
+  for _kr in auto timeout killed launch-failed quota-exhausted capacity-exhausted; do
+    case " $_reasons " in *" $_kr "*) :;; *) _cov=0;; esac
+  done
+  check "bash reasons: call sites cover the known reasons" '[ "$_cov" = 1 ]' ""
+  for _r in $_reasons; do
+    case "$_r" in
+      auto|timeout|killed|launch-failed|quota-exhausted|capacity-exhausted) :;;
+      *) _bad="$_bad $_r" ;;
+    esac
+  done
+  if [ -n "$_bad" ]; then echo "     bash reasons: bad reason word(s):$_bad"; fi
+  check "bash reasons: every bash finish reason is a known unmapped reason" '[ -z "$_bad" ]' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do

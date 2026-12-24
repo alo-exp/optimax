@@ -1,0 +1,6 @@
+# killer: t_reason_every_ending_path_table
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1239,1 +1239,1 @@
+-  124) if [ "$TIMEDOUT" = 1 ]; then finish 124 timeout ""; else finish 124 auto ""; fi;;
++  124) if [ "$TIMEDOUT" = 1 ]; then finish 124 auto ""; else finish 124 auto ""; fi;;
