@@ -153,6 +153,32 @@ check "mutant gate: second killer failing still KILLED" 'grep -q "^KILLED good-s
 grc=$(run_gate "${ROOT:?}/g-mixed.out" "${gdir:?}/good-killed.patch" "${gdir:?}/good-survived.patch" "${gdir:?}/badpatch.patch")
 check "mutant gate: mixed run summary counts" 'grep -qx "killed=1 bad=1 survived=1" "${ROOT:?}/g-mixed.out"'
 check "mutant gate: mixed run exits non-zero" '[ "$grc" != 0 ]'
+# --- B3: a patch that only applies with fuzz is BADPATCH ---
+# No fixture covered the no-fuzz rule (gate contract and patch step):
+# corrupt ONE context line at the hunk edge. patch then still exits 0
+# ("succeeded ... with fuzz 1"), so only the gate's fuzz branch can
+# reject it. First prove the fixture really is that shape here.
+cp "${gdir:?}/good-killed.patch" "${gdir:?}/fuzz.patch"
+python3 -I -B -c '
+import sys
+t = open(sys.argv[1]).read()
+ls = t.splitlines(True)
+for i, l in enumerate(ls):
+    if l.rstrip("\n") == "   esac":
+        ls[i] = "   escFX\n"
+        break
+else:
+    raise SystemExit("fuzz fixture: edge context line not found")
+open(sys.argv[2], "w").write("".join(ls))
+' "${gdir:?}/fuzz.patch" "${gdir:?}/fuzz.patch.tmp"
+mv "${gdir:?}/fuzz.patch.tmp" "${gdir:?}/fuzz.patch"
+fuzzcheck="${ROOT:?}/fuzz-check"; mkdir -p "${fuzzcheck:?}"
+cp "${HERE:?}/pirun.sh" "${fuzzcheck:?}/pirun.sh"
+( cd "${fuzzcheck:?}" && perl -e 'alarm 20; exec @ARGV' patch --batch -p3 --dry-run --verbose < "${gdir:?}/fuzz.patch" ) >"${ROOT:?}/fuzz-dry.out" 2>&1; frc=$?
+check "mutant gate fuzz fixture: applies only with fuzz (dry-run rc 0, log says fuzz)" '[ "$frc" = 0 ] && grep -q "fuzz" "${ROOT:?}/fuzz-dry.out"'
+grc=$(run_gate "${ROOT:?}/g-fuzz.out" "${gdir:?}/fuzz.patch")
+check "mutant gate: fuzz-only mutant is BADPATCH" 'grep -q "^BADPATCH fuzz.patch" "${ROOT:?}/g-fuzz.out"'
+check "mutant gate: fuzz BADPATCH exits non-zero" '[ "$grc" != 0 ]'
 # --- A: relative patch paths resolve against the caller cwd, not the gate copy ---
 grc=$(cd "${ROOT:?}" && perl -e 'alarm 20; exec @ARGV' "$GATE" --tests "$FAKE" patches/good-killed.patch >"${ROOT:?}/g-rel.out" 2>&1; echo $?)
 check "mutant gate: relative patch path gives same verdict as absolute (KILLED)" 'grep -q "^KILLED good-killed.patch" "${ROOT:?}/g-rel.out"'
@@ -176,6 +202,15 @@ check "mutant gate: gate killed leaked leftover" '[ "$leakal" = 0 ]'
 [ -n "$leakpid" ] && kill -KILL "$leakpid" 2>/dev/null
 check "mutant gate: header documents LEAK verdict" 'grep -qi "LEAK" "$GATE"'
 check "mutant gate: never mentions test-pirun" '! grep -q "test-pirun" "${ROOT:?}/g-killed.out"'
+# --- B2: the default (no --tests) command ---
+# The check above only greps g-killed.out, which the fake --tests runner
+# writes, so it cannot see the gate's default command at all. Pin the
+# gate's non-comment source instead: comment lines (first non-blank is #)
+# are stripped, so the header's "Never runs test-pirun.sh" does not count.
+gcode="${ROOT:?}/gate-code.out"
+sed 's/^[[:space:]]*#.*$//' "$GATE" > "${gcode:?}"
+check "mutant gate: default command names test-fixes.sh (non-comment source)" 'grep -qF "test-fixes.sh" "${gcode:?}"'
+check "mutant gate: non-comment source never names test-pirun" '! grep -qF "test-pirun" "${gcode:?}"'
 
 # --- D: the gate's watcher match is exact ---
 # The gate finds a leaked pirun by its argv (the gate copy's pirun.sh) and kills
