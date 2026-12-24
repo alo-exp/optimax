@@ -115,7 +115,7 @@ except Exception: print("")' "$_sf" 2>/dev/null)
     /usr/bin/pgrep -f "$C/" 2>/dev/null | grep -qx "$_sp" || continue
     case " $roots " in *" $_sp "*) :;; *) roots="$roots $_sp";; esac
     _pfx=${_sf%.stop}
-    for _wp in $(/usr/bin/pgrep -f "watch ${_pfx} ${_sp} [0-9]+" 2>/dev/null); do
+    for _wp in $(/usr/bin/pgrep -f "(^| )watch ${_pfx} ${_sp} [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z( |\$)" 2>/dev/null); do
       case $_wp in ''|*[!0-9]*) continue;; esac
       case " $roots " in *" $_wp "*) :;; *) roots="$roots $_wp";; esac
     done

@@ -69,27 +69,30 @@ _gate_group_pids() { # _gate_group_pids PGID: print live pids in process group P
   case $_g in ''|*[!0-9]*) return 0;; esac
   for _p in $(/usr/bin/pgrep -g "$_g" 2>/dev/null); do case $_p in ''|*[!0-9]*) continue;; esac; printf '%s\n' "$_p"; done
 }
-_gate_kill_all() { # _gate_kill_all PIDS...: TERM, short wait, then KILL, only these pids and their group
-  local _all="$*" _p="" _grp="" _i=0 _alive=""
+_gate_kill_all() { # _gate_kill_all PIDS...: TERM, short wait, then KILL, only these pids
+  local _all="$*" _p="" _i=0 _alive=""
   for _p in $_all; do kill -TERM "$_p" 2>/dev/null; done
   while [ $_i -lt 25 ]; do _alive=""; for _p in $_all; do kill -0 "$_p" 2>/dev/null && _alive="$_alive $_p"; done; [ -z "$_alive" ] && break; sleep 0.2; _i=$((_i+1)); done
   for _p in $_all; do kill -KILL "$_p" 2>/dev/null; done
   _i=0
   while [ $_i -lt 25 ]; do _alive=""; for _p in $_all; do kill -0 "$_p" 2>/dev/null && _alive="$_alive $_p"; done; [ -z "$_alive" ] && break; sleep 0.2; _i=$((_i+1)); done
 }
-_gate_any_alive() { # _gate_any_alive PIDS...: 0 when any listed pid is alive
-  local _p=""
-  for _p in "$@"; do case $_p in ''|*[!0-9]*) continue;; esac; kill -0 "$_p" 2>/dev/null && return 0; done
-  return 1
-}
 
-_gate_watch_pid() { # _gate_watch_pid PIRUNPID PREFIXDIR: print the watcher pid for PREFIX (pgrep -f "watch PREFIX PIRUNPID"), empty when none
-  local _pp=$1 _pfx=$2 _w=""
-  case $_pp in ''|*[!0-9]*) return 0;; esac
-  [ -n "$_pfx" ] || return 0
-  _w=$(/usr/bin/pgrep -f "watch ${_pfx} ${_pp} " 2>/dev/null | head -1)
-  case $_w in ''|*[!0-9]*) :;; *) printf '%s\n' "$_w";; esac
+# A gate killed mid-run (TERM, INT, HUP) must not leave its copy or the killer it
+# is running: kill that killer's group and recorded pids (only pids this gate
+# started), remove the copy dir, exit 128+signal.
+work=; klead=; kbg=
+_gate_on_signal() { # _gate_on_signal SIGNUM
+  local _sn=$1 _pids=""
+  trap '' TERM INT HUP
+  for _g in $klead $kbg; do case $_g in ''|*[!0-9]*) continue;; esac; _pids="$_pids $_g $(_gate_group_pids "$_g") $(_gate_children "$_g")"; done
+  [ -z "${_pids// /}" ] || _gate_kill_all $_pids
+  case "${work:-}" in /private/tmp/fx-mutant-gate.*) rm -rf "${work:?}";; esac
+  exit $((128 + _sn))
 }
+trap '_gate_on_signal 15' TERM
+trap '_gate_on_signal 2' INT
+trap '_gate_on_signal 1' HUP
 
 killed=0; bad=0; survived=0
 for patch_path in $patches; do
