@@ -1508,7 +1508,10 @@ EOSLOW
 }
 
 t_signal_timing_quit_pipe_when_started_ignored() {
-  local real bg rc i ppid childpid gone sig num want marker pfx
+  # Wall-clock waits (child 20 s, marker 15 s, .exit 10 s, child-gone 15 s)
+  # instead of sleep counts, so a slow host cannot stretch a mutated run
+  # past the 60 s gate alarm: each signal fails fast and prints its checks.
+  local real bg rc i ppid childpid gone sig num want marker pfx t0 failed
   real=
   for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { real=$_cand; break; }; done
   [ -n "$real" ] || real=$(type -P python3)
@@ -1537,36 +1540,58 @@ EOSLOW
     bg=$!
     bg_record "$bg"
     childpid=
-    i=0
-    while [ $i -lt 100 ]; do
+    t0=$SECONDS
+    while :; do
       childpid=$(field "$pfx" child)
       [ -n "$childpid" ] && [ "$childpid" != 0 ] && break
-      sleep 0.2; i=$((i+1))
+      [ $((SECONDS-t0)) -ge 20 ] && break
+      sleep 0.2
     done
     ppid=$(field "$pfx" pid)
     bg_record "$ppid"
     bg_record "$childpid"
     check "ign$sig: child seen" '[ -n "$childpid" ]' "$pfx"
     check "ign$sig: .stop pid equals bg pid (exec kept pid)" '[ "$ppid" = "$bg" ]' "$pfx"
-    i=0
-    while [ $i -lt 75 ]; do
+    t0=$SECONDS
+    while :; do
       [ -f "$FAKELOG.all" ] && grep -q "$marker" "$FAKELOG.all" 2>/dev/null && break
-      sleep 0.2; i=$((i+1))
+      [ $((SECONDS-t0)) -ge 15 ] && break
+      sleep 0.2
     done
+    failed=0
     [ -n "$ppid" ] && kill -$sig "$ppid" 2>/dev/null
-    i=0
-    while [ $i -lt 100 ] && [ ! -e "$pfx.exit" ]; do sleep 0.2; i=$((i+1)); done
-    if [ ! -e "$pfx.exit" ] && [ -n "$ppid" ] && kill -0 "$ppid" 2>/dev/null; then kill -TERM "$ppid" 2>/dev/null; fi
+    t0=$SECONDS
+    while :; do
+      [ -e "$pfx.exit" ] && break
+      [ $((SECONDS-t0)) -ge 10 ] && break
+      sleep 0.2
+    done
+    if [ ! -e "$pfx.exit" ]; then
+      failed=1
+      check "ign$sig: pirun rc $want" 'false' "$pfx"
+      check "ign$sig: .exit $want" 'false' "$pfx"
+      check "ign$sig: record exit $want reason killed signal $sig" 'false' "$pfx"
+      check "ign$sig: child gone within 15s" 'false' "$pfx"
+      if [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
+      if [ -n "$ppid" ]; then kill -TERM "$ppid" 2>/dev/null; fi
+      t0=$SECONDS
+      while kill -0 "$bg" 2>/dev/null && [ $((SECONDS-t0)) -lt 3 ]; do sleep 0.2; done
+      if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+      wait "$bg" 2>/dev/null; rc=$?
+      continue
+    fi
     i=0
     while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
     if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
     wait "$bg" 2>/dev/null; rc=$?
     gone=0
-    i=0
-    while [ $i -lt 75 ]; do
+    t0=$SECONDS
+    while :; do
       if [ -z "$childpid" ] || ! kill -0 "$childpid" 2>/dev/null; then gone=1; break; fi
-      sleep 0.2; i=$((i+1))
+      [ $((SECONDS-t0)) -ge 15 ] && break
+      sleep 0.2
     done
+    if [ "$gone" = 0 ] && [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
     check "ign$sig: pirun rc $want" '[ "$rc" = "$want" ]' "$pfx"
     check "ign$sig: .exit $want" '[ "$(cat $pfx.exit 2>/dev/null)" = "$want" ]' "$pfx"
     check "ign$sig: record exit $want reason killed signal $sig" '[ "$(field $pfx exit)" = "$want" ] && [ "$(field $pfx reason)" = killed ] && [ "$(field $pfx signal)" = "$sig" ]' "$pfx"
@@ -3634,23 +3659,46 @@ _stubborn_child_pids() {
 }
 
 t_timeout_timing_stubborn_child_killed() {
-  # Bound 200 x 0.2 s = 40 s pins the -k 30 grace for TO=2 (2 + 30 + slack):
-  # a mutant -k 45 (2 + 45 + slack > 40 s) fails the exited check.
-  local bg rc i childpid fakepid gone ppid exited
+  # Wall-clock 40 s bound pins the -k 30 grace for TO=2 (2 + 30 + slack):
+  # a mutant -k 45 (2 + 45 + slack > 40 s) fails the exited check. The
+  # deadline is wall clock, not a sleep count, so a slow host cannot stretch
+  # it; on a miss the case prints its FAIL checks at once, kills only the
+  # recorded pids, and returns well under the gate alarm.
+  local bg rc i childpid fakepid gone ppid exited t0
   runp --out "$C/out" --timeout 2 --prompt termignore >"$C/run.log" 2>&1 &
   bg=$!
   bg_record "$bg"
   _stubborn_child_pids "$C/out" "$bg" "$C/pids" 50
-  exited=0; i=0
-  while [ $i -lt 200 ]; do if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi; sleep 0.2; i=$((i+1)); done
+  t0=$SECONDS
+  exited=0
+  while :; do
+    if [ -e "$C/out.exit" ] && ! kill -0 "$bg" 2>/dev/null; then exited=1; break; fi
+    if [ $((SECONDS-t0)) -ge 40 ]; then break; fi
+    sleep 0.2
+  done
   if [ $exited = 0 ]; then
+    check "timeout stubborn: fake pid seen" '[ -n "$fakepid" ]' "$C/out"
+    check "timeout stubborn: exited within 40s bound" '[ "$exited" = 1 ]' "$C/out"
+    check "timeout stubborn: .exit 137 reason timeout" '[ "$(cat $C/out.exit 2>/dev/null)" = 137 ] && [ "$(field $C/out reason)" = timeout ] && [ "$rc" = 137 ]' "$C/out"
+    check "timeout stubborn: fake gone" '[ "$gone" = 1 ]' "$C/out"
+    # fast failure return: kill only pids this case recorded (bg, ppid,
+    # childpid, fakepid), never by name; bounded wall-clock waits only.
+    if [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
+    if [ -n "$childpid" ]; then kill -KILL "$childpid" 2>/dev/null; fi
     if [ -n "$ppid" ]; then kill -TERM "$ppid" 2>/dev/null; fi
-    i=0; while [ $i -lt 25 ] && kill -0 "$bg" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
+    t0=$SECONDS
+    while kill -0 "$bg" 2>/dev/null && [ $((SECONDS-t0)) -lt 3 ]; do sleep 0.2; done
     if kill -0 "$bg" 2>/dev/null; then kill -KILL "$bg" 2>/dev/null; fi
+    wait "$bg" 2>/dev/null; rc=$?
+    return 0
   fi
   wait "$bg" 2>/dev/null; rc=$?
-  gone=0; i=0
-  while [ $i -lt 50 ]; do if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi; sleep 0.2; i=$((i+1)); done
+  gone=0; t0=$SECONDS
+  while :; do
+    if [ -z "$fakepid" ] || ! kill -0 "$fakepid" 2>/dev/null; then gone=1; break; fi
+    if [ $((SECONDS-t0)) -ge 10 ]; then break; fi
+    sleep 0.2
+  done
   if [ "$gone" = 0 ] && [ -n "$fakepid" ]; then kill -KILL "$fakepid" 2>/dev/null; fi
   check "timeout stubborn: fake pid seen" '[ -n "$fakepid" ]' "$C/out"
   check "timeout stubborn: exited within 40s bound" '[ "$exited" = 1 ]' "$C/out"
