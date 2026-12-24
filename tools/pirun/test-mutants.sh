@@ -82,6 +82,9 @@ cat > "${FAKE:?}" <<'FAKEEOF'
 set -u
 case "${1:-}" in
   t_fake_fail) echo "FAIL $1 :: fake failure"; echo "pass=0 fail=1"; exit 1;;
+  t_fake_timeout) echo "timeout-fake-marker-start"; sleep 30; echo "FAIL $1 :: fake slow"; echo "pass=0 fail=1"; exit 1;;
+  t_fake_crash) echo "crash-fake-marker"; echo "some crash diagnostic" >&2; exit 3;;
+  t_fake_noisy) _n=0; while [ "$_n" -lt 25 ]; do echo "noisy-line-$_n"; _n=$((_n+1)); done; echo "ok   $1"; echo "pass=1 fail=0"; exit 0;;
   t_fake_nothing) echo "FAIL -k $1 matched nothing"; echo "pass=0 fail=1"; exit 1;;
   t_fake_leak) echo "FAIL $1 :: fake leak failure"; /bin/bash -c 'echo $$ > "$1"; exec sleep 60' leak "$PIRUN_LEAK_PIDFILE" </dev/null >/dev/null 2>&1 & echo "pass=0 fail=1"; exit 1;;
   t_fake_leak_decoy) python3 -I -B -c 'import os,sys; os.setsid(); os.execv("/bin/sleep", [sys.argv[1], "60"])' "fake-pirun $(pwd -P)/pirun.sh" </dev/null >/dev/null 2>&1 &
@@ -100,6 +103,10 @@ run_gate() { # run_gate OUT PATCH...  (uses --tests "$FAKE"; echoes gate rc)
   local out=$1; shift
   perl -e 'alarm 20; exec @ARGV' "$GATE" --tests "$FAKE" "$@" >"${out:?}" 2>&1; echo $?
 }
+run_gate_alarm() { # run_gate_alarm OUT SECS PATCH...  (short gate alarm via MUTANT_GATE_ALARM; echoes gate rc)
+  local out=$1 alarmsecs=$2; shift 2
+  MUTANT_GATE_ALARM="${alarmsecs:?}" perl -e 'alarm 20; exec @ARGV' "$GATE" --tests "$FAKE" "$@" >"${out:?}" 2>&1; echo $?
+}
 gdir="${ROOT:?}/patches"; mkdir -p "${gdir:?}"
 # Harmless comment mutant: applies cleanly at this head.
 mutate "${SRC:?}" "${ROOT:?}/pirun-good.sh" "small Python program" "tiny Python program"
@@ -110,6 +117,9 @@ mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-noheader.patch"
 # A patch with a killer header but a second killer that fails: still KILLED.
 mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-second.patch" t_fake_ok t_fake_fail
 mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-leak.patch" t_fake_leak
+mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-timeout.patch" t_fake_timeout
+mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-crash.patch" t_fake_crash
+mkpatch "${SRC:?}" "${ROOT:?}/pirun-good.sh" "${gdir:?}/good-noisy.patch" t_fake_noisy
 # Hunk does not apply: corrupt two context lines of the good patch.
 python3 -I -B -c '
 import sys
@@ -138,6 +148,32 @@ grc=$(run_gate "${ROOT:?}/g-killed.out" "${gdir:?}/good-killed.patch")
 check "mutant gate: failing killer gives KILLED" 'grep -q "^KILLED good-killed.patch" "${ROOT:?}/g-killed.out"'
 check "mutant gate: KILLED exits 0" '[ "$grc" = 0 ]'
 check "mutant gate: KILLED summary counts" 'grep -qx "killed=1 bad=0 survived=0" "${ROOT:?}/g-killed.out"'
+# r6-10 cycle 1: a killer cut off by the gate alarm is TIMEOUT (bad), not SURVIVED.
+grc=$(run_gate_alarm "${ROOT:?}/g-timeout.out" 2 "${gdir:?}/good-timeout.patch")
+check "mutant gate: alarm-cut killer gives TIMEOUT" 'grep -q "^TIMEOUT good-timeout.patch" "${ROOT:?}/g-timeout.out"'
+check "mutant gate: TIMEOUT exits non-zero" '[ "$grc" != 0 ]'
+check "mutant gate: TIMEOUT summary counts as bad" 'grep -qx "killed=0 bad=1 survived=0" "${ROOT:?}/g-timeout.out"'
+check "mutant gate: header documents TIMEOUT verdict" 'grep -q "^#.*TIMEOUT" "$GATE"'
+# r6-10 cycle 2: a killer exiting non-zero with no FAIL line (and no alarm) is CRASH (bad), not SURVIVED.
+grc=$(run_gate "${ROOT:?}/g-crash.out" "${gdir:?}/good-crash.patch")
+check "mutant gate: crash killer gives CRASH" 'grep -q "^CRASH good-crash.patch" "${ROOT:?}/g-crash.out"'
+check "mutant gate: CRASH exits non-zero" '[ "$grc" != 0 ]'
+check "mutant gate: CRASH summary counts as bad" 'grep -qx "killed=0 bad=1 survived=0" "${ROOT:?}/g-crash.out"'
+check "mutant gate: header documents CRASH verdict" 'grep -q "^#.*CRASH" "$GATE"'
+# r6-10 cycle 3: for every non-KILLED verdict the gate prints the last 20 lines
+# of that killer's output, each prefixed "  | ", just before the verdict line.
+grc=$(run_gate "${ROOT:?}/g-noisy.out" "${gdir:?}/good-noisy.patch")
+check "mutant gate: noisy SURVIVED prints last-20 marker line" 'grep -q "^  | noisy-line-24$" "${ROOT:?}/g-noisy.out"'
+check "mutant gate: noisy SURVIVED omits lines beyond last 20" '! grep -q "noisy-line-4$" "${ROOT:?}/g-noisy.out"'
+check "mutant gate: noisy SURVIVED prints exactly 20 tail lines" '[ "$(grep -c "^  | " "${ROOT:?}/g-noisy.out")" = 20 ]'
+check "mutant gate: tail lines precede the verdict line" '_pre=$(grep -B1 "^SURVIVED good-noisy.patch" "${ROOT:?}/g-noisy.out" | head -1); case $_pre in "  | "*) true;; *) false;; esac'
+grc=$(run_gate "${ROOT:?}/g-crash2.out" "${gdir:?}/good-crash.patch")
+check "mutant gate: CRASH prints killer tail" 'grep -q "^  | crash-fake-marker$" "${ROOT:?}/g-crash2.out"'
+grc=$(run_gate_alarm "${ROOT:?}/g-timeout2.out" 2 "${gdir:?}/good-timeout.patch")
+check "mutant gate: TIMEOUT prints killer tail" 'grep -q "^  | timeout-fake-marker-start$" "${ROOT:?}/g-timeout2.out"'
+grc=$(run_gate "${ROOT:?}/g-killed2.out" "${gdir:?}/good-killed.patch")
+check "mutant gate: KILLED prints no tail lines" '! grep -q "^  | " "${ROOT:?}/g-killed2.out"'
+check "mutant gate: header documents offset-tail rule" 'grep -qi "last 20 lines" "$GATE"'   
 grc=$(run_gate "${ROOT:?}/g-survived.out" "${gdir:?}/good-survived.patch")
 check "mutant gate: passing killer gives SURVIVED" 'grep -q "^SURVIVED good-survived.patch" "${ROOT:?}/g-survived.out"'
 check "mutant gate: SURVIVED exits non-zero" '[ "$grc" != 0 ]'
