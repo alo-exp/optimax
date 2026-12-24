@@ -50,7 +50,7 @@ Lean launch is on by default (`PILEAN` default 1). It adds `--no-skills`, `--off
 | --- | --- |
 | `PREFIX.events.jsonl` | pi's stdout. |
 | `PREFIX.stderr` | pi's stderr. |
-| `PREFIX.model` | One `slot ...` line per try. The launcher writes its header line first. |
+| `PREFIX.model` | One `slot ...` line per try. The launcher writes its header line first. Default-group env notes also go here, or to stderr when there is no `--out`. |
 | `PREFIX.try<k>.events.jsonl` | Events of a try that was retried or held. |
 | `PREFIX.report.md` | Output of the `--report` script. It is written even after a kill. Exception: no report.md is written when the run failed before pi started (a usage or launch failure, with no events file); `.exit` and `.stop` are still written. |
 | `PREFIX.stop` | JSON record. See below. |
@@ -208,14 +208,14 @@ Numeric environment variables must be a whole number of at most 9 digits after r
 | `PICPUSTEP` | 15 | refuse with exit 2 | used as given (0); above 86400 refused with exit 2 |
 | `PISTARTS` | 2 | refuse with exit 2 | counts as 1 |
 | `PIHARDCAP` | (none) | refuse with exit 2 | counts as 1 |
-| `PIREPORTTO` | 300 | default with a note in `PREFIX.model` | 0 gives 300 |
-| `PISLOTGRACE` | 5 | default with a note in `PREFIX.model` | stays 0 |
-| `PIMAXRESUME` | 2 | default with a note in `PREFIX.model` | stays 0 |
+| `PIREPORTTO` | 300 | default with a note in `PREFIX.model`, or to stderr when there is no `--out` | 0 gives 300 |
+| `PISLOTGRACE` | 5 | default with a note in `PREFIX.model`, or to stderr when there is no `--out` | stays 0 |
+| `PIMAXRESUME` | 2 | default with a note in `PREFIX.model`, or to stderr when there is no `--out` | stays 0 |
 | `PIHOLDDEFAULT` | 1 | flag: 0 is off | 0 turns it off |
 | `PIRESUME` | 1 | flag: 0 is off | 0 turns it off |
 | `PILEAN` | 1 | flag: 0 is off | 0 turns it off |
 
-Refuse means a bad value is a usage error before any slot is taken: `<NAME> must be a whole number of at most 9 digits`, exit 2. Default with a note means a bad value uses the default and writes one line to `PREFIX.model`: `<NAME>=<value> is not a whole number of at most 9 digits: using <default> <time>`, with `<value>` printed by `printf %q`. Flag means 0 turns it off and any other value leaves it on; flags are not number-checked.
+Refuse means a bad value is a usage error before any slot is taken: `<NAME> must be a whole number of at most 9 digits`, exit 2. Default with a note means a bad value uses the default and writes one line to `PREFIX.model`, or to stderr when there is no `--out`: `<NAME>=<value> is not a whole number of at most 9 digits: using <default> <time>`, with `<value>` printed by `printf %q`. Flag means 0 turns it off and any other value leaves it on; flags are not number-checked.
 
 ## Install and test
 

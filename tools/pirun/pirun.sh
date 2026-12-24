@@ -106,7 +106,7 @@
 # PIPOOLIDLE, PICPUHI, PICPULO, PICPUWIN, PICPUSTEP, PISTARTS, PIHARDCAP) are a usage error with exit 2
 # before any slot is taken (PICPUWIN/PICPUSTEP above 86400 are refused the same way, 86400 is the accepted maximum);
 # default-group vars (PIREPORTTO, PISLOTGRACE, PIMAXRESUME) use the default and
-# write one note line to PREFIX.model. Below-1 handling is unchanged per var (see README Environment).
+# write one note line to PREFIX.model (or to stderr when there is no --out). Below-1 handling is unchanged per var (see README Environment).
 
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
@@ -129,8 +129,9 @@ unset PIRUN_ENVNOTES
 # NAME. POLICY refuse: a bad value is a usage error, exit 2. POLICY default:
 # a bad value uses DEFAULT and NAME plus a note line is appended to
 # _ENV_NOTES (for pass 1, _CARRIED_ENVNOTES carries it across the re-exec;
-# it is written to PREFIX.model only after the watcher has cleared the old
-# record, and the carried var is unset again in pass 2, so pi never sees it).
+# it is written to PREFIX.model (or to stderr when there is no --out) only
+# after the watcher has cleared the old record,
+# and the carried var is unset again in pass 2, so pi never sees it).
 # An unset or empty NAME still means DEFAULT and never notes. What a value
 # of 0 does is the caller's business, applied right after this call as today.
 env_num_good() { # env_num_good VALUE: true when VALUE is 1-9 digits after removing leading zeros ("0"/"000" are 0)
@@ -791,7 +792,7 @@ for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFS
 os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "${ORIGARGS[@]}"
 fi
 unset _REEXEC_PASS _CARRIED_STARTED _CARRIED_ENVNOTES
-if [ -n "$_ENV_NOTES" ]; then printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; _ENV_NOTES=; fi
+if [ -n "$_ENV_NOTES" ]; then if [ -n "$OUT" ]; then printf '%s\n' "$_ENV_NOTES" >> "$OUT.model"; else printf '%s\n' "$_ENV_NOTES" >&2; fi; _ENV_NOTES=; fi
 [ -n "$_CARRIED_SIG" ] && SIGP=$_CARRIED_SIG; unset _CARRIED_SIG
 if [ -n "$PARSEERR" ]; then usage "$PARSEERR"; fi
 for v in OUT TO SB WD AD MODEL TH; do [ -n "${!v}" ] || usage "missing a required option ($v)"; done
