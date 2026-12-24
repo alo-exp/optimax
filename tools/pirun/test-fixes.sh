@@ -8248,6 +8248,218 @@ t_doc_stop_reason_other_codes_map() {
   return 0
 }
 
+t_launch_failed_last_try_after_retry() {
+  # r8-1 cycle 1 RED (exha/F-P1-1): try 1 prints a finalError 503 and is
+  # archived by --retry-on; try 2 exits 65 at once, writes an empty main
+  # events file and "bad profile" to stderr. The record describes the
+  # LAST try: exit 65, reason launch-failed, tries 2, last_event and
+  # last_stop_reason null, final_error from try 2 stderr (not the try 1
+  # 503), no report.md and the extract never runs.
+  local rc le_raw ls_raw fe_raw out
+  out="$C/lf1/o"
+  mkdir -p "${C:?}/lf1"
+  cat > "${C:?}/lf1/fake.sh" <<'LFFAKE1'
+#!/bin/bash
+set -u
+_n=0
+if [ -f "${EVCOUNT:?}" ]; then _n=$(cat "${EVCOUNT:?}"); fi
+_n=$((_n+1)); printf '%s\n' "$_n" > "${EVCOUNT:?}"
+cat > /dev/null
+if [ "$_n" = 1 ]; then
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1
+fi
+echo "bad profile" >&2
+exit 65
+LFFAKE1
+  chmod +x "${C:?}/lf1/fake.sh"
+  cat > "${C:?}/lf1/x.py" <<PYEOF1
+import sys
+with open("$C/lf1/extract.ran", "w") as _f:
+    _f.write("ran\n")
+print("extract ran")
+PYEOF1
+  ( export EVCOUNT="$C/lf1/count"; runp --out "$out" --pi "$C/lf1/fake.sh" --prompt go --retry-on 503 --tries 3 --backoff 1 --report "$C/lf1/x.py" ) > "${C:?}/lf1/run.log" 2>&1; rc=$?
+  le_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_event"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  ls_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_stop_reason"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  fe_raw=$(field "$out" final_error 2>/dev/null)
+  echo "     launch retry: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) tries=$(field "$out" tries 2>/dev/null) le=$le_raw ls=$ls_raw fe=$fe_raw report=$([ -e "$out.report.md" ] && echo yes || echo no) marker=$([ -e "$C/lf1/extract.ran" ] && echo yes || echo no) stderr=$(cat "$out.stderr" 2>/dev/null)"
+  check "launch retry: pirun rc 65" '[ "$rc" = 65 ]' "$out"
+  check "launch retry: .exit 65" '[ "$(cat "$out.exit" 2>/dev/null)" = 65 ]' "$out"
+  check "launch retry: .stop exit 65 reason launch-failed tries 2" '[ "$(field "$out" exit)" = 65 ] && [ "$(field "$out" reason)" = launch-failed ] && [ "$(field "$out" tries)" = 2 ]' "$out"
+  check "launch retry: final_error has bad profile" 'printf "%s" "$fe_raw" | grep -q "bad profile"' "$out"
+  check "launch retry: final_error not try1 503" '! printf "%s" "$fe_raw" | grep -q "503"' "$out"
+  check "launch retry: last_event null" '[ "$le_raw" = null ]' "$out"
+  check "launch retry: last_stop_reason null" '[ "$ls_raw" = null ]' "$out"
+  check "launch retry: no report.md" '[ ! -e "$out.report.md" ]' "$out"
+  check "launch retry: extract never ran" '[ ! -e "$C/lf1/extract.ran" ]' "$out"
+  return 0
+}
+
+t_launch_failed_single_try_no_report() {
+  # r8-1 cycle 2 (folded r6 emda/F-P1-1, retrospective coverage): written
+  # after the cycle 1 fix, which already skips the report for
+  # launch-failed, so this pins the single-try row and passes on first
+  # run. One try exits 65 with --report, nothing on stdout -> launch-
+  # failed, no report.md, extract never ran, scan fields null.
+  local rc le_raw ls_raw fe_raw out
+  out="$C/lf2/o"
+  mkdir -p "${C:?}/lf2"
+  cat > "${C:?}/lf2/fake.sh" <<'LFFAKE2'
+#!/bin/bash
+set -u
+cat > /dev/null
+echo "bad profile" >&2
+exit 65
+LFFAKE2
+  chmod +x "${C:?}/lf2/fake.sh"
+  cat > "${C:?}/lf2/x.py" <<PYEOF2
+import sys
+with open("$C/lf2/extract.ran", "w") as _f:
+    _f.write("ran\n")
+print("extract ran")
+PYEOF2
+  ( export PIRESUME=0; runp --out "$out" --pi "$C/lf2/fake.sh" --prompt go --report "$C/lf2/x.py" ) > "${C:?}/lf2/run.log" 2>&1; rc=$?
+  le_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_event"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  ls_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_stop_reason"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  fe_raw=$(field "$out" final_error 2>/dev/null)
+  echo "     launch single: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) tries=$(field "$out" tries 2>/dev/null) le=$le_raw ls=$ls_raw fe=$fe_raw report=$([ -e "$out.report.md" ] && echo yes || echo no) marker=$([ -e "$C/lf2/extract.ran" ] && echo yes || echo no)"
+  check "launch single: pirun rc 65" '[ "$rc" = 65 ]' "$out"
+  check "launch single: .exit 65" '[ "$(cat "$out.exit" 2>/dev/null)" = 65 ]' "$out"
+  check "launch single: .stop exit 65 reason launch-failed tries 1" '[ "$(field "$out" exit)" = 65 ] && [ "$(field "$out" reason)" = launch-failed ] && [ "$(field "$out" tries)" = 1 ]' "$out"
+  check "launch single: final_error has bad profile" 'printf "%s" "$fe_raw" | grep -q "bad profile"' "$out"
+  check "launch single: last_event null" '[ "$le_raw" = null ]' "$out"
+  check "launch single: last_stop_reason null" '[ "$ls_raw" = null ]' "$out"
+  check "launch single: no report.md" '[ ! -e "$out.report.md" ]' "$out"
+  check "launch single: extract never ran" '[ ! -e "$C/lf2/extract.ran" ]' "$out"
+  return 0
+}
+
+t_launch_failed_slot_take_try2_no_try1_report() {
+  # r8-1 cycle 3 (retrospective coverage for its assertions, RED by
+  # construction for the trigger): try 1 archives a 503 finalError; on
+  # try 2 slot_take fails (125 launch-failed) before pi starts. The main
+  # events file is absent then (archived by the between-tries mv), so
+  # without the ended() nulling the archived-try fallback would fill
+  # last_event/final_error from try 1 and _ending would write its
+  # report. Deterministic in-test trigger, suggested by the advisor:
+  # the fake on call 1 replaces the case's own PISLOTS dir with a
+  # regular file, so mkdir -p "$PISLOTS" in slot_take fails on try 2.
+  # Only paths runp gave this case are touched ($PISLOTS, under $C).
+  # Expected: exit 125, reason launch-failed, tries 2, scan fields
+  # null, final_error from the pirun stderr line (cannot create slot
+  # dir), no report.md, extract never ran.
+  local rc le_raw ls_raw fe_raw out slots_real
+  out="$C/lf3/o"
+  mkdir -p "${C:?}/lf3"
+  slots_real=$PISLOTS
+  cat > "${C:?}/lf3/fake.sh" <<'LFFAKE3'
+#!/bin/bash
+set -u
+_n=0
+if [ -f "${EVCOUNT:?}" ]; then _n=$(cat "${EVCOUNT:?}"); fi
+_n=$((_n+1)); printf '%s\n' "$_n" > "${EVCOUNT:?}"
+cat > /dev/null
+if [ "$_n" = 1 ]; then
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'
+  _slots="${LF3SLOTS:?}"
+  case $_slots in "${LF3C:?}"/*) rm -rf "${_slots:?}"; printf 'blocked\n' > "${_slots:?}";; esac
+  exit 1
+fi
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+LFFAKE3
+  chmod +x "${C:?}/lf3/fake.sh"
+  cat > "${C:?}/lf3/x.py" <<PYEOF3
+import sys
+with open("$C/lf3/extract.ran", "w") as _f:
+    _f.write("ran\n")
+print("extract ran")
+PYEOF3
+  ( export EVCOUNT="$C/lf3/count" LF3C="$C" LF3SLOTS="$slots_real"; runp --out "$out" --pi "$C/lf3/fake.sh" --prompt go --retry-on 503 --tries 3 --backoff 1 --report "$C/lf3/x.py" ) > "${C:?}/lf3/run.log" 2>&1; rc=$?
+  le_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_event"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  ls_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_stop_reason"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  fe_raw=$(field "$out" final_error 2>/dev/null)
+  echo "     launch try2 slot: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) tries=$(field "$out" tries 2>/dev/null) le=$le_raw ls=$ls_raw fe=$fe_raw report=$([ -e "$out.report.md" ] && echo yes || echo no) marker=$([ -e "$C/lf3/extract.ran" ] && echo yes || echo no) stderr=$(cat "$out.stderr" 2>/dev/null) slots_file=$([ -f "$PISLOTS" ] && echo yes || echo no)"
+  check "launch try2 slot: trigger blocked PISLOTS (regular file)" '[ -f "$PISLOTS" ]' ""
+  check "launch try2 slot: pirun rc 125" '[ "$rc" = 125 ]' "$out"
+  check "launch try2 slot: .exit 125" '[ "$(cat "$out.exit" 2>/dev/null)" = 125 ]' "$out"
+  check "launch try2 slot: .stop exit 125 reason launch-failed tries 2" '[ "$(field "$out" exit)" = 125 ] && [ "$(field "$out" reason)" = launch-failed ] && [ "$(field "$out" tries)" = 2 ]' "$out"
+  check "launch try2 slot: final_error from pirun stderr line" 'printf "%s" "$fe_raw" | grep -q "cannot create slot dir"' "$out"
+  check "launch try2 slot: final_error not try1 503" '! printf "%s" "$fe_raw" | grep -q "503"' "$out"
+  check "launch try2 slot: last_event null" '[ "$le_raw" = null ]' "$out"
+  check "launch try2 slot: last_stop_reason null" '[ "$ls_raw" = null ]' "$out"
+  check "launch try2 slot: no report.md" '[ ! -e "$out.report.md" ]' "$out"
+  check "launch try2 slot: extract never ran" '[ ! -e "$C/lf3/extract.ran" ]' "$out"
+  return 0
+}
+
+t_doc_launch_failed_last_try_only() {
+  # r8-1 cycle 4 RED (docs): README's launch-failed row (or the .stop
+  # field text) states launch-failed and the scan fields
+  # (last_event, last_stop_reason, final_error) come from the last try
+  # only, and no report is written for launch-failed.
+  local readme=$HERE/README.md row fields
+  [ -f "$readme" ] || { check "doc launch last try: readme exists" 'false' ""; return; }
+  row=$(grep "launch-failed" "${readme:?}" | head -n 1)
+  fields=$(sed -n '/The `.stop` record is JSON/,/^## Stop reasons/p' "${readme:?}")
+  [ -n "${row:-}" ] || row=""
+  [ -n "${fields:-}" ] || fields=$(cat "${readme:?}")
+  check "doc launch last try: launch-failed row names last try only" 'printf "%s" "$row" | grep -qiE "last try only|last try[^.]*only"' ""
+  check "doc launch last try: launch-failed row names scan fields" 'printf "%s" "$row" | grep -q "last_stop_reason" && printf "%s" "$row" | grep -q "final_error" && printf "%s" "$row" | grep -q "last_event"' ""
+  check "doc launch last try: launch-failed row states no report" 'printf "%s" "$row" | grep -qiE "no report"' ""
+  check "doc launch last try: row or fields state last-try-only scan fields" '{ printf "%s" "$row" | grep -qiE "last try only" && printf "%s" "$row" | grep -q "last_stop_reason"; } || { printf "%s" "$fields" | grep -qiE "last try only" && printf "%s" "$fields" | grep -q "last_stop_reason"; }' ""
+  return 0
+}
+
+t_launch_empty_main_events_not_archived_try() {
+  # r8-1 cycle 1b (mutant coverage for events_file): a present-but-empty
+  # main events file is the last try's events even on a non-launch-
+  # failed ending. Try 1 archives a 503 finalError; try 2 exits 1 with
+  # an empty main file (no retry match on empty lines, so the run
+  # ends). Expected: reason error (auto map, no stop reason), scan
+  # fields null/empty, final_error empty (not the try 1 503), and the
+  # report extract runs on the empty main file (marker present, one
+  # line counted or empty output), never on the archived try.
+  # t_launch_failed_* covers the launch-failed half; this case kills
+  # r8-1-getsize.patch, which ended()-nulling would otherwise mask.
+  local rc le_raw ls_raw fe_raw out
+  out="$C/lf1b/o"
+  mkdir -p "${C:?}/lf1b"
+  cat > "${C:?}/lf1b/fake.sh" <<'LFFAKE1B'
+#!/bin/bash
+set -u
+_n=0
+if [ -f "${EVCOUNT:?}" ]; then _n=$(cat "${EVCOUNT:?}"); fi
+_n=$((_n+1)); printf '%s\n' "$_n" > "${EVCOUNT:?}"
+cat > /dev/null
+if [ "$_n" = 1 ]; then
+  echo '{"type":"auto_retry_end","success":false,"finalError":"503: overloaded"}'; exit 1
+fi
+exit 1
+LFFAKE1B
+  chmod +x "${C:?}/lf1b/fake.sh"
+  cat > "${C:?}/lf1b/x.py" <<PYEOF1B
+import sys
+with open("$C/lf1b/extract.ran", "w") as _f:
+    _f.write("ran\n")
+print("extract ran", sum(1 for _ in open(sys.argv[1])))
+PYEOF1B
+  ( export EVCOUNT="$C/lf1b/count" PIRESUME=0; runp --out "$out" --pi "$C/lf1b/fake.sh" --prompt go --retry-on 503 --tries 3 --backoff 1 --report "$C/lf1b/x.py" ) > "${C:?}/lf1b/run.log" 2>&1; rc=$?
+  le_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_event"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  ls_raw=$(python3 -I -B -c 'import json,sys; v=json.load(open(sys.argv[1])).get("last_stop_reason"); print("null" if v is None else v)' "$out.stop" 2>/dev/null)
+  fe_raw=$(field "$out" final_error 2>/dev/null)
+  echo "     empty main: rc=$rc exit=$(cat "$out.exit" 2>/dev/null) reason=$(field "$out" reason 2>/dev/null) tries=$(field "$out" tries 2>/dev/null) le=$le_raw ls=$ls_raw fe=[$fe_raw] report=$(cat "$out.report.md" 2>/dev/null) main_size=$(wc -c < "$out.events.jsonl" 2>/dev/null)"
+  check "empty main: pirun rc 1" '[ "$rc" = 1 ]' "$out"
+  check "empty main: .exit 1" '[ "$(cat "$out.exit" 2>/dev/null)" = 1 ]' "$out"
+  check "empty main: .stop exit 1 reason error tries 2" '[ "$(field "$out" exit)" = 1 ] && [ "$(field "$out" reason)" = error ] && [ "$(field "$out" tries)" = 2 ]' "$out"
+  check "empty main: last_event null" '[ "$le_raw" = null ]' "$out"
+  check "empty main: last_stop_reason null" '[ "$ls_raw" = null ]' "$out"
+  check "empty main: final_error empty not try1 503" '[ -z "$fe_raw" ] && ! printf "%s" "$fe_raw" | grep -q "503"' "$out"
+  check "empty main: main events file present and empty" '[ -e "$out.events.jsonl" ] && [ ! -s "$out.events.jsonl" ]' "$out"
+  check "empty main: archived try1 kept" '[ -f "$out.try1.events.jsonl" ] && grep -q "503: overloaded" "$out.try1.events.jsonl"' "$out"
+  check "empty main: extract ran on empty main (report 0 events)" '[ -e "$C/lf1b/extract.ran" ] && grep -q "extract ran 0" "$out.report.md" 2>/dev/null' "$out"
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
