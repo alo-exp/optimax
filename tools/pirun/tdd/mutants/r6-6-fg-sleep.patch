@@ -1,0 +1,12 @@
+# killer: t_heavy_timing_term_during_slot_wait_prompt
+--- a/tools/pirun/piheavy.sh
++++ b/tools/pirun/piheavy.sh
+@@ -147,7 +147,7 @@
+   done
+   [ -n "$SLOT" ] && break
+   if [ "$WAITED" -ge "$MAXW" ]; then echo "heavy queue full after ${WAITED}s: run only the focused tests for your change, and push the branch for CI to run the full suite" >&2; exit 75; fi
+-  sleep "$PIWAIT_STEP" & WAITSLEEP=$!; wait "$WAITSLEEP" 2>/dev/null; WAITSLEEP=; WAITED=$((WAITED+PIWAIT_STEP))
++  sleep "$PIWAIT_STEP"; WAITED=$((WAITED+PIWAIT_STEP)) # MUTANT r6-6: foreground sleep restored
+ done
+ export PIHEAVY_HELD=1
+ if [ -n "$PIHEAVYREAL" ]; then "$PIHEAVYREAL" "${@:2}" & else "$@" & fi

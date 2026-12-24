@@ -2181,6 +2181,236 @@ EOSH2
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
 }
 
+t_heavy_timing_dead_pid_slot_reclaimed() {
+  # r6-6 cycle 1 characterization (passes on shipped code): a slot h1 whose
+  # owner pid is dead (ESRCH) is reclaimed by reap()/pid_gone at once, not
+  # after PISLOTGRACE and not after PIHEAVYWAIT. Killed by
+  # r6-6-pid-gone-never.patch (pid_gone always returns 1).
+  local shim="$HERE/piheavy.sh" bg rc start elapsed
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  _dead_pid_fast
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$DEADPID" > "${PIHEAVYDIR:?}/h1/pid"
+  start=$(python3 -I -B -c 'import time; print(time.time())')
+  PIHEAVY=1 PIHEAVYWAIT=3 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(python3 -I -B -c 'import sys,time; print("%.2f" % (time.time()-float(sys.argv[1])))' "$start")
+  echo "     dead-pid reclaim: rc=$rc elapsed=${elapsed}s deadpid=$DEADPID ran=$( [ -e "$C/heavy.ran" ] && echo yes || echo no) h1=$( [ -d "${PIHEAVYDIR:?}/h1" ] && echo yes || echo no)"
+  check "dead-pid reclaim: rc 0 in under 2s" '[ "$rc" = 0 ] && awk -v e="$elapsed" "BEGIN{exit !(e<2)}"' ""
+  check "dead-pid reclaim: fake ran" '[ -e "$C/heavy.ran" ]' ""
+  check "dead-pid reclaim: h1 gone afterwards" '[ ! -d "$PIHEAVYDIR/h1" ]' ""
+}
+
+t_heavy_timing_noargs_dash_unusable_exec() {
+  # r6-6 cycle 2 (emxa/F-P1-1, S4): piheavy.sh with no args, or a dash-first
+  # first arg, must print a usage line on stderr and exit 2 at once, creating
+  # no slot. A failed exec of a missing command must exit non-zero at once
+  # with no slot taken (never fall through to the slot loop).
+  local shim="$HERE/piheavy.sh" holder bg rc start elapsed out
+  sleep 60 &
+  holder=$!
+  bg_record "$holder"
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+  # no args (run in background so a fall-through is bounded by _wait_bg cleanup)
+  start=$(python3 -I -B -c 'import time; print(time.time())')
+  PIHEAVY=1 PIHEAVYWAIT=3 "$shim" >"$C/noargs.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  out=0; if _wait_bg "$bg" 50; then out=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(python3 -I -B -c 'import sys,time; print("%.2f" % (time.time()-float(sys.argv[1])))' "$start")
+  echo "     noargs: rc=$rc elapsed=${elapsed}s log=$(cat "$C/noargs.log" 2>/dev/null | head -2 | tr '\n' '|') h1pid=$(cat "${PIHEAVYDIR:?}/h1/pid" 2>/dev/null)"
+  check "noargs: exit 2 in under 1s" '[ "$out" = 1 ] && [ "$rc" = 2 ] && awk -v e="$elapsed" "BEGIN{exit !(e<1)}"' ""
+  check "noargs: usage line on stderr" 'grep -q "usage: piheavy.sh" "$C/noargs.log"' ""
+  check "noargs: no slot dir created beyond held h1" '[ "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h" )" = 1 ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = "$holder" ]' ""
+  # dash-first first arg
+  start=$(python3 -I -B -c 'import time; print(time.time())')
+  PIHEAVY=1 PIHEAVYWAIT=3 "$shim" --help >"$C/dash.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  out=0; if _wait_bg "$bg" 50; then out=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(python3 -I -B -c 'import sys,time; print("%.2f" % (time.time()-float(sys.argv[1])))' "$start")
+  echo "     dash --help: rc=$rc elapsed=${elapsed}s log=$(cat "$C/dash.log" 2>/dev/null | head -2 | tr '\n' '|')"
+  check "dash-first: exit 2 in under 1s" '[ "$out" = 1 ] && [ "$rc" = 2 ] && awk -v e="$elapsed" "BEGIN{exit !(e<1)}"' ""
+  check "dash-first: usage line on stderr" 'grep -q "usage: piheavy.sh" "$C/dash.log"' ""
+  check "dash-first: no slot dir created beyond held h1" '[ "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h" )" = 1 ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = "$holder" ]' ""
+  # failed exec of a missing command: light command (non-heavy) with PIHEAVY=1
+  # still execs at once; a bogus argv0 must fail non-zero at once, no slot.
+  # Use a heavy-named missing command so the portability row also proves a
+  # failed exec after slot acquisition frees only the shim's own slot; here
+  # the non-heavy exec path is exercised via an unknown binary name.
+  start=$(python3 -I -B -c 'import time; print(time.time())')
+  PIHEAVY=1 PIHEAVYWAIT=3 "$shim" "$C/no-such-cmd-r6-6" >"$C/missing.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  out=0; if _wait_bg "$bg" 50; then out=1; wait "$bg" 2>/dev/null; rc=$?; else kill -TERM "$bg" 2>/dev/null; _wait_bg "$bg" 25 || kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(python3 -I -B -c 'import sys,time; print("%.2f" % (time.time()-float(sys.argv[1])))' "$start")
+  echo "     missing exec: rc=$rc elapsed=${elapsed}s log=$(cat "$C/missing.log" 2>/dev/null | head -2 | tr '\n' '|')"
+  check "missing exec: exits non-zero at once" '[ "$out" = 1 ] && [ "$rc" != 0 ] && [ "$rc" != 75 ] && awk -v e="$elapsed" "BEGIN{exit !(e<2)}"' ""
+  check "missing exec: no slot taken (h1 still holder only)" '[ "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h" )" = 1 ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = "$holder" ]' ""
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  rm -rf "${PIHEAVYDIR:?}/h1"
+}
+
+t_heavy_timing_term_during_slot_wait_prompt() {
+  # r6-6 cycle 3 (em0a/F-P1-1, S4): TERM during the slot-wait sleep must be
+  # handled at once (the wait is `sleep & wait`), rc 143 within 2 s of TERM,
+  # no leftover sleep from the shim, and no slot dir left.
+  local shim="$HERE/piheavy.sh" holder bg rc start term_at elapsed sleep_gone
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  sleep 60 &
+  holder=$!
+  bg_record "$holder"
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+  PIHEAVY=1 PIWAIT=6 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  sleep 1
+  # record the shim's current children (its wait sleep) while it runs; only
+  # pids parented to this shim's recorded pid are recorded, never by pattern
+  for _sp in $(/usr/bin/pgrep -P "$bg" 2>/dev/null); do case $_sp in ''|*[!0-9]*) continue;; esac; bg_record "$_sp"; echo "     shim child recorded: $_sp"; done
+  term_at=$(python3 -I -B -c 'import time; print(time.time())')
+  kill -TERM "$bg" 2>/dev/null
+  out=0; if _wait_bg "$bg" 75; then out=1; wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  elapsed=$(python3 -I -B -c 'import sys,time; print("%.2f" % (time.time()-float(sys.argv[1])))' "$term_at")
+  # leftover-sleep probe: descendants of the (now dead) shim recorded by the
+  # harness cleanup list; here check via shim pgid children recorded while it
+  # ran. We recorded bg only; poll its former children through pgrep -P "$bg"
+  # is empty once bg died, so instead check that no `sleep 6` child remains
+  # parented to a live piheavy pid in this case dir: list piheavy pids whose
+  # argv names this shim path is too broad, so use the recorded sleep child:
+  # capture children before TERM would be racy; the strong, recorded check is
+  # that any pid recorded in $C/pids other than bg/holder is gone (cleanup
+  # records shim children only if the case records them). We therefore also
+  # scan pids recorded in $C/pids for a still-live recorded pid.
+  sleep_gone=1
+  _left=""
+  while read -r _p; do case $_p in ''|*[!0-9]*) continue;; esac; [ "$_p" = "$bg" ] && continue; [ "$_p" = "$holder" ] && continue; kill -0 "$_p" 2>/dev/null && _left="$_left $_p"; done < "$C/pids"
+  [ -n "$_left" ] && sleep_gone=0
+  echo "     term during wait: rc=$rc elapsed_after_term=${elapsed}s out=$out left=${_left:-none} h1=$( [ -d "${PIHEAVYDIR:?}/h1" ] && echo yes || echo no) ran=$( [ -e "$C/heavy.ran" ] && echo yes || echo no)"
+  check "term during wait: rc 143 within 2s of TERM" '[ "$out" = 1 ] && [ "$rc" = 143 ] && awk -v e="$elapsed" "BEGIN{exit !(e<2)}"' ""
+  check "term during wait: fake heavy never ran" '[ ! -e "$C/heavy.ran" ]' ""
+  check "term during wait: no other recorded pid left (no leftover sleep)" '[ "$sleep_gone" = 1 ]' ""
+  check "term during wait: held h1 kept, no shim slot left" '[ -d "$PIHEAVYDIR/h1" ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = "$holder" ] && [ "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h" )" = 1 ]' ""
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  rm -rf "${PIHEAVYDIR:?}/h1"
+}
+
+t_heavy_timing_default_limit_clamp() {
+  # r6-6 cycle 4 characterization (passes on shipped code): with PIHEAVY
+  # unset the default limit is clamp(floor(PINCPU/4),1,3). PINCPU=40 gives
+  # 3 slots (4th waits); PINCPU=4 gives 1 slot. Killed by
+  # r6-6-heavy-default-4.patch (clamp max 4 instead of 3).
+  local shim="$HERE/piheavy.sh" bg1 bg2 bg3 bg4 rc1 rc2 rc3 rc4 i nslots waited4
+  cat > "$C/fakeblock" <<EOSH1
+#!/bin/bash
+echo \$\$ >> "$C/block.pids"
+_n=0; while [ ! -e "$C/release" ] && [ \$_n -lt 150 ]; do sleep 0.2; _n=\$(( _n+1 )); done
+exit 0
+EOSH1
+  chmod +x "$C/fakeblock"
+  rm -f "$C/release" "$C/block.pids" "$C/heavy.ran"
+  # PINCPU=40 row: exactly 3 hold slots, 4th waits
+  env -u PIHEAVY PINCPU=40 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeblock" "$shim" python3 -m unittest >"$C/big1.log" 2>&1 &
+  bg1=$!; bg_record "$bg1"
+  env -u PIHEAVY PINCPU=40 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeblock" "$shim" python3 -m unittest >"$C/big2.log" 2>&1 &
+  bg2=$!; bg_record "$bg2"
+  env -u PIHEAVY PINCPU=40 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeblock" "$shim" python3 -m unittest >"$C/big3.log" 2>&1 &
+  bg3=$!; bg_record "$bg3"
+  env -u PIHEAVY PINCPU=40 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeblock" "$shim" python3 -m unittest >"$C/big4.log" 2>&1 &
+  bg4=$!; bg_record "$bg4"
+  nslots=0; waited4=0; i=0
+  while [ $i -lt 50 ]; do
+    nslots=$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c '^h[0-9]' || true)
+    waited4=0
+    # 4th waits: only 3 block pids started while bg4 still runs and 3 slots held
+    if [ -f "$C/block.pids" ]; then npids=$(wc -l < "$C/block.pids" | tr -d ' '); else npids=0; fi
+    if [ "$nslots" = 3 ] && [ "$npids" = 3 ] && kill -0 "$bg4" 2>/dev/null; then waited4=1; break; fi
+    if [ "$npids" -ge 4 ]; then break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     default40: slots=$nslots pids=$(cat "$C/block.pids" 2>/dev/null | tr '\n' ',' ) waited4=$waited4 i=$i"
+  if [ -f "$C/block.pids" ]; then while read -r _bp; do case $_bp in ''|*[!0-9]*) continue;; esac; bg_record "$_bp"; done < "$C/block.pids"; fi
+  check "default PINCPU=40: exactly 3 hold slots and 4th waits" '[ "$nslots" = 3 ] && [ "$waited4" = 1 ]' ""
+  : > "$C/release"
+  rc1=98; rc2=98; rc3=98; rc4=98
+  if _wait_bg "$bg1" 100; then wait "$bg1" 2>/dev/null; rc1=$?; else kill -TERM "$bg1" 2>/dev/null; _wait_bg "$bg1" 25 || kill -KILL "$bg1" 2>/dev/null; wait "$bg1" 2>/dev/null; rc1=$?; fi
+  if _wait_bg "$bg2" 100; then wait "$bg2" 2>/dev/null; rc2=$?; else kill -TERM "$bg2" 2>/dev/null; _wait_bg "$bg2" 25 || kill -KILL "$bg2" 2>/dev/null; wait "$bg2" 2>/dev/null; rc2=$?; fi
+  if _wait_bg "$bg3" 100; then wait "$bg3" 2>/dev/null; rc3=$?; else kill -TERM "$bg3" 2>/dev/null; _wait_bg "$bg3" 25 || kill -KILL "$bg3" 2>/dev/null; wait "$bg3" 2>/dev/null; rc3=$?; fi
+  if _wait_bg "$bg4" 100; then wait "$bg4" 2>/dev/null; rc4=$?; else kill -TERM "$bg4" 2>/dev/null; _wait_bg "$bg4" 25 || kill -KILL "$bg4" 2>/dev/null; wait "$bg4" 2>/dev/null; rc4=$?; fi
+  echo "     default40 release: rc1=$rc1 rc2=$rc2 rc3=$rc3 rc4=$rc4 pids=$( [ -f "$C/block.pids" ] && wc -l < "$C/block.pids" | tr -d " " || echo 0)"
+  check "default PINCPU=40: all four exit 0 after release" '[ "$rc1" = 0 ] && [ "$rc2" = 0 ] && [ "$rc3" = 0 ] && [ "$rc4" = 0 ]' ""
+  check "default PINCPU=40: no slot dir left" '[ -z "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h[0-9]" || true)" ] || [ "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h[0-9]")" = 0 ]' ""
+  # PINCPU=4 row: 1 slot
+  rm -f "$C/release" "$C/block.pids"
+  env -u PIHEAVY PINCPU=4 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeblock" "$shim" python3 -m unittest >"$C/small1.log" 2>&1 &
+  bg1=$!; bg_record "$bg1"
+  env -u PIHEAVY PINCPU=4 PIHEAVYWAIT=30 PIHEAVYREAL="$C/fakeblock" "$shim" python3 -m unittest >"$C/small2.log" 2>&1 &
+  bg2=$!; bg_record "$bg2"
+  nslots=0; waited4=0; i=0
+  while [ $i -lt 50 ]; do
+    nslots=$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c '^h[0-9]' || true)
+    if [ -f "$C/block.pids" ]; then npids=$(wc -l < "$C/block.pids" | tr -d ' '); else npids=0; fi
+    if [ "$nslots" = 1 ] && [ "$npids" = 1 ] && kill -0 "$bg2" 2>/dev/null; then waited4=1; break; fi
+    if [ "$npids" -ge 2 ]; then break; fi
+    sleep 0.2; i=$((i+1))
+  done
+  echo "     default4: slots=$nslots waited2=$waited4 i=$i pids=$(cat "$C/block.pids" 2>/dev/null | tr '\n' ',')"
+  check "default PINCPU=4: exactly 1 slot holds, second waits" '[ "$nslots" = 1 ] && [ "$waited4" = 1 ]' ""
+  : > "$C/release"
+  if _wait_bg "$bg1" 100; then wait "$bg1" 2>/dev/null; rc1=$?; else kill -TERM "$bg1" 2>/dev/null; _wait_bg "$bg1" 25 || kill -KILL "$bg1" 2>/dev/null; wait "$bg1" 2>/dev/null; rc1=$?; fi
+  if _wait_bg "$bg2" 100; then wait "$bg2" 2>/dev/null; rc2=$?; else kill -TERM "$bg2" 2>/dev/null; _wait_bg "$bg2" 25 || kill -KILL "$bg2" 2>/dev/null; wait "$bg2" 2>/dev/null; rc2=$?; fi
+  echo "     default4 release: rc1=$rc1 rc2=$rc2"
+  check "default PINCPU=4: both exit 0 after release" '[ "$rc1" = 0 ] && [ "$rc2" = 0 ]' ""
+}
+
+t_heavy_timing_heavywait_bad_value_waits() {
+  # r6-6 cycle 5 characterization (passes on shipped code): PIHEAVYWAIT=abc
+  # falls back to 600, so the shim is still waiting after 3 s; TERM then
+  # exits 143 and frees nothing it did not take. Killed by
+  # r6-6-heavywait-bad-zero.patch (non-numeric -> 0, exits 75 at once).
+  local shim="$HERE/piheavy.sh" holder bg rc i still
+  cat > "$C/fakeheavy" <<EOSH1
+#!/bin/bash
+echo ran >> "$C/heavy.ran"
+exit 0
+EOSH1
+  chmod +x "$C/fakeheavy"; rm -f "$C/heavy.ran"
+  sleep 60 &
+  holder=$!
+  bg_record "$holder"
+  mkdir -p "${PIHEAVYDIR:?}/h1"
+  printf '%s\n' "$holder" > "${PIHEAVYDIR:?}/h1/pid"
+  PIHEAVY=1 PIHEAVYWAIT=abc PIHEAVYREAL="$C/fakeheavy" "$shim" python3 -m unittest >"$C/heavy.log" 2>&1 &
+  bg=$!
+  bg_record "$bg"
+  still=1; i=0
+  while [ $i -lt 15 ]; do if ! kill -0 "$bg" 2>/dev/null; then still=0; break; fi; sleep 0.2; i=$((i+1)); done
+  echo "     heavywait abc: still_waiting_after_3s=$still h1pid=$(cat "${PIHEAVYDIR:?}/h1/pid" 2>/dev/null)"
+  check "heavywait abc: still waiting after 3s" '[ "$still" = 1 ] && [ ! -e "$C/heavy.ran" ]' ""
+  kill -TERM "$bg" 2>/dev/null
+  if _wait_bg "$bg" 50; then wait "$bg" 2>/dev/null; rc=$?; else kill -KILL "$bg" 2>/dev/null; wait "$bg" 2>/dev/null; rc=$?; fi
+  echo "     heavywait abc after TERM: rc=$rc h1pid=$(cat "${PIHEAVYDIR:?}/h1/pid" 2>/dev/null) ran=$( [ -e "$C/heavy.ran" ] && echo yes || echo no)"
+  check "heavywait abc: TERM exits 143" '[ "$rc" = 143 ]' ""
+  check "heavywait abc: held h1 kept, nothing freed that shim did not take" '[ -d "$PIHEAVYDIR/h1" ] && [ "$(cat $PIHEAVYDIR/h1/pid 2>/dev/null)" = "$holder" ] && [ "$(ls "$PIHEAVYDIR" 2>/dev/null | grep -c "^h" )" = 1 ]' ""
+  check "heavywait abc: fake heavy never ran" '[ ! -e "$C/heavy.ran" ]' ""
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; :
+  rm -rf "${PIHEAVYDIR:?}/h1"
+}
+
 t_heavy_timing_two_shim_dirs_find_real_tool() {
   local shim="$HERE/piheavy.sh" bg rc out elapsed waited_ok
   mkdir -p "$C/a/shim" "$C/b/shim"
@@ -6506,6 +6736,23 @@ t_doc_usage_shows_session_dir() {
   check "doc usage session: --help output has no --no-session" '! printf "%s" "$help" | grep -q -- "--no-session"' ""
 }
 
+
+t_doc_piheavy_usage() {
+  # r6-6 cycle 6 (docs): piheavy.sh header and README PATH-shim section both
+  # state (a) no args or a dash-first first arg exits 2 with a usage line,
+  # and (b) a signal during the slot wait is handled at once.
+  local readme=$HERE/README.md heavy=$HERE/piheavy.sh hdr sec
+  hdr=$(sed -n '1,30p' "$heavy" | sed 's/^# //' | tr '\n' ' ')
+  sec=$(awk '/^## PATH shim and `piheavy\.sh`/{f=1} /^## Environment/{f=0} f' "$readme")
+  check "doc piheavy usage: header says no args exits 2 with usage" 'printf "%s" "$hdr" | grep -qiE "no args|no command" && printf "%s" "$hdr" | grep -qiE "exit 2|exits 2"' ""
+  check "doc piheavy usage: header says dash-first exits 2 with usage" 'printf "%s" "$hdr" | grep -qiE "dash-first|leading dash|option-like" && printf "%s" "$hdr" | grep -qiE "exit 2|exits 2"' ""
+  check "doc piheavy usage: header says usage line" 'printf "%s" "$hdr" | grep -qiE "usage line|usage: piheavy"' ""
+  check "doc piheavy usage: header says signal during wait handled at once" 'printf "%s" "$hdr" | grep -qiE "during the (slot )?wait[^.]*at once|slot wait[^.]*immediate|wait interrupted[^.]*at once|handled at once[^.]*wait"' ""
+  check "doc piheavy usage: README says no args exits 2 with usage" 'printf "%s" "$sec" | grep -qiE "no args|no command" && printf "%s" "$sec" | grep -qiE "exit 2|exits 2"' ""
+  check "doc piheavy usage: README says dash-first exits 2 with usage" 'printf "%s" "$sec" | grep -qiE "dash-first|leading dash|option-like" && printf "%s" "$sec" | grep -qiE "exit 2|exits 2"' ""
+  check "doc piheavy usage: README says usage line" 'printf "%s" "$sec" | grep -qiE "usage line|usage: piheavy"' ""
+  check "doc piheavy usage: README says signal during wait handled at once" 'printf "%s" "$sec" | grep -qiE "during the (slot )?wait[^.]*at once|slot wait[^.]*immediate|wait interrupted[^.]*at once|handled at once[^.]*wait"' ""
+}
 
 t_doc_piheavy_signals_and_reclaim() {
   # r5p cycle 3 (docs): piheavy.sh header and README PATH-shim section both
