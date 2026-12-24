@@ -3,7 +3,7 @@
 +++ b/tools/pirun/README.md
 @@ -52,7 +52,7 @@
  | `PREFIX.stderr` | pi's stderr. |
- | `PREFIX.model` | One `slot ...` line per try. The launcher writes its header line first. |
+ | `PREFIX.model` | One `slot ...` line per try. The launcher writes its header line first. Default-group env notes also go here, or to stderr when there is no `--out`. |
  | `PREFIX.try<k>.events.jsonl` | Events of a try that was retried or held. |
 -| `PREFIX.report.md` | Output of the `--report` script. It is written even after a kill. Exception: no report.md is written when the run failed before pi started (a usage or launch failure, with no events file); `.exit` and `.stop` are still written. |
 +| `PREFIX.report.md` | Output of the `--report` script. It is written even after a kill. |
