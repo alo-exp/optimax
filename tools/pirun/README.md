@@ -176,7 +176,12 @@ One `pirun` per `--out`. A second one exits 125 at once. It uses `PREFIX.lock` a
 
 A command is heavy when it matches `PIHEAVYCMDS`. The default matches `python3 -m unittest`, `pytest`, `npm test`, `go test` and `cargo test`. Heavy slots come from `PIHEAVYDIR` (default `~/.local/state/pirun/heavy`). Lock dirs are `h<n>` holding the owner's pid. The wait is bounded by `PIHEAVYWAIT` (default 600) seconds. Then it exits 75.
 
-The shim polls every `PIWAIT` seconds, at least 1.
+The shim polls every `PIWAIT` seconds, at least 1. With no args, or a
+dash-first first arg, `piheavy.sh` prints a usage line
+(`usage: piheavy.sh CMD [ARGS...]`) on stderr and exits 2 at once, before
+any slot work. A signal during the slot wait is handled at once: the wait
+sleep is interruptible (`sleep & wait`), so TERM/INT/HUP run the trap
+immediately instead of after the current poll step elapses.
 
 Only `TERM`, `INT` and `HUP` are forwarded to the child; any other signal takes its default action, the shim dies and the child is not signalled. A slot dir `h<n>` whose owner died is reclaimed by `reap()` (`pid_gone` on the pid file, under the `.reap.<name>` guard; a pidless dir only once older than `PISLOTGRACE`).
 
