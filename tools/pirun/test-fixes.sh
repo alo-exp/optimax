@@ -9295,6 +9295,235 @@ t_doc_hardcap_capped_only() {
   return 0
 }
 
+# --- r9-1b locked hold/gate updates (pool_write, success clear, cpu.gate) ---
+_r9_wait_line() { # _r9_wait_line FILE PATTERN SECS: 0 when PATTERN lands within SECS
+  local _f=$1 _pat=$2 _secs=${3:-15} _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_secs" ]; do
+    grep -q "$_pat" "$_f" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  grep -q "$_pat" "$_f" 2>/dev/null
+}
+_r9_wait_line_or_exit() { # _r9_wait_line_or_exit FILE PATTERN EXITFILE SECS: 0 when PATTERN lands; 1 on timeout or EXITFILE first
+  local _f=$1 _pat=$2 _xf=$3 _secs=${4:-15} _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_secs" ]; do
+    grep -q "$_pat" "$_f" 2>/dev/null && return 0
+    [ -e "$_xf" ] && return 1
+    sleep 0.2
+  done
+  grep -q "$_pat" "$_f" 2>/dev/null
+}
+_r9_wait_bg() { # _r9_wait_bg BG SECS: 0 when BG exited
+  local _bg=$1 _secs=${2:-20} _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_secs" ]; do
+    kill -0 "$_bg" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  ! kill -0 "$_bg" 2>/dev/null
+}
+_r9_finish() { # _r9_finish BG SECS: sets _r9_rc (999 on timeout)
+  local _bg=$1 _secs=${2:-20}
+  if _r9_wait_bg "$_bg" "$_secs"; then wait "$_bg" 2>/dev/null; _r9_rc=$?; else _r9_rc=999; fi
+  return 0
+}
+_r9_stop() { # _r9_stop PFX BG: TERM the recorded pirun pid and BG, bounded
+  local _pfx=$1 _bg=$2 _pp=""
+  _pp=$(field "$_pfx" pid 2>/dev/null); bg_record "$_pp"
+  case $_pp in ''|*[!0-9]*) :;; *) kill -TERM "$_pp" 2>/dev/null;; esac
+  kill -TERM "$_bg" 2>/dev/null
+  _r9_wait_bg "$_bg" 10 || kill -KILL "$_bg" 2>/dev/null
+  wait "$_bg" 2>/dev/null
+  return 0
+}
+_r9_lock_pid_is() { # _r9_lock_pid_is LOCKDIR PID: lock dir exists and its pid file holds PID
+  [ -d "$1" ] && [ -f "$1/pid" ] && [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ]
+}
+t_lock_pool_write_held_at_mv() { # pool_write holds PSF.lock across the holds mv; a second writer waits and the later epoch wins
+  local o="$C/o1" o2="$C/o2" bg="" bg2="" hit=0 ppid="" lockok=0 notwritten=1 e1="" final="" l1=1 l2=1 rc1=999 rc2=999 _t0=0 _tf=""
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mv.parks"; rm -f "${C:?}/park/pw.hit" "${C:?}/park/pw.go"
+  park pw mv '*/holds/*.tmp.*'
+  FAKECOUNT="$C/count1" FAKELOG="$C/argv1" PATH=$(park_path) runp --out "$o" --prompt cap --hold-on ALL_TARGETS_SKIPPED --hold 3 --max-hold 60 >"$C/run1.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait pw 15; then hit=1; fi
+  ppid=$(field "$o" pid 2>/dev/null); bg_record "$ppid"
+  check "pool write lock: parked at holds mv with pirun pid seen" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  if [ "$hit" != 1 ]; then park_go pw; _r9_stop "$o" "$bg"; return 0; fi
+  if _r9_lock_pid_is "${PISTATE:?}/pools/codex_m1.lock" "$ppid"; then lockok=1; fi
+  for _tf in "${PIHOLDS:?}"/codex_m1.tmp.*; do [ -f "$_tf" ] && e1=$(cat "$_tf" 2>/dev/null); done
+  case $e1 in ''|*[!0-9-]*) e1=0;; esac
+  echo "     pool write lock: lockok=$lockok ppid=$ppid e1=$e1 lockpid=$(cat "${PISTATE:?}/pools/codex_m1.lock/pid" 2>/dev/null)"
+  check "pool write lock: PSF.lock held by parked pirun at holds mv" '[ "$lockok" = 1 ]' "$o"
+  check "pool write lock: parked tmp epoch read" '[ "$e1" != 0 ]' "$o"
+  FAKECOUNT="$C/count2" FAKELOG="$C/argv2" PATH=$(park_path) runp --out "$o2" --prompt cap --hold-on ALL_TARGETS_SKIPPED --hold 6 --max-hold 60 >"$C/run2.log" 2>&1 &
+  bg2=$!; bg_record "$bg2"
+  _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt 6 ]; do
+    [ -s "${PIHOLDS:?}/codex_m1" ] && { notwritten=0; break; }
+    kill -0 "$bg2" 2>/dev/null || break
+    sleep 0.2
+  done
+  echo "     pool write lock: second writer notwritten=$notwritten poolfile=$(cat "${PIHOLDS:?}/codex_m1" 2>/dev/null)"
+  check "pool write lock: second writer has not written while first parked" '[ "$notwritten" = 1 ]' "$o"
+  park_go pw
+  if _r9_wait_line "$o.model" "hold until" 10; then l1=0; fi
+  if _r9_wait_line "$o2.model" "hold until" 8; then l2=0; fi
+  final=$(cat "${PIHOLDS:?}/codex_m1" 2>/dev/null); case $final in ''|*[!0-9-]*) final=0;; esac
+  echo "     pool write lock: l1=$l1 l2=$l2 e1=$e1 final=$final"
+  check "pool write lock: both writers logged their hold" '[ "$l1" = 0 ] && [ "$l2" = 0 ]' "$o"
+  check "pool write lock: final hold is the later epoch (never earlier)" '[ "$final" -gt "$e1" ]' "$o"
+  if [ "$l1" != 0 ] || [ "$l2" != 0 ]; then _r9_stop "$o2" "$bg2"; _r9_stop "$o" "$bg"; return 0; fi
+  _r9_finish "$bg" 20; rc1=$_r9_rc; if [ "$rc1" = 999 ]; then _r9_stop "$o" "$bg"; fi
+  _r9_finish "$bg2" 20; rc2=$_r9_rc; if [ "$rc2" = 999 ]; then _r9_stop "$o2" "$bg2"; fi
+  check "pool write lock: both runs rc 0 finished" '[ "$rc1" = 0 ] && [ "$rc2" = 0 ] && [ "$(field "$o" reason)" = finished ] && [ "$(field "$o2" reason)" = finished ]' "$o"
+  assert_clean "$o" 0
+  assert_clean "$o2" 0
+}
+t_lock_pool_write_fallback_without_lock() { # PSF.lock unmakeable at pool_write: hold still written, fallback logged, no launch-failed
+  local o="$C/o1" bg="" rc=999 snap="" heldline=1 t0=0
+  t0=$(date +%s)
+  cat > "$C/fakepi9.sh" <<'FAKE9EOF'
+#!/bin/bash
+cat > /dev/null
+_n=$(($(cat "${FAKECOUNT:?}" 2>/dev/null || echo 0)+1)); printf '%s\n' "$_n" > "${FAKECOUNT:?}"
+if [ "$_n" = 1 ]; then
+  rm -rf "${PISTATE:?}/pools"; : > "${PISTATE:?}/pools"
+  printf '%s\n' '{"type":"auto_retry_end","success":false,"finalError":"503: {\"message\":\"Service temporarily unavailable: all targets were skipped by pre-dispatch filters\",\"type\":\"service_unavailable\",\"code\":\"ALL_TARGETS_SKIPPED\"}"}'
+  exit 1
+fi
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+FAKE9EOF
+  chmod +x "$C/fakepi9.sh"
+  runp --out "$o" --pi "$C/fakepi9.sh" --prompt cap --hold-on ALL_TARGETS_SKIPPED --hold 4 --max-hold 60 >"$C/run.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if _r9_wait_line_or_exit "$o.model" "hold until" "$o.exit" 20; then heldline=0; fi
+  snap=$(cat "${PIHOLDS:?}/codex_m1" 2>/dev/null); case $snap in ''|*[!0-9-]*) snap=0;; esac
+  rm -f "${PISTATE:?}/pools"; mkdir -p "${PISTATE:?}/pools"
+  echo "     pool write fallback: heldline=$heldline snap=$snap t0=$t0 model=$(tr '\n' '|' < "$o.model" 2>/dev/null)"
+  check "pool write fallback: hold line logged" '[ "$heldline" = 0 ]' "$o"
+  check "pool write fallback: without-lock line logged" 'grep -q "pool hold write without lock" "$o.model" 2>/dev/null' "$o"
+  check "pool write fallback: hold still written without lock" '[ "$snap" -gt "$t0" ]' "$o"
+  _r9_finish "$bg" 15; rc=$_r9_rc; if [ "$rc" = 999 ]; then _r9_stop "$o" "$bg"; fi
+  check "pool write fallback: rc 0 finished, not launch-failed" '[ "$rc" = 0 ] && [ "$(field "$o" reason)" = finished ]' "$o"
+  assert_clean "$o" 0
+}
+
+_r9_clear_pi() { # _r9_clear_pi: fake pi that seeds a fresh hold on try 1 (so the success clear has something to remove), then succeeds
+  cat > "$C/fakepi9.sh" <<'FAKE9EOF'
+#!/bin/bash
+cat > /dev/null
+_n=$(($(cat "${FAKECOUNT:?}" 2>/dev/null || echo 0)+1)); printf '%s\n' "$_n" > "${FAKECOUNT:?}"
+if [ "$_n" = 1 ]; then
+  printf '%s\n' "$(( $(date +%s) + 600 ))" > "${PIHOLDS:?}/codex_m1"
+  printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+  exit 0
+fi
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+FAKE9EOF
+  chmod +x "$C/fakepi9.sh"
+}
+t_lock_pool_clear_held_at_rm() { # success clear takes PSF.lock and holds it across the rm
+  local o="$C/o1" bg="" rc=999 hit=0 ppid="" lockok=0 cleared=0 fl="" i=0
+  _r9_clear_pi
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/rm.parks"; rm -f "${C:?}/park/clr.hit" "${C:?}/park/clr.go"
+  park clr rm '*/holds/codex_m1'
+  PATH=$(park_path) runp --out "$o" --pi "$C/fakepi9.sh" --prompt finish --hold-on nowhere >"$C/run.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait clr 15; then hit=1; fi
+  ppid=$(field "$o" pid 2>/dev/null); bg_record "$ppid"
+  check "pool clear lock: parked at clear rm with pirun pid seen" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  if [ "$hit" != 1 ]; then park_go clr; _r9_stop "$o" "$bg"; return 0; fi
+  if _r9_lock_pid_is "${PISTATE:?}/pools/codex_m1.lock" "$ppid"; then lockok=1; fi
+  [ -e "${PIHOLDS:?}/codex_m1" ] && cleared=1
+  if [ "$lockok" != 1 ]; then echo "     pool clear lock: BAD lockpid=$(cat "${PISTATE:?}/pools/codex_m1.lock/pid" 2>/dev/null) holdpresent=$cleared"; fi
+  check "pool clear lock: PSF.lock held by owning pirun while clear rm parked" '[ "$lockok" = 1 ]' "$o"
+  check "pool clear lock: hold still present at parked rm" '[ "$cleared" = 1 ]' "$o"
+  park_go clr
+  _r9_finish "$bg" 15; rc=$_r9_rc; if [ "$rc" = 999 ]; then _r9_stop "$o" "$bg"; fi
+  fl=$(cat "$o.stderr" 2>/dev/null)
+  check "pool clear lock: rc 0 finished and hold cleared" '[ "$rc" = 0 ] && [ "$(field "$o" reason)" = finished ] && [ ! -e "${PIHOLDS:?}/codex_m1" ]' "$o"
+  check "pool clear lock: no pool hold clear without lock line" '! grep -q "pool hold clear without lock" "$o.model" 2>/dev/null' "$o"
+  assert_clean "$o" 0
+}
+t_lock_pool_clear_fallback_without_lock() { # PSF.lock unmakeable at the clear: rm anyway, fallback logged, rc 0
+  local o="$C/o1" bg="" rc=999 i=0 done=0
+  _r9_clear_pi
+  cat > "$C/fakepi9b.sh" <<'FAKE9BEOF'
+#!/bin/bash
+cat > /dev/null
+_n=$(($(cat "${FAKECOUNT:?}" 2>/dev/null || echo 0)+1)); printf '%s\n' "$_n" > "${FAKECOUNT:?}"
+rm -rf "${PISTATE:?}/pools"; : > "${PISTATE:?}/pools"
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+FAKE9BEOF
+  chmod +x "$C/fakepi9b.sh"
+  runp --out "$o" --pi "$C/fakepi9b.sh" --prompt finish --hold-on nowhere >"$C/run.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  i=0; while [ $i -lt 100 ]; do [ -e "$o.exit" ] && { done=1; break; }; kill -0 "$bg" 2>/dev/null || break; sleep 0.2; i=$((i+1)); done
+  _r9_finish "$bg" 5; rc=$_r9_rc; if [ "$rc" = 999 ]; then _r9_stop "$o" "$bg"; fi
+  rm -f "${PISTATE:?}/pools"; mkdir -p "${PISTATE:?}/pools"
+  check "pool clear fallback: run exited (bounded wait)" '[ "$done" = 1 ] || [ "$rc" != 999 ]' "$o"
+  check "pool clear fallback: without-lock line logged" 'grep -q "pool hold clear without lock" "$o.model" 2>/dev/null' "$o"
+  check "pool clear fallback: hold removed anyway" '[ ! -e "${PIHOLDS:?}/codex_m1" ]' "$o"
+  check "pool clear fallback: rc 0 finished, not launch-failed" '[ "$rc" = 0 ] && [ "$(field "$o" reason)" = finished ]' "$o"
+  assert_clean "$o" 0
+}
+
+t_lock_cpu_gate_held_at_mv() { # cpu.gate read/decide/mv run under cpu.lock (ulk moved from cpu_avg into cpu_open)
+  local o="$C/o1" bg="" rc=999 hit=0 ppid="" lockpid="" anypid_ok=0 psf_absent=1
+  mkdir -p "${C:?}/parkbin"; : > "${C:?}/parkbin/mv.parks"; rm -f "${C:?}/park/cg.hit" "${C:?}/park/cg.go"
+  park cg mv '*/cpu.gate.tmp.*'
+  PATH=$(park_path) runp --out "$o" --prompt finish >"$C/run.log" 2>&1 &
+  bg=$!; bg_record "$bg"
+  if park_wait cg 15; then hit=1; fi
+  ppid=$(field "$o" pid 2>/dev/null); bg_record "$ppid"
+  check "cpu gate lock: parked at cpu.gate mv with pirun pid seen" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+  if [ "$hit" != 1 ]; then park_go cg; _r9_stop "$o" "$bg"; return 0; fi
+  lockpid=$(cat "${PISTATE:?}/cpu.lock/pid" 2>/dev/null)
+  if [ -d "${PISTATE:?}/cpu.lock" ] && [ -n "$lockpid" ] && [ "$lockpid" = "$ppid" ]; then anypid_ok=1; fi
+  [ -e "${PISTATE:?}/pools/codex_m1.lock" ] && psf_absent=0
+  echo "     cpu gate lock: lockok=$anypid_ok ppid=$ppid lockpid=$lockpid psf_absent=$psf_absent gate=$(cat "${PISTATE:?}/cpu.gate" 2>/dev/null)"
+  check "cpu gate lock: cpu.lock held by parked pirun at gate mv" '[ "$anypid_ok" = 1 ]' "$o"
+  check "cpu gate lock: PSF.lock not held while cpu.lock held (lock order)" '[ "$psf_absent" = 1 ]' "$o"
+  park_go cg
+  _r9_finish "$bg" 15; rc=$_r9_rc; if [ "$rc" = 999 ]; then _r9_stop "$o" "$bg"; fi
+  check "cpu gate lock: rc 0 finished" '[ "$rc" = 0 ] && [ "$(field "$o" reason)" = finished ]' "$o"
+  assert_clean "$o" 0
+}
+
+t_lock_cpu_unreadable_samples_releases() { # cpu.samples unreadable (mode 000): cpu_avg still returns 0 once it holds cpu.lock (CPUAVG 0), so cpu_open releases it and the run starts
+  local o="$C/o1" bg="" rc=999 nolock=1 d="" staged=0 spawned=0
+  printf '0\n' > "$C/cpu"
+  mkdir -p "${PISTATE:?}"
+  printf '%s 50\n' "$(date +%s)" > "${PISTATE:?}/cpu.samples"
+  chmod 000 "${PISTATE:?}/cpu.samples"
+  if ! cat "${PISTATE:?}/cpu.samples" >/dev/null 2>&1; then staged=1; fi
+  rm -f "${PISTATE:?}/cpu.gate"
+  check "cpu unreadable: staged cpu.samples unreadable" '[ "$staged" = 1 ]' ""
+  ( export PIWAIT=1; runp --out "$o" --prompt finish >"$C/run.log" 2>&1 ) &
+  bg=$!; bg_record "$bg"
+  _r9_finish "$bg" 20; rc=$_r9_rc; if [ "$rc" = 999 ]; then _r9_stop "$o" "$bg"; fi
+  chmod 644 "${PISTATE:?}/cpu.samples" 2>/dev/null
+  for d in "${PISTATE:?}"/cpu.lock; do [ -e "$d" ] && nolock=0; done
+  [ "$(cat "$C/count" 2>/dev/null)" = 1 ] && spawned=1
+  echo "     cpu unreadable: rc=$rc nolock=$nolock reason=$(field "$o" reason 2>/dev/null) stderr=$(cat "$o.stderr" 2>/dev/null)"
+  check "cpu unreadable: no cpu.lock left after the run" '[ "$nolock" = 1 ]' "$o"
+  check "cpu unreadable: run is not a launch failure (rc 0 finished)" '[ "$rc" = 0 ] && [ "$(field "$o" reason)" = finished ]' "$o"
+  check "cpu unreadable: fake pi spawned once" '[ "$spawned" = 1 ]' "$o"
+  check "cpu unreadable: no cannot-take-lock stderr" '! grep -q "cannot take lock" "$o.stderr" 2>/dev/null' "$o"
+  assert_clean "$o" 0
+}
+
+t_doc_locked_hold_gate() {
+  local readme=$HERE/README.md pirun=$HERE/pirun.sh
+  [ -f "$readme" ] || { check "doc locked hold gate: readme exists" 'false' ""; return; }
+  [ -f "$pirun" ] || { check "doc locked hold gate: pirun.sh exists" 'false' ""; return; }
+  echo "     doc locked: header-hold=$(grep -c 'pool lock' "$pirun") readme-hold=$(grep -c 'pool lock' "$readme") header-cpu=$(grep -c 'cpu.lock' "$pirun") readme-cpu=$(grep -c 'cpu.lock' "$readme")"
+  check "doc locked: header says hold write under the pool lock" 'grep -q "hold write runs under the pool lock" "$pirun"' ""
+  check "doc locked: header says CPU gate update under cpu.lock" 'grep -q "CPU gate update runs under cpu.lock" "$pirun"' ""
+  check "doc locked: README says hold write under the pool lock" 'grep -q "hold write runs under the pool lock" "$readme"' ""
+  check "doc locked: README says CPU gate update under cpu.lock" 'grep -q "CPU gate update runs under cpu.lock" "$readme"' ""
+  return 0
+}
+
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc
   while [ $# -gt 0 ]; do
