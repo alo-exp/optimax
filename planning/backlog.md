@@ -86,3 +86,37 @@ hardening gap with shipped behaviour correct today; none blocks PR 65.
 - r6 emxb/F-P1-2 (S4): no behavioural case sends a non-TERM/INT/HUP signal
   to the shim; other-signal default action is doc-pinned only. Safe to
   defer: shipped shim traps only TERM/INT/HUP, so others take defaults.
+
+## Round 8/9 deferred items (r9-2)
+
+Round 8/9 items deferred from the ladder reviews; each is a test-strength or
+hardening gap with shipped behaviour correct today, and none blocks PR 65.
+
+- r8 elb/F-P1-1 (S4): piheavy.sh cannot trap an INT that was ignored on entry
+  (trap at :143): bash starts a background job without job control with INT
+  ignored, so kill -INT to the shim is not forwarded and the child runs to its
+  end, against the doc comment (:16-17). Safe to defer: the bare command
+  ignores INT the same way, and the slot is still freed (:167), so there is
+  no wrong outcome. Fix: document the inherited-ignore limit in the doc
+  comment, or forward TERM instead; needs a design note first.
+- r8 ehia/F-P1-3 (S4): _write_exit in pirun.sh (:485) names its tmp file
+  PREFIX.exit.<helper pid>.tmp, but release_scan (:462-468) removes only
+  .tmp.<pirun pid> and finpid-suffixed tmps, and _clear_run (:395) omits it.
+  A SIGKILL of the commit helper inside its write-replace window leaves the
+  tmp file behind for good. Safe to defer: the window is a few ms and the
+  stray file holds no state anything reads. Fix: name the tmp after the
+  pirun pid or the ending finpid so the existing cleanup removes it.
+- r8 ehib/F-P1-3 (S4): test-workflow.sh check_jobs (:255-256) records only
+  jobs named pirun and mutants, and the step count (:146-147) counts only
+  "      - name:" lines, so a step-less job such as
+  "uses: ./.github/workflows/evil.yml" inserted before pirun still passes.
+  Safe to defer: the shipped workflow is correct; this is a guard gap. Fix:
+  record every column-2 key under jobs: and fail on any unknown job.
+- r9 (S4): piheavy's WAITED total (:159) sums the nominal sleep lengths, not
+  wall-clock time, so it under-reports how long the heavy slot wait has run
+  when the machine is loaded. Safe to defer: the bound still fires and exits
+  75; only the reported wait understates the real one. Fix: compute it from
+  the start time.
+- r9 (S4): in pirun.sh start_ok, _rc (:952) is not in the function's local
+  list (:945), so it leaks into the caller's scope. Safe to defer: no caller
+  reads it today. Fix: add _rc to the local list.
