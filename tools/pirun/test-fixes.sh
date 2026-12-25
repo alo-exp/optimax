@@ -376,7 +376,7 @@ t_doc_readme_exit_codes() {
 t_doc_readme_stop_reasons() {
   local readme=$HERE/README.md pirun=$HERE/pirun.sh missing="" extra="" r known
   [ -f "$readme" ] || { check "readme exists" 'false' ""; return; }
-  known=$( { sed -n '18,19p' "$pirun" | tr ',' ' ' | grep -oE '[a-z]+(-[a-z]+)+' | sort -u; grep -oE '"(length|aborted|error)": "[a-z-]+"' "$pirun" | sed 's/.*: "//;s/"//' | sort -u; grep -oE 'finish [^ ]+ [a-z][a-z-]*' "$pirun" | awk '{print $3}' | grep -v '^auto$' | grep -v '^records$' | sort -u; printf 'finished\nerror\ntimeout\nlaunch-failed\nkilled\n'; } | sort -u | tr '\n' ' ' )
+  known=$( { grep '^# Reasons:' "$pirun" >/dev/null 2>&1 && { grep '^# Reasons:' "$pirun"; grep -A1 '^# Reasons:' "$pirun" | tail -n 1; } | tr ',' ' ' | grep -oE '[a-z]+(-[a-z]+)+' | sort -u; grep -oE '"(length|aborted|error)": "[a-z-]+"' "$pirun" | sed 's/.*: "//;s/"//' | sort -u; grep -oE 'finish [^ ]+ [a-z][a-z-]*' "$pirun" | awk '{print $3}' | grep -v '^auto$' | grep -v '^records$' | sort -u; printf 'finished\nerror\ntimeout\nlaunch-failed\nkilled\n'; } | sort -u | tr '\n' ' ' )
   for r in $known; do grep -q -- "$r" "$readme" || missing="$missing $r"; done
   # no invented reason: hyphenated backticked words in the Stop reasons section must be known
   sec=$(awk '/^## Stop reasons/{f=1;next} /^## /{f=0} f' "$readme")
@@ -1529,7 +1529,7 @@ sleep 1
 exec "$C/fakepi.sh" "\$@"
 EOSLOW
   chmod +x "$C/slowpi.sh"
-  for spec in "QUIT 3 131 quitmarker1" "PIPE 13 141 pipemarker1"; do
+  for spec in "QUIT 3 131 quitmarker1" "PIPE 13 141 pipemarker1" "XFSZ 25 153 xfsnzmarker1"; do
     set -- $spec; sig=$1; num=$2; want=$3; marker=$4
     pfx=$C/out_$sig
     rm -f "${FAKELOG:?}.all" "${FAKELOG:?}"
@@ -6881,8 +6881,12 @@ t_signal_term_in_reexec_records_killed() {
   cat > "$C/reexecbin/python3" <<EOSHIM
 #!/bin/bash
 set -u
-case "\$*" in
-  *execv*)
+# Park only the pass-2 re-exec stub (PIRUN_REEXEC=1 in its environment,
+# --out as its last pirun option): the r9-4 early pass-1 INT/QUIT reset
+# re-exec uses the same execv text but runs before the lock, with no
+# PIRUN_REEXEC and --out elsewhere in argv, and must pass through.
+case "\${PIRUN_REEXEC:-} \$*" in
+  "1 "*execv*" --out "*)
     trap - TERM 2>/dev/null
     trap -p TERM > "$C/reexec.trap" 2>/dev/null
     echo \$\$ > "$C/reexec.pid"
@@ -6950,12 +6954,13 @@ set -u
 case "\${5:-}" in
   watch)
     printf '%s\n' "\${8:-}" >> "$C/watchcalls.log"
+    _rp=; [ -n "\${PIRUN_REEXEC:-}" ] && _rp=1; printf 'REEXEC=%s VERB=%s OUT=%s\n' "$_rp" "\${5:-}" "\${6:-}" >> "$C/watchargv.log"
     ;;
 esac
 exec "$realpy" "\$@"
 EOSHIM
   chmod +x "$C/watchbin/python3"
-  PATH="$C/watchbin:$PATH" runp --prompt finish >"$C/run.log" 2>&1; rc=$?
+  PIREPORTTO=zz-notanum PATH="$C/watchbin:$PATH" runp --prompt finish >"$C/run.log" 2>&1; rc=$?
   nwatch=0; [ -f "$C/watchcalls.log" ] && nwatch=$(wc -l < "$C/watchcalls.log" | tr -d ' ')
   wstarted=""; [ -f "$C/watchcalls.log" ] && wstarted=$(head -1 "$C/watchcalls.log")
   dstarted=$(field "$C/out" started 2>/dev/null)
@@ -6965,6 +6970,9 @@ EOSHIM
   check "reexec single: run ends 0 finished" '[ "$rc" = 0 ] && [ "$(field $C/out reason)" = finished ]' "$C/out"
   check "reexec single: exactly one watcher started" '[ "$nwatch" = 1 ]' "$C/out"
   check "reexec single: .stop started equals watcher STARTED (carried across re-exec)" '[ -n "$wstarted" ] && [ "$wstarted" = "$dstarted" ]' "$C/out"
+  check "reexec single: .stop started is a real timestamp, not the epoch fallback" 'case "$dstarted" in 1970-01-01T00:00:00Z) false;; *) [ -n "$dstarted" ];; esac' "$C/out"
+  check "reexec single: watcher started from pass 1 (no PIRUN_REEXEC)" 'grep -q "^REEXEC= VERB=watch " "$C/watchargv.log" 2>/dev/null && [ "$(grep -c "^REEXEC=" "$C/watchargv.log")" = 1 ]' "$C/out"
+  check "reexec single: pass 1 env note is not written twice" '[ "$(grep -c "is not a whole number" "$C/out.model" 2>/dev/null)" = 1 ]' "$C/out"
   check "reexec single: .exit and .stop agree 0" '[ "$(cat $C/out.exit 2>/dev/null)" = 0 ] && [ "$(field $C/out exit)" = 0 ]' "$C/out"
   check "reexec single: no lock left" '[ ! -e "$C/out.lock" ]' "$C/out"
   check "reexec single: no PIRUN_STARTED leak to pi" '[ ! -s "$FAKELOG.reexec" ] || ! grep -q PIRUN_STARTED "$FAKELOG.reexec" 2>/dev/null' "$C/out"
@@ -9533,6 +9541,246 @@ t_doc_locked_hold_gate() {
   check "doc locked: README says CPU gate update under cpu.lock" 'grep -q "CPU gate update runs under cpu.lock" "$readme"' ""
   return 0
 }
+
+# --- r9-4 startup-signal fence (emxa/F-P1-1): a reused PREFIX must never keep
+# the previous run's .exit/.stop/report once this run holds the lock. One
+# shared helper (_startup_sig_row) stages each row under park_capped with a
+# seeded old record (.exit 7, .stop pid 424242, OLDREPORT); the thin t_startup_sig_rN
+# cases name the row and the mutant each kills (see tdd/mutants/r9-4-*.patch).
+_startup_sig_seed() { # _startup_sig_seed OUT: seed the previous run's record
+  printf '7\n' > "$1.exit"
+  printf '%s\n' '{"state": "ended", "pid": 424242, "started": "2000-01-01T00:00:00Z", "ended": "2000-01-01T00:00:01Z", "exit": 7, "reason": "finished", "signal": null, "tries": 1, "holds": 0, "held_secs": 0}' > "$1.stop"
+  printf 'OLDREPORT\n' > "$1.report.md"
+  printf 'old events\n' > "$1.events.jsonl"
+  printf 'old stderr\n' > "$1.stderr"
+}
+_startup_sig_waitexit() { # _startup_sig_waitexit EXITFILE SECONDS
+  local _f=$1 _s=${2:-15} _t0=$SECONDS
+  while [ $((SECONDS-_t0)) -lt "$_s" ]; do [ -s "$_f" ] && return 0; sleep 0.2; done
+  [ -s "$_f" ]
+}
+_startup_sig_row() { # _startup_sig_row MODE: sets _ss_rc _ss_exit _ss_reason _ss_signal _ss_pid _ss_lock _ss_old _ss_bg
+  local _mode=$1 o="$C/out" realpy="" _pc_path=$PATH ppid="" hit=0 i=0 _disp=""
+  _ss_rc=98; _ss_exit=; _ss_reason=; _ss_signal=; _ss_pid=; _ss_lock=missing; _ss_old=0; _ss_bg=
+  mkdir -p "${C:?}/shimbin"
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(/usr/bin/python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null);; esac
+  _startup_sig_seed "$o"
+  if [ "$_mode" = TERM ] || [ "$_mode" = INT ]; then
+    cat > "${C:?}/shimbin/python3" <<EOSHIM
+#!${realpy:?}
+import os, signal, sys, time
+if len(sys.argv) > 5 and sys.argv[5] == "watch":
+    for _nm, _sg in (("term", signal.SIGTERM), ("int", signal.SIGINT)):
+        try: _st = "ignored" if signal.getsignal(_sg) == signal.SIG_IGN else "other"
+        except Exception: _st = "other"
+        open("$C/watchpark." + _nm, "w").write(_st + "\n")
+    for _sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try: signal.signal(_sg, signal.SIG_IGN)
+        except Exception: pass
+    open("$C/watchpark.pid", "w").write(str(os.getpid()) + "\n")
+    open("$C/watchpark.hit", "w").close()
+    _n = 0
+    while not os.path.exists("$C/watchpark.go") and _n < 600:
+        time.sleep(0.05); _n += 1
+    os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
+os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
+EOSHIM
+    chmod +x "${C:?}/shimbin/python3"
+    _pc_path="$C/shimbin:$PATH"
+  elif [ "$_mode" = WATCHFAIL ]; then
+    cat > "${C:?}/shimbin/python3" <<EOSHIM
+#!${realpy:?}
+import os, sys, time
+if len(sys.argv) > 5 and sys.argv[5] == "watch":
+    open("$C/watchfail.pid", "w").write(str(os.getpid()) + "\n")
+    open("$C/watchfail.hit", "w").close()
+    _n = 0
+    while not os.path.exists("$C/watchfail.go") and _n < 600:
+        time.sleep(0.05); _n += 1
+    sys.exit(1)
+os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
+EOSHIM
+    chmod +x "${C:?}/shimbin/python3"
+    _pc_path="$C/shimbin:$PATH"
+  elif [ "$_mode" = CATPARK ]; then
+    park catpark cat '*out.lock/pid*'
+    _pc_path=$(park_path)
+  fi
+  _sandbox_ok || _pc_path="$_libdir/testbin:$_pc_path"
+  PATH="$_pc_path" park_capped 60 200 "$PIRUN" --out "$o" --timeout 30 --sandbox "$C/all.sb" --cwd "$C/wd" --pi "$C/fakepi.sh" --agent-dir "$C/agent" --model omniroute/codex/m1 --thinking high --prompt finish >"$C/run.log" 2>&1 &
+  _ss_bg=$!
+  bg_record "$_ss_bg"
+  if [ "$_mode" = CATPARK ]; then
+    i=0
+    while [ $i -lt 100 ]; do
+      [ -e "$C/park/catpark.hit" ] && { hit=1; break; }
+      kill -0 "$_ss_bg" 2>/dev/null || break
+      sleep 0.2; i=$((i+1))
+    done
+    ppid=$(cat "$o.lock/pid" 2>/dev/null)
+    bg_record "$ppid"
+    echo "     startup CATPARK: hit=$hit ppid=$ppid"
+    if [ "$hit" = 1 ]; then
+      [ -n "$ppid" ] && kill -TERM -- -"$ppid" 2>/dev/null
+      park_go catpark
+    else
+      echo "     startup CATPARK: no cat park (lock pid read without cat); run must agree with itself"
+    fi
+  elif [ "$_mode" = WATCHFAIL ]; then
+    i=0
+    while [ $i -lt 100 ]; do
+      [ -e "$C/watchfail.hit" ] && { hit=1; break; }
+      kill -0 "$_ss_bg" 2>/dev/null || break
+      sleep 0.2; i=$((i+1))
+    done
+    _disp=$(cat "$C/watchfail.pid" 2>/dev/null); bg_record "$_disp"
+    echo "     startup WATCHFAIL: hit=$hit shim=$_disp lockpid=$(cat $o.lock/pid 2>/dev/null)"
+    check "startup watchfail: parked at the watch call" '[ "$hit" = 1 ]' "$o"
+    : > "$C/watchfail.go"
+  else
+    i=0
+    while [ $i -lt 100 ]; do
+      [ -e "$C/watchpark.hit" ] && { hit=1; break; }
+      kill -0 "$_ss_bg" 2>/dev/null || break
+      sleep 0.2; i=$((i+1))
+    done
+    ppid=$(cat "$o.lock/pid" 2>/dev/null)
+    bg_record "$ppid"
+    _disp=$(cat "$C/watchpark.term" 2>/dev/null)
+    echo "     startup $_mode: hit=$hit ppid=$ppid termdisp=$_disp intdisp=$(cat $C/watchpark.int 2>/dev/null)"
+    check "startup $_mode: parked at the watch call with the lock pid" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
+    case $_mode in
+      TERM) check "startup TERM: watch parent inherits TERM ignored" '[ "$(cat $C/watchpark.term 2>/dev/null)" = ignored ]' "$o";;
+      INT) check "startup INT: watch parent inherits INT ignored" '[ "$(cat $C/watchpark.int 2>/dev/null)" = ignored ]' "$o";;
+    esac
+    [ -n "$ppid" ] && kill -"$_mode" -- -"$ppid" 2>/dev/null
+    : > "$C/watchpark.go"
+  fi
+  if _wait_bg "$_ss_bg" 150; then wait "$_ss_bg" 2>/dev/null; _ss_rc=$?; else kill -KILL "$_ss_bg" 2>/dev/null; wait "$_ss_bg" 2>/dev/null; _ss_rc=99; fi
+  _startup_sig_waitexit "$o.exit" 15 || true
+  i=0
+  while [ $i -lt 75 ]; do [ ! -e "$o.lock" ] && break; sleep 0.2; i=$((i+1)); done
+  _ss_exit=$(cat "$o.exit" 2>/dev/null)
+  _ss_reason=$(field "$o" reason 2>/dev/null); _ss_signal=$(field "$o" signal 2>/dev/null)
+  _ss_pid=$(field "$o" pid 2>/dev/null)
+  [ -e "$o.lock" ] && _ss_lock=present || _ss_lock=gone
+  grep -qx OLDREPORT "$o.report.md" 2>/dev/null && _ss_old=1
+  echo "     startup $_mode: rc=$_ss_rc exit=$_ss_exit reason=$_ss_reason signal=$_ss_signal pid=$_ss_pid lock=$_ss_lock old=$_ss_old stop=$(cat $o.stop 2>/dev/null)"
+  return 0
+}
+t_startup_sig_r1_grp_term() { # grp TERM at the parked watch parent: rc/.exit/.stop agree 143 killed TERM, old record gone, lock pid is the run pid
+  _startup_sig_row TERM
+  check "startup r1: rc 143" '[ "$_ss_rc" = 143 ]' "$C/out"
+  check "startup r1: .exit 143 equals .stop exit" '[ "$_ss_exit" = 143 ] && [ "$_ss_exit" = "$(field $C/out exit)" ]' "$C/out"
+  check "startup r1: killed TERM with the lock pid" '[ "$_ss_reason" = killed ] && [ "$_ss_signal" = TERM ] && [ -n "$_ss_pid" ] && [ "$_ss_pid" != 424242 ]' "$C/out"
+  check "startup r1: seeded .exit 7 and OLDREPORT gone" '[ "$_ss_exit" != 7 ] && [ "$_ss_old" = 0 ]' "$C/out"
+  check "startup r1: no lock left" '[ "$_ss_lock" = gone ]' "$C/out"
+}
+t_startup_sig_r2_grp_int() { # grp INT at the parked watch parent: same agreement at 130
+  _startup_sig_row INT
+  check "startup r2: rc 130" '[ "$_ss_rc" = 130 ]' "$C/out"
+  check "startup r2: .exit 130 equals .stop exit" '[ "$_ss_exit" = 130 ] && [ "$_ss_exit" = "$(field $C/out exit)" ]' "$C/out"
+  check "startup r2: killed INT, old record gone, no lock" '[ "$_ss_reason" = killed ] && [ "$_ss_signal" = INT ] && [ "$_ss_old" = 0 ] && [ "$_ss_lock" = gone ]' "$C/out"
+}
+t_startup_sig_r3_watch_parent_fails() { # watch parent exits 1: run ends 125 launch-failed, old record gone (no retry)
+  _startup_sig_row WATCHFAIL
+  check "startup r3: rc 125" '[ "$_ss_rc" = 125 ]' "$C/out"
+  check "startup r3: .exit 125 equals .stop exit" '[ "$_ss_exit" = 125 ] && [ "$_ss_exit" = "$(field $C/out exit)" ]' "$C/out"
+  check "startup r3: launch-failed, old record gone, no lock" '[ "$_ss_reason" = launch-failed ] && [ "$_ss_exit" != 7 ] && [ "$_ss_old" = 0 ] && [ "$_ss_lock" = gone ]' "$C/out"
+  check "startup r3: .stop names this run, not pid 424242" '[ -n "$_ss_pid" ] && [ "$_ss_pid" != 424242 ]' "$C/out"
+}
+t_startup_sig_r4_pass2_lock_read() { # pass-2 lock pid read: TERM there ends 143 with agreeing records (on the fixed code the read is a builtin, so the cat park never hits and the untouched run must finish agreeing)
+  _startup_sig_row CATPARK
+  check "startup r4: .exit equals rc and .stop exit (records agree)" '[ -n "$_ss_exit" ] && [ "$_ss_exit" = "$_ss_rc" ] && [ "$_ss_exit" = "$(field $C/out exit)" ]' "$C/out"
+  check "startup r4: seeded .exit 7 gone and no lock left" '[ "$_ss_exit" != 7 ] && [ "$_ss_lock" = gone ]' "$C/out"
+  check "startup r4: no OLDREPORT left" '[ "$_ss_old" = 0 ]' "$C/out"
+  case "$_ss_rc" in
+    143) check "startup r4: interrupted read ends 143 killed TERM" '[ "$_ss_reason" = killed ] && [ "$_ss_signal" = TERM ]' "$C/out";;
+    0) check "startup r4: untouched run finishes 0 finished" '[ "$_ss_reason" = finished ]' "$C/out";;
+    *) check "startup r4: rc is 143 (interrupted) or 0 (untouched)" 'false' "$C/out";;
+  esac
+}
+t_startup_sig_r5_no_fork_band() { # static: no command substitution on executed lines from the trap install to the watch call; the trap is installed before arg parsing and the env parses
+  local band="$C/band.out"
+  python3 -I -B - "$HERE/pirun.sh" > "$band" 2>&1 <<'PYEOF'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+def find(pred):
+    for i, l in enumerate(lines):
+        if pred(l): return i
+    return -1
+trap_i = find(lambda l: "for _s in $SIGTAB_TERM; do trap" in l and "-n" in l)
+watch_i = find(lambda l: 'watch "$OUT"' in l)
+parse_i = find(lambda l: l.startswith("while [ $# -gt 0 ]"))
+env_i = find(lambda l: "env_num PIREPORTTO" in l)
+print("trap=%d watch=%d parse=%d env=%d" % (trap_i + 1, watch_i + 1, parse_i + 1, env_i + 1))
+bad = []
+i = trap_i + 1; inpy = False; infn = False
+while 0 <= i < watch_i:
+    l = lines[i]
+    if l == "PY='": inpy = True; i += 1; continue
+    if inpy:
+        if l == "'": inpy = False
+        i += 1; continue
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\(\) \{", l):
+        if not l.rstrip().endswith("}"): infn = True
+        i += 1; continue
+    if infn:
+        if l == "}": infn = False
+        i += 1; continue
+    if re.search(r"\$\([^()]", l) and "date -u +%Y-%m-%dT%H:%M:%SZ" not in l: bad.append("%d:%s" % (i + 1, l.strip()))
+    i += 1
+for b in bad: print("BAD " + b)
+print("order_ok %s" % (trap_i >= 0 and parse_i >= 0 and env_i >= 0 and trap_i < parse_i and trap_i < env_i))
+PYEOF
+  echo "     startup r5 band: $(cat $band 2>/dev/null | tr '\n' '|')"
+  check "startup r5: trap installed before arg parsing and env parses" 'grep -q "^order_ok True$" "$band"' ""
+  check "startup r5: no command substitution from trap install to watch call" '! grep -q "^BAD " "$band"' ""
+  check "startup r5: lock pid read without cat substitution" '! sed -n "/for _s in .SIGTAB_TERM; do trap/,/watch \"\$OUT\"/p" "$HERE/pirun.sh" | grep -q "cat \"\$OUT.lock/pid\""' ""
+}
+t_startup_started_utc() { # behaviour: .stop "started" is the real UTC start time (not a self-consistent but wrong calendar)
+  local rc t0 t1 started
+  t0=$(python3 -I -B -c 'import time; print(int(time.time()))')
+  runp --out "$C/out" --prompt finish >"$C/run.log" 2>&1; rc=$?
+  t1=$(python3 -I -B -c 'import time; print(int(time.time()))')
+  started=$(field "$C/out" started)
+  check "started utc: run finished 0" '[ $rc = 0 ]' "$C/out"
+  check "started utc: .stop started is a UTC stamp" 'printf "%s" "$started" | grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"' "$C/out"
+  python3 -I -B - "$started" "$t0" "$t1" > "$C/started.out" 2>&1 <<'PYEOF'
+import sys, datetime
+s, t0, t1 = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    e = int(datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
+except ValueError as x:
+    print("PARSE %s" % x); sys.exit(1)
+print("started=%s epoch=%d before=%d after=%d delta_before=%d" % (s, e, t0, t1, e - t0))
+sys.exit(0 if t0 <= e <= t1 else 1)
+PYEOF
+  rc=$?
+  echo "     started utc: $(cat "$C/started.out" 2>/dev/null | tr '\n' '|')"
+  check "started utc: .stop started lies between the clock before and after the run" '[ $rc = 0 ]' "$C/out"
+}
+t_doc_startup_sig_fence() { # docs: watcher-parent immunity, parent failure 125, the .exit commit fence, the pre-first-line residual; the false always-covered comment is gone
+  local hdr rtext
+  hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
+  rtext=$(cat "$HERE/README.md")
+  check "doc startup fence: header watcher parent ignores trapped signals until cleared and forked" 'printf "%s" "$hdr" | grep -qiE "watcher parent[^.]*ignores[^.]*trapped signals|ignores the trapped signals[^.]*cleared and forked"' ""
+  check "doc startup fence: header watcher parent failure ends 125 launch-failed" 'printf "%s" "$hdr" | grep -qiE "if it fails[^.]*125 launch-failed|watch[^.]*fails[^.]*125|parent fails[^.]*launch-failed"' ""
+  check "doc startup fence: header .exit commit fence" 'printf "%s" "$hdr" | grep -qiE "\.exit counts[^.]*only when[^.]*ended|counts as this run.s commit only when"' ""
+  check "doc startup fence: header .stop ended record with the same exit" 'printf "%s" "$hdr" | grep -qiE "ended record with the same exit|same exit[^.]*\.stop|\.stop[^.]*same exit"' ""
+  check "doc startup fence: header residual before pirun first line" 'printf "%s" "$hdr" | grep -qiE "before pirun.s first line|before the startup trap|before the trap is installed"' ""
+  check "doc startup fence: README watcher parent ignores trapped signals until cleared and forked" 'printf "%s" "$rtext" | grep -qiE "watcher parent[^.]*ignores[^.]*trapped signals|ignores the trapped signals[^.]*cleared and forked"' ""
+  check "doc startup fence: README watcher parent failure ends 125 launch-failed" 'printf "%s" "$rtext" | grep -qiE "if it fails[^.]*125 launch-failed|watch[^.]*fails[^.]*125|parent fails[^.]*launch-failed"' ""
+  check "doc startup fence: README .exit commit fence" 'printf "%s" "$rtext" | grep -qiE "\.exit counts[^.]*only when[^.]*ended|counts as this run.s commit only when"' ""
+  check "doc startup fence: README .stop ended record with the same exit" 'printf "%s" "$rtext" | grep -qiE "ended record with the same exit|same exit[^.]*\.stop|\.stop[^.]*same exit"' ""
+  check "doc startup fence: README residual before pirun first line" 'printf "%s" "$rtext" | grep -qiE "before pirun.s first line|before the startup trap|before the trap is installed"' ""
+  check "doc startup fence: false always-covered comment gone" '! grep -q "always covered and never leaves a stale" "$HERE/pirun.sh"' ""
+  check "doc startup fence: watch comment states pre-clear SIGKILL residue" 'grep -q "can still leave" "$HERE/pirun.sh"' ""
+  return 0
+}
+
 
 main() {
   local filter= list_only= t names="" matched=0 out line cp cf rc

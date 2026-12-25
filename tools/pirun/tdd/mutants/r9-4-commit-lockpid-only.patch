@@ -1,0 +1,25 @@
+# killer: t_startup_sig_r3_watch_parent_fails
+# killer: t_finalize_refuses_committed_exit
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -536,19 +536,7 @@
+     # the content of .exit. A surviving .exit of a previous run (stale
+     # .stop pid/started, or a mismatched exit) never counts, so the ending
+     # and commit passes below overwrite it instead of only releasing.
+-    if not os.path.exists(p + ".exit"): return False
+-    if not _still_owner(p, pid): return False
+-    try:
+-        with open(p + ".stop") as f: r = json.load(f)
+-    except (OSError, ValueError):
+-        return False
+-    if not isinstance(r, dict) or r.get("state") != "ended": return False
+-    try:
+-        if int(r.get("pid")) != int(pid): return False
+-    except (TypeError, ValueError):
+-        return False
+-    if started is not None and r.get("started") != started: return False
+-    return str(r.get("exit")) == _read_pid(p + ".exit")
++    return os.path.exists(p + ".exit") and _still_owner(p, pid)  # MUTANT r9-4: lock-pid-only fence
+ def _prior_report_error(p, pid):
+     # The own ended record of this run before this pass overwrites .stop: only a
+     # record naming this pid and carrying report_error carries anything,

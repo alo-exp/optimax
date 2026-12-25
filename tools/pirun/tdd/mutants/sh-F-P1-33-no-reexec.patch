@@ -1,7 +1,10 @@
 # killer: t_signal_timing_quit_pipe_when_started_ignored
+# killer: t_startup_sig_r2_grp_int
+# killer: t_reexec_single_lock_single_watcher
+# killer: t_signal_term_in_reexec_records_killed
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -784,13 +784,6 @@
+@@ -881,13 +881,6 @@
  # pass 1's trap are carried in the environment and unset again in pass 2
  # (above), so pi never sees them. With no --out, pass 1 needs no lock or
  # watcher and re-execs here as before. Pass 2 skips this block.

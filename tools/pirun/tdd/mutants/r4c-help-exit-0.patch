@@ -2,7 +2,7 @@
 # killer: t_doc_usage_timeout_min
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -108,7 +108,7 @@
+@@ -110,7 +110,7 @@
  # default-group vars (PIREPORTTO, PISLOTGRACE, PIMAXRESUME) use the default and
  # write one note line to PREFIX.model (or to stderr when there is no --out). Below-1 handling is unchanged per var (see README Environment).
  
@@ -10,4 +10,4 @@
 +usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 0; }
  now() { date -u +%FT%TZ; }
  abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
- # Pass 1 (PIRUN_REEXEC unset or not 1) takes the lock and starts the watcher
+ abs_v() { case $2 in /*|'') printf -v "$1" '%s' "$2";; *) printf -v "$1" '%s' "$PWD/$2";; esac; }

@@ -1,0 +1,12 @@
+# killer: t_startup_sig_r3_watch_parent_fails
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -850,7 +850,7 @@
+   # values. It stands down when pirun ends normally (.stop already ended).
+   # No --out: no watcher.
+   ( trap '' $SIGTAB_TERM; exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) < /dev/null > /dev/null 2>&1
+-  if [ $? -ne 0 ]; then echo "pirun: watcher failed to start for $OUT" > "$OUT.stderr"; rm -f "$OUT.report.md" "$OUT.events.jsonl" 2>/dev/null; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; fi
++  : # MUTANT r9-4: watch-parent status ignored
+   _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
+   { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
+   unset _paths_slots _paths_state _paths_holds

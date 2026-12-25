@@ -1,0 +1,12 @@
+# killer: t_startup_sig_r4_pass2_lock_read
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -815,7 +815,7 @@
+     # re-exec. Take neither again and clear nothing: only check the lock
+     # pid file still names this pid (os.execv kept it). Touch nothing and
+     # exit 125 when it does not.
+-    _lp=; read -r _lp < "$OUT.lock/pid" 2>/dev/null || _lp=
++    _lp=$(cat "$OUT.lock/pid" 2>/dev/null)
+     [ "$_lp" = "$$" ] || { echo "pirun: lock pid is not this pirun (pass 2)" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
+   elif [ -d "${OUT%/*}" ] || [ -z "${OUT%/*}" ]; then
+     : # pass 1 dir check and lock below
