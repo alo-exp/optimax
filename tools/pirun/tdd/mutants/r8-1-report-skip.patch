@@ -1,0 +1,14 @@
+# killer: t_launch_failed_last_try_after_retry
+# killer: t_launch_failed_single_try_no_report
+# killer: t_launch_failed_slot_take_try2_no_try1_report
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -537,7 +537,7 @@
+     if mark: _mark_ending(p, pid, started, tries, holds, held)
+     release_scan(p, pid, guarded)
+     _rerr = None
+-    if extract and reason != "launch-failed":
++    if extract:
+         if _still_owner(p, pid):
+             _rerr = report(p, extract, pid)
+     elif _carry is not None:

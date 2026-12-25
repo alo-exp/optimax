@@ -1,0 +1,6 @@
+# killer: t_retry_nonmatching_not_retried
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -668,1 +668,1 @@
+-  if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && [ -n "$FL" ] && m=$(printf '%s\n' "$FL" | grep -Eo -m1 -e "$RETRY" | head -1) && [ -n "$m" ]; then
++  if [ -n "$RETRY" ] && [ $USED -lt "$TRIES" ] && [ -n "$FL" ]; then m=x;

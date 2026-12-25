@@ -1,0 +1,15 @@
+# killer: t_launch_failed_last_try_after_retry
+# killer: t_launch_empty_main_events_not_archived_try
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -218,7 +218,9 @@
+ def events_file(p):
+     main = p + ".events.jsonl"
+-    if os.path.exists(main): return main
++    try:
++        if os.path.getsize(main) > 0: return main
++    except OSError: pass
+     best = None; bestk = -1
+     for k, path in _own_names(p)[0]:
+         if k > bestk: bestk = k; best = path
+     return best if best is not None else main

@@ -1,0 +1,12 @@
+# killer: t_doc_exit99_row_never_made_by_pirun
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -92,7 +92,7 @@
+ | 75 | Hold budget exhausted (`quota-exhausted` or `capacity-exhausted`). The piheavy queue also uses 75. |
+ | 65 | Launch failed (`sandbox-exec` bad profile), with no events written. |
+ | 71 | Launch failed (`sandbox-exec` nested or denied), with no events written. |
+-| 99 | Never made by `pirun` itself. The spawned wrapper exits 99 without starting pi when its parent `pirun` is already gone; the watcher then writes 137 for that run. A pi exit 99 passes through like any other code (reason `error`, or the stop-reason map when pi wrote a stop reason). |
++| 99 | Never reported by `pirun`. The spawned wrapper exits 99 without starting pi when its parent `pirun` is already gone; the watcher then writes 137 for that run. |
+ | 124 | Timeout. |
+ | 125 | Launch failed (including an unusable `PISLOTS` or `PISTATE` that cannot be created, or a lock that cannot be taken at all because its dir cannot be made), or another `pirun` already uses this `--out`. The second run exits at once and touches none of the first run's files. |
+ | 126 | Launch failed (the command exists but cannot run). |

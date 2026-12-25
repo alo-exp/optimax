@@ -1,0 +1,23 @@
+# killer: t_ending_kill_keeps_counts
+# killer: t_ending_kill_keeps_hold_counts
+# killer: t_doc_ending_counts_share_keys
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -297,16 +297,7 @@
+         try:
+             if int(_lp) != int(pid) and alive(int(_lp), 1): return
+         except (TypeError, ValueError): pass
+-    _rec = {"state": "ending", "pid": int(pid), "finpid": os.getpid(), "started": started}
+-    if tries is not None:
+-        try: _rec["try"] = int(tries)
+-        except (TypeError, ValueError): pass
+-    if holds is not None:
+-        try: _rec["holds"] = int(holds)
+-        except (TypeError, ValueError): pass
+-    if held is not None:
+-        try: _rec["held_secs"] = int(held)
+-        except (TypeError, ValueError): pass
++    _rec = {"state": "ending", "pid": int(pid), "finpid": os.getpid(), "started": started}  # MUTANT r6-1: bare mark, no counts
+     put(p + ".stop", json.dumps(_rec) + "\n")
+ def _must_stand_down(p, pid):
+     # True when this writer must not publish: the lock names another live

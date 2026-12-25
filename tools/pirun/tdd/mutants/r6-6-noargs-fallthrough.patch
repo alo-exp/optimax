@@ -1,0 +1,13 @@
+# killer: t_heavy_timing_noargs_dash_unusable_exec
+--- a/tools/pirun/piheavy.sh
++++ b/tools/pirun/piheavy.sh
+@@ -49,8 +49,7 @@
+   [ -n "$REAL" ] || { echo "piheavy: $ME not found on PATH" >&2; exit 127; }
+   set -- "$REAL" "$@"; NAME=$ME
+ else
+-  if [ $# -eq 0 ]; then echo "usage: piheavy.sh CMD [ARGS...]" >&2; exit 2; fi
+-  case $1 in -*) echo "usage: piheavy.sh CMD [ARGS...]" >&2; exit 2;; esac
++  case $1 in ''|-*) exec "$@";; esac # MUTANT r6-6: no-args/dash fall-through restored
+   NAME=$(basename "$1")
+ fi
+ PINCPU=${PINCPU:-$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}

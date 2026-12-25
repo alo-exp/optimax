@@ -1,0 +1,11 @@
+# killer: t_resume_prompt_on_stdin
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1080,6 +1080,7 @@
+   SPAWNPREV=$!; INGAP=1
+   # pi's full argv is built here, once. The wrapper gets it as positional args after its own five (pirun pid, OUT, TO, SB, PIBIN), so no value or array is ever put into the script text.
+   PICMD=(-p "${LEAN[@]}" "${PIARGS[@]}" --mode json --agent-dir "$AD" "${SARGS[@]}" --model "$MODEL" --thinking "$TH")
++  if [ -n "$WASRESUME" ]; then PICMD+=("$CONT"); fi  # MUTANT D1: resume try also passes CONT positionally
+   PATH=$LPATH BASH_ENV= /bin/bash -c ':; set -u; _wp=$1; _wo=$2; _wt=$3; _ws=$4; _wb=$5; shift 5; _wctmp="${_wo:?}.child.tmp.$$"; printf "%s %s\n" "$_wp" "$$" > "${_wctmp:?}" 2>/dev/null && mv -f "${_wctmp:?}" "${_wo:?}.child" 2>/dev/null; kill -0 "$_wp" 2>/dev/null || exit 99; exec timeout -k 30 "$_wt" sandbox-exec -f "$_ws" "$_wb" "$@"' pirun-child "$$" "$OUT" "$TO" "$SB" "$PIBIN" "${PICMD[@]}" <<< "$P" > "$OUT.events.jsonl" 2> "$OUT.stderr" &
+   CHILD=$!; INGAP=; echo "$$ $!" > "$OUT.child"; rec running $k $CHILD "$SLOT" "$HOLDS" "$HELD"
+   wait $CHILD; rc=$?; t1_ms=; if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then t1_ms=$(now_ms); fi; TIMEDOUT=0; is_timed_out "$rc" "${t1_ms:-0}" "$t0_ms"; : > "$OUT.child"

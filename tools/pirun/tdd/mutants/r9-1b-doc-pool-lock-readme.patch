@@ -1,0 +1,12 @@
+# killer: t_doc_locked_hold_gate
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -145,7 +145,7 @@
+ 
+ A quota hold probes every `--hold` seconds even when the stated reset is later. A success clears the pool hold. A reset time already past holds 1 s.
+ 
+-Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). The hold write runs under the pool lock. Before every try a run waits out its pool's hold. That wait counts against `--max-hold`. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
++Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). Before every try a run waits out its pool's hold. That wait counts against `--max-hold`. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
+ 
+ With no `--hold-on`, `PIHOLDDEFAULT` (default 1) holds on a 429 with `resets at`, and on a 503 `all targets were skipped`. Set `PIHOLDDEFAULT=0` to turn this off.
+ 

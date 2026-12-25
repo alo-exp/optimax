@@ -1,0 +1,12 @@
+# killer: t_signal_timing_forward_term
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1028,7 +1028,7 @@
+   [ -n "$BG" ] && kill $BG 2>/dev/null
+   if [ -z "$CHILD" ] && [ -n "$INGAP" ] && [ "$!" != "$SPAWNPREV" ]; then CHILD=$!; fi
+   if [ -n "$CHILD" ]; then
+-    kill -TERM -- -"$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
++    :  # MUTANT sh-F-P1-34: no TERM to child group
+     local i=0; while kill -0 "$CHILD" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+     kill -KILL -- -"$CHILD" 2>/dev/null || kill -KILL "$CHILD" 2>/dev/null; wait "$CHILD" 2>/dev/null
+   fi

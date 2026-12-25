@@ -1,0 +1,11 @@
+# killer: t_doc_hardcap_capped_only
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -121,6 +121,6 @@
+ 
+ A slot whose pid cannot be signalled for lack of permission (EPERM, "Operation not permitted") is treated as live; only "No such process" (ESRCH) means the owner is gone.
+ 
+-`pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name. `pislot.sh` ignores the cap and its lock, so the cap holds only among capped `pirun` runs.
++`pislot.sh` interop: `pislot.sh` shares the `PISLOTS` slot names `s1..sN` but uses its own admission rule. `pirun` counts a pislot-held slot as a live slot. It counts it in the pool total for `PIHARDCAP`, and it takes the next free name. `pislot.sh` shares the `PISLOTS` names but takes no part in the cap.
+ 
+ ### CPU gate

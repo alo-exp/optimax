@@ -1,0 +1,8 @@
+# killer: t_record_pid_exit_fields
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -180,2 +180,2 @@
+-    recd = dict(state="ended", pid=int(pid), started=started, ended=now(), exit=int(rc),
+-        reason=reason, signal=sig or None, tries=int(tries), holds=int(holds or 0), held_secs=int(held or 0),
++    recd = dict(state="ended", started=started, ended=now(),
++        reason=reason, signal=sig or None, tries=int(tries), holds=int(holds or 0), held_secs=int(held or 0),

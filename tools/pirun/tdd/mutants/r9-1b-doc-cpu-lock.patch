@@ -1,0 +1,12 @@
+# killer: t_doc_locked_hold_gate
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -74,7 +74,7 @@
+ #   over PICPUWIN (default 180) s. PISTATE/cpu.samples and PISTATE/starts are kept for one env-independent
+ #   retention of 86400 s by every run, whatever its own PICPUWIN/PICPUSTEP. New runs wait while the gate is closed: it closes at an average >= PICPUHI
+ #   (default 80) and reopens below PICPULO (default 70). At most PISTARTS (default 2) runs start per PICPUSTEP s, so a
+-#   burst ramps up while the samples catch up. Waits use no try. The CPU gate update runs under cpu.lock. Every blocking reason logs one line to PREFIX.model
++#   burst ramps up while the samples catch up. Waits use no try. The gate state is kept in cpu.gate. Every blocking reason logs one line to PREFIX.model
+ #   once per change of reason (cpu, pool, hardcap, starts): "cpu hold busy=<avg>% hi=<PICPUHI> lo=<PICPULO> <now>",
+ #   "pool wait <pool> cap=<n> running=<n> <now>", "hardcap wait cap=<PIHARDCAP> running=<tot> <now>" and
+ #   "starts wait max=<PISTARTS> per=<PICPUSTEP>s <now>"; a steady wait logs once. A running lane

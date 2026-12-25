@@ -1,0 +1,13 @@
+# killer: t_admission_recheck_r4
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -947,9 +947,6 @@
+     if [ -n "$_pe" ] && [ "$_pe" -gt "$(date +%s)" ]; then ulk "$PISTATE/starts.lock"; return 3; fi
+   fi
+   [ "$(cat "$PISTATE/cpu.gate" 2>/dev/null)" = closed ] && { ulk "$PISTATE/starts.lock"; return 4; }
+-  _rc=$(slots_count); _rn=${_rc% *}; _rtot=${_rc#* }
+-  if [ "$_rn" -ge "$PCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 5; fi
+-  if [ -n "${PIHARDCAP:-}" ] && [ "$_rtot" -ge "$PIHARDCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 6; fi
+   t=$(date +%s); _sn=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $_sn in ''|*[!0-9]*) _sn=0;; esac
+   if [ "$_sn" -ge "$PISTARTS" ]; then ulk "$PISTATE/starts.lock"; return 7; fi
+   [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }

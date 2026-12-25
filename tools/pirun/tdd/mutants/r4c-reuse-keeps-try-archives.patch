@@ -1,0 +1,15 @@
+# killer: t_reuse_clears_old_try_archives
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -378,9 +378,9 @@
+ def _clear_run(p):
+     # Remove the per-run records of the previous run. The watcher does this before
+     # it forks (the shell waits for its exit), so a SIGKILL to pirun after
+     # taking the lock can never leave a stale .exit/.stop behind: either the
+     # clear has happened and the watcher is live, or the shell has not taken
+     # the lock yet and the old records still belong to the old run.
+-    _tries, _tmps = _own_names(p)
+-    for _path in [p + ".exit", p + ".stop", p + ".report.md", p + ".events.jsonl", p + ".stderr", p + ".child"] + _tmps + [_p for _k, _p in _tries]:
++    import glob as _glob
++    for _path in [p + ".exit", p + ".stop", p + ".report.md", p + ".events.jsonl", p + ".stderr", p + ".child"] + _glob.glob(p + ".report.md.*.tmp"):
+         try: os.remove(_path)

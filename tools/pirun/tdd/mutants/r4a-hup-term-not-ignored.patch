@@ -1,0 +1,12 @@
+# killer: t_signal_timing_hup_term_when_started_ignored
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -705,7 +705,7 @@
+ if [ "$_REEXEC_PASS" = 1 ]; then
+   if [ -n "$SIGP" ]; then _CARRIED_SIG=$SIGP; fi
+   PIRUN_REEXEC=1 PIRUN_STARTED="$STARTED" PIRUN_REEXEC_SIG="$_CARRIED_SIG" PIRUN_ENVNOTES="$_ENV_NOTES" exec python3 -I -B -c 'import os,signal,sys
+-for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
++for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, signal.SIGHUP, signal.SIGTERM, getattr(signal, "SIGXFSZ", None)):
+     if s is not None: signal.signal(s, signal.SIG_DFL)
+ os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "${ORIGARGS[@]}"
+ fi

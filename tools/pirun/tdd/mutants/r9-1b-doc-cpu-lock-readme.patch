@@ -1,0 +1,12 @@
+# killer: t_doc_locked_hold_gate
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -129,7 +129,7 @@
+ 
+ `PISTATE/cpu.samples` and `PISTATE/starts` are kept for one env-independent retention of 86400 seconds by every run, whatever its own `PICPUWIN`/`PICPUSTEP`; values above 86400 are refused with exit 2.
+ 
+-New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. It uses no try. A running lane is never stopped by any gate. The CPU gate update runs under cpu.lock.
++New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. It uses no try. A running lane is never stopped by any gate. The gate state is kept in cpu.gate.
+ 
+ Every blocking reason logs one line to `PREFIX.model` once per change of reason: a CPU-blocked wait logs `cpu hold busy=<avg>% hi=<PICPUHI> lo=<PICPULO> <now>`, a pool-room wait logs `pool wait <pool> cap=<n> running=<n> <now>`, a `PIHARDCAP`-blocked wait logs `hardcap wait cap=<PIHARDCAP> running=<tot> <now>`, and a `PISTARTS`-blocked wait logs `starts wait max=<PISTARTS> per=<PICPUSTEP>s <now>`. A steady wait logs once; the next line appears only when the blocking reason changes.
+ 

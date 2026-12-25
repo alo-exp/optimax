@@ -1,0 +1,12 @@
+# killer: t_gate_wait_lines_once_per_reason
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1002,7 +1002,7 @@
+     [ $_hclock = 1 ] && ulk "$PISTATE/hardcap.lock"
+     ulk "$PSF.lock"
+     [ $ok = 1 ] && return 0
+-    if [ -n "$gate_reason" ] && [ "$gate_reason" != "$gate_lastlog" ]; then
++    if [ -n "$gate_reason" ]; then
+       case $gate_reason in
+         pool) echo "pool wait $POOL cap=$PCAP running=$n $(now)" >> "$OUT.model";;
+         hardcap) echo "hardcap wait cap=$PIHARDCAP running=$tot $(now)" >> "$OUT.model";;

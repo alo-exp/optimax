@@ -1,0 +1,13 @@
+# killer: t_startup_watch_pgroup_tty_probe
+# r9-5b: the pty gate probe names /bin/true again (absent on macOS, so the gate never runs there)
+--- a/tools/pirun/test-fixes.sh
++++ b/tools/pirun/test-fixes.sh
+@@ -9929,7 +9929,7 @@
+ sys.exit(0)
+ PYEOF
+   if command -v script >/dev/null 2>&1; then
+-    script -q /dev/null /bin/sh -c : </dev/null >/dev/null 2>&1 && scriptok=1 #PTYPROBE
++    script -q /dev/null /bin/true </dev/null >/dev/null 2>&1 && scriptok=1 #PTYPROBE
+   fi
+   if [ "$scriptok" = 0 ]; then
+     echo "     pty gate: script present=$(command -v script 2>/dev/null) but no pty can be opened here"

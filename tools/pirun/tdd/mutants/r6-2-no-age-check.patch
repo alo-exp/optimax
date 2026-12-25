@@ -1,0 +1,22 @@
+# killer: t_out_lock_fresh_pidless_kept
+# killer: t_slot_timing_pidless_young_slot_kept
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -684,7 +684,7 @@
+   [ -d "$_d" ] || return 0
+   _p=$(cat "$_d/pid" 2>/dev/null)
+   case $_p in
+-    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" || return 0 ;;
++    ''|*[!0-9]*) : ;;
+     *) pid_gone "$_p" || return 0 ;;
+   esac
+   _g="$(dirname "$_d")/.reap.$(basename "$_d")"
+@@ -694,7 +694,7 @@
+   fi
+   _p=$(cat "$_d/pid" 2>/dev/null)
+   case $_p in
+-    ''|*[!0-9]*) dir_old "$_d" "$PISLOTGRACE" && rm -rf "$_d" ;;
++    ''|*[!0-9]*) rm -rf "$_d" ;;
+     *) pid_gone "$_p" && rm -rf "$_d" ;;
+   esac
+   rmdir "$_g" 2>/dev/null

@@ -1,0 +1,12 @@
+# killer: t_admission_recheck_r2
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -946,7 +946,7 @@
+     _pe=$(cat "$POOLFILE" 2>/dev/null); case $_pe in ''|*[!0-9-]*) _pe=;; esac
+     if [ -n "$_pe" ] && [ "$_pe" -gt "$(date +%s)" ]; then ulk "$PISTATE/starts.lock"; return 3; fi
+   fi
+-  [ "$(cat "$PISTATE/cpu.gate" 2>/dev/null)" = closed ] && { ulk "$PISTATE/starts.lock"; return 4; }
++  [ "$(cat "$PISTATE/cpu.gate" 2>/dev/null)" = closed ] && { return 4; }
+   _rc=$(slots_count); _rn=${_rc% *}; _rtot=${_rc#* }
+   if [ "$_rn" -ge "$PCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 5; fi
+   if [ -n "${PIHARDCAP:-}" ] && [ "$_rtot" -ge "$PIHARDCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 6; fi

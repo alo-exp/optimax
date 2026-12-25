@@ -1,0 +1,12 @@
+# killer: t_env_cpu_window_range_refused
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -826,8 +826,6 @@
+ [ "$PIPOOLSTART" -ge 1 ] || PIPOOLSTART=1; [ "$PIPOOLMAX" -ge "$PIPOOLSTART" ] || PIPOOLMAX=$PIPOOLSTART
+ [ "$PISTARTS" -ge 1 ] || PISTARTS=1
+ [ "$PIWAIT" -ge 1 ] || PIWAIT=1
+-[ "$PICPUWIN" -gt "$PIRETAIN" ] && usage "PICPUWIN must be at most 86400"
+-[ "$PICPUSTEP" -gt "$PIRETAIN" ] && usage "PICPUSTEP must be at most 86400"
+ if [ -n "${PIHARDCAP:-}" ]; then env_num PIHARDCAP 0 refuse; [ "$PIHARDCAP" -ge 1 ] || PIHARDCAP=1; fi
+ pool_of() {  # pool_of MODEL: the quota pool a model belongs to (PIPOOLS file "GLOB POOL" lines first)
+   local m=${1#omniroute/} pat pool

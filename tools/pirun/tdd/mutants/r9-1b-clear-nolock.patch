@@ -1,0 +1,15 @@
+# killer: t_lock_pool_clear_held_at_rm
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1073,9 +1073,8 @@
+ POOLFILE=$PIHOLDS/$POOL
+ pool_write() {  # pool_write EPOCH|clear: move the pool hold to EPOCH if later, atomically; never earlier; clear removes the pool hold; the read/compare/mv (and the clear rm) run under PSF.lock (lk failure: write/clear anyway and log, never launch_failed)
+   [ -n "$HOLDON" ] || return 0
+-  if [ "$1" = clear ]; then  # success clear, exactly the old main-flow clear: under PSF.lock rm the hold; lk failure logs and rms anyway
+-    mkdir -p "$PISTATE/pools" 2>/dev/null
+-    if lk "$PSF.lock"; then rm -f "$POOLFILE" 2>/dev/null; ulk "$PSF.lock"; else echo "pool hold clear without lock $(now)" >> "$OUT.model"; rm -f "$POOLFILE" 2>/dev/null; fi
++  if [ "$1" = clear ]; then  # mutant: success clear without the lock
++    rm -f "$POOLFILE" 2>/dev/null
+     return 0
+   fi
+   mkdir -p "$PIHOLDS" 2>/dev/null || return 0

@@ -1,0 +1,14 @@
+# killer: t_doc_stop_reason_other_codes_map
+--- a/tools/pirun/README.md
++++ b/tools/pirun/README.md
+@@ -76,8 +76,8 @@
+ | `model-error` | Assistant stopped on `error`. | pi's exit code |
+ | `error` | Pi failed with no model stop reason above. | pi's exit code |
+ | `timeout` | The timeout fired: 124 or 137 once the bound is reached. The timeout verdict uses elapsed time in milliseconds (at least the timeout in milliseconds), measured from just before the spawn to after `wait` returns 124 or 137. Residual window: `timeout(1)`'s clock starts a little after the start stamp (the spawn of the wrapper, timeout and sandbox-exec), so a 124 from pi itself within about 0.1 s before the bound may be called a timeout. | 124, or 137 if killed at the bound |
+-| `launch-failed` | Pi never started: 65, 71, 125, 126 or 127 with no events written. The same codes after pi wrote events go through the stop-reason map. For `launch-failed` the record describes the last try only: `last_event`, `last_stop_reason` and `final_error` come from the last try only (so they are `null`/`null`/the last try's stderr text), and no report is written. | 65, 71, 125, 126 or 127 |
+-| `killed` | A trapped signal ended the run: 128 plus a signal number (129 to 159). The signal name is in `signal`. A pirun killed by a fault signal or by `KILL` is recorded as 137, killed, KILL by the watcher. Other codes are treated like any other pi exit (stop-reason map, else `error`). | 128 plus the signal number, or 137 for a fault signal or `SIGKILL` |
++| `launch-failed` | Pi never started: 65, 71, 125, 126 or 127 with no events written. The same codes after pi wrote events are `error`. | 65, 71, 125, 126 or 127 |
++| `killed` | A trapped signal ended the run: 128 plus a signal number (129 to 159). The signal name is in `signal`. A pirun killed by a fault signal or by `KILL` is recorded as 137, killed, KILL by the watcher. Other codes give `error`. | 128 plus the signal number, or 137 for a fault signal or `SIGKILL` |
+ | `quota-exhausted` | A quota reset is beyond the hold budget. | 75 |
+ | `capacity-exhausted` | The hold budget is used up. | 75 |
+ 

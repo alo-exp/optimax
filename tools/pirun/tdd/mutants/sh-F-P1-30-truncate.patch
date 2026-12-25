@@ -1,0 +1,6 @@
+# killer: t_model_header_kept
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -606,1 +606,1 @@
+-  if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" >> "$OUT.model"; else echo "slot $SLOT $(now)" >> "$OUT.model"; fi
++  if [ -n "$RETRY" ] || [ -n "$HOLDX" ]; then echo "slot $SLOT try $k $(now)" > "$OUT.model"; else echo "slot $SLOT $(now)" > "$OUT.model"; fi

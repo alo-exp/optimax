@@ -1,0 +1,12 @@
+# killer: t_lock_pool_write_held_at_mv
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1081,7 +1081,7 @@
+     tmp=$POOLFILE.tmp.$$
+     { printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$POOLFILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+   fi
+-  [ $locked = 1 ] && ulk "$PSF.lock"
++  : # mutant: pool_write keeps PSF.lock
+   return 0
+ }
+ pool_wait() {  # pool_wait: before a try, wait out the pool hold, re-reading it every --hold s (a success clears it)

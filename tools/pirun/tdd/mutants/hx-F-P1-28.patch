@@ -1,0 +1,20 @@
+# killer: t_retry_timing_slot_free_during_backoff
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -689,7 +689,7 @@
+     kill -KILL -- -"$CHILD" 2>/dev/null
+   fi
+   CHILD=
+-  slot_free
++  _SLOT_HELD=$SLOT
+   FL=$(final_lines "$OUT.events.jsonl" $rc)
+   FPEND=$(fp)
+   if [ -n "$WASRESUME" ] && [ $rc != 0 ] && printf '%s\n' "$FL" | grep -Eq '"finalError":"4(0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])'; then
+@@ -738,6 +738,7 @@
+     echo "try $k ended on ${code:-a retryable error}; retry in ${WAIT}s $(now)" >> "$OUT.model"
+     rec running $k "" "" "$HOLDS" "$HELD"
+     sleep "$WAIT" & BG=$!; wait $BG; BG=
++    SLOT=$_SLOT_HELD; slot_free
+     WAIT=$((WAIT*2)); k=$((k+1)); continue
+   fi
+   break

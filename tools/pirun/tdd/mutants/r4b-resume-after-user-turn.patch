@@ -1,0 +1,12 @@
+# killer: t_resume_not_after_user_turn_only
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -750,7 +750,7 @@
+   fi
+   NEXT=fresh
+   if [ "${PIRESUME:-1}" != 0 ] && [ $rc != 0 ] && [ "$TIMEDOUT" != 1 ] && [ "$RESUMES" -lt "$PIMAXRESUME" ] && \
+-     grep '"type":"message_end"' "$OUT.events.jsonl" 2>/dev/null | grep -q '"role":"assistant"'; then NEXT=resume; fi
++     grep '"type":"message_end"' "$OUT.events.jsonl" 2>/dev/null; then NEXT=resume; fi
+   if [ -n "$HOLDON" ] && [ -n "$FL" ] && printf '%s\n' "$FL" | grep -Eq -e "$HOLDON"; then
+     pool_err
+     reset_e=$(reset_epoch "$OUT.events.jsonl")

@@ -1,0 +1,12 @@
+# killer: t_startup_started_utc
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -754,7 +754,7 @@
+ export PIRUN_SIGTAB_ALL="$SIGTAB_ALL"
+ sig_num() { kill -l "$1" 2>/dev/null; }
+ STARTED=${_CARRIED_STARTED:-}; CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+-if [ -z "$STARTED" ]; then STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ); fi
++if [ -z "$STARTED" ]; then STARTED=$(date -u +%Y-%m-%dT%H:%S:%MZ); fi
+ # The deferred startup trap was installed above, before arg parsing.
+ rec() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
+ fin_ending() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" ending "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }

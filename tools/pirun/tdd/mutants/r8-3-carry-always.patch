@@ -1,0 +1,22 @@
+# killer: t_report_error_carry_no_extract_only
+# killer: t_signal_timing_term_during_report_runs_extract_once
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -514,7 +514,7 @@
+         return None
+     if not isinstance(r, dict) or r.get("state") != "ended": return None
+     try:
+-        if int(r.get("pid")) != int(pid): return None
++        pass  # MUTANT r8-3: carry even from another pid
+     except (TypeError, ValueError):
+         return None
+     _e = r.get("report_error")
+@@ -533,7 +533,7 @@
+         release_scan(p, pid, guarded)
+         _release_dir(p + ".lock", pid, guarded)
+         return
+-    _carry = None if (extract and reason != "launch-failed") else _prior_report_error(p, pid)
++    _carry = _prior_report_error(p, pid)  # MUTANT r8-3: carry even with an extract
+     if mark: _mark_ending(p, pid, started, tries, holds, held)
+     release_scan(p, pid, guarded)
+     _rerr = None

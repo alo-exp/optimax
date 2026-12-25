@@ -1,0 +1,12 @@
+# killer: t_heavy_timing_heavywait_bad_value_waits
+--- a/tools/pirun/piheavy.sh
++++ b/tools/pirun/piheavy.sh
+@@ -130,7 +130,7 @@
+ HDIR=${PIHEAVYDIR:-$HOME/.local/state/pirun/heavy}
+ mkdir -p "$HDIR" 2>/dev/null && [ -d "$HDIR" ] && [ -w "$HDIR" ] || exec_or_exit "$@"
+ SLOT= WAITED=0 MAXW=${PIHEAVYWAIT:-600}
+-case $MAXW in ''|*[!0-9]*) MAXW=600;; esac
++case $MAXW in ''|*[!0-9]*) MAXW=0;; esac # MUTANT r6-6: non-numeric PIHEAVYWAIT -> 0
+ PIWAIT_STEP=${PIWAIT:-1}; case $PIWAIT_STEP in ''|*[!0-9]*) PIWAIT_STEP=1;; *) eval "PIWAIT_STEP=\$((10#\$PIWAIT_STEP))"; [ "$PIWAIT_STEP" -ge 1 ] || PIWAIT_STEP=1;; esac
+ while [ -z "$SLOT" ]; do
+   _i=1

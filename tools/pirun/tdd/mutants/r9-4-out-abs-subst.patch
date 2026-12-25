@@ -1,0 +1,12 @@
+# killer: t_startup_sig_r5_no_fork_band
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -808,7 +808,7 @@
+ # removes the lock; a usage failure with no --out stays on stderr only, and --help writes nothing.
+ QUEUED=
+ if [ -n "$OUT" ]; then
+-  abs_v OUT "$OUT"
++  OUT=$(abs "$OUT")
+   QUEUED=1
+   if [ "$_REEXEC_PASS" = 2 ]; then
+     # Pass 2: the lock and the watcher were taken in pass 1 before the

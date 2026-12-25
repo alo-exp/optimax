@@ -1,0 +1,12 @@
+# killer: t_contract_lane_style_args
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -539,7 +539,7 @@
+     _rerr = None
+     if extract and reason != "launch-failed":
+         if _still_owner(p, pid):
+-            _rerr = report(p, extract, pid)
++            _rerr = None  # MUTANT oh-F-P1-4: no report in ending
+     elif _carry is not None:
+         _rerr = _carry
+     if _still_owner(p, pid):

@@ -1,0 +1,13 @@
+# killer: t_slot_timing_stale_guard_cleared
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -777,8 +777,7 @@
+   esac
+   _g="$(dirname "$_d")/.reap.$(basename "$_d")"
+   if ! mkdir "$_g" 2>/dev/null; then
+-    dir_old "$_g" "$PISLOTGRACE" && rmdir "$_g" 2>/dev/null
+-    return 0
++    return 0  # MUTANT stale-guard-no-clear: stale guard never cleared here
+   fi
+   _p=$(cat "$_d/pid" 2>/dev/null)
+   case $_p in

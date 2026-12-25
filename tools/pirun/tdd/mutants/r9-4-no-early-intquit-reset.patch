@@ -1,0 +1,17 @@
+# killer: t_startup_sig_r2_grp_int
+# killer: t_signal_timing_quit_pipe_when_started_ignored
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -133,12 +133,6 @@
+ # env var is stripped again right after this block (before _REEXEC_PASS
+ # is read) so pi never sees it and pass 2 never re-execs here. A signal
+ # before this line keeps the disposition pirun was started with.
+-if [ "${PIRUN_REEXEC:-}" != 1 ] && [ -z "${PIRUN_INTQUITTED:-}" ]; then
+-  PIRUN_INTQUITTED=1 exec python3 -I -B -c 'import os,signal,sys
+-for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
+-    if s is not None: signal.signal(s, signal.SIG_DFL)
+-os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+-fi
+ unset PIRUN_INTQUITTED
+ for _s in $SIGTAB_TERM; do trap "[ -n \"\$SIGP\" ] || SIGP=\"$_s \$(sig_num $_s)\"" "$_s"; done
+ # Pass 1 (PIRUN_REEXEC unset or not 1) takes the lock and starts the watcher

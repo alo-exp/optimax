@@ -1,0 +1,12 @@
+# killer: t_signal_timing_term_after_report_timeout_keeps_report_error
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -533,7 +533,7 @@
+         release_scan(p, pid, guarded)
+         _release_dir(p + ".lock", pid, guarded)
+         return
+-    _carry = None if (extract and reason != "launch-failed") else _prior_report_error(p, pid)
++    _carry = None  # MUTANT r8-3: no carry of prior report_error
+     if mark: _mark_ending(p, pid, started, tries, holds, held)
+     release_scan(p, pid, guarded)
+     _rerr = None

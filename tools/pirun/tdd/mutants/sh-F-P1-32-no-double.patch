@@ -1,0 +1,5 @@
+# killer: t_retry_timing_backoff_doubles
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -675,1 +675,0 @@
+-    WAIT=$((WAIT*2)); k=$((k+1)); continue
