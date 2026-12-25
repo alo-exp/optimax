@@ -129,7 +129,7 @@ The CPU gate is Mac-wide. State is in `PISTATE` (default `~/.local/state/pirun`)
 
 `PISTATE/cpu.samples` and `PISTATE/starts` are kept for one env-independent retention of 86400 seconds by every run, whatever its own `PICPUWIN`/`PICPUSTEP`; values above 86400 are refused with exit 2.
 
-New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. It uses no try. A running lane is never stopped by any gate.
+New runs wait while the gate is closed. It closes at an average of `PICPUHI` (default 80) or more. It reopens below `PICPULO` (default 70). At most `PISTARTS` (default 2) runs start per `PICPUSTEP` seconds. It uses no try. A running lane is never stopped by any gate. The CPU gate update runs under cpu.lock.
 
 Every blocking reason logs one line to `PREFIX.model` once per change of reason: a CPU-blocked wait logs `cpu hold busy=<avg>% hi=<PICPUHI> lo=<PICPULO> <now>`, a pool-room wait logs `pool wait <pool> cap=<n> running=<n> <now>`, a `PIHARDCAP`-blocked wait logs `hardcap wait cap=<PIHARDCAP> running=<tot> <now>`, and a `PISTARTS`-blocked wait logs `starts wait max=<PISTARTS> per=<PICPUSTEP>s <now>`. A steady wait logs once; the next line appears only when the blocking reason changes.
 
@@ -145,7 +145,7 @@ If the try's `finalError` says `resets at <ISO-8601 UTC>`, hold until then plus 
 
 A quota hold probes every `--hold` seconds even when the stated reset is later. A success clears the pool hold. A reset time already past holds 1 s.
 
-Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). Before every try a run waits out its pool's hold. That wait counts against `--max-hold`. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
+Holds are shared by every run in the same pool. `PIHOLDS` (default `~/.local/state/pirun/holds`) holds one file per pool. It contains the epoch the hold ends. Writers only move it later, atomically (temp file plus `mv`). The hold write runs under the pool lock. Before every try a run waits out its pool's hold. That wait counts against `--max-hold`. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
 
 With no `--hold-on`, `PIHOLDDEFAULT` (default 1) holds on a 429 with `resets at`, and on a 503 `all targets were skipped`. Set `PIHOLDDEFAULT=0` to turn this off.
 

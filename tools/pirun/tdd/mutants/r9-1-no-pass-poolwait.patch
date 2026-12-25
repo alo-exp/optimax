@@ -1,7 +1,7 @@
 # killer: t_admission_recheck_r1c
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -962,7 +962,6 @@
+@@ -963,7 +963,6 @@
    mkdir -p "$PISLOTS" 2>/dev/null || launch_failed 125 "cannot create slot dir $PISLOTS"
    mkdir -p "$PISTATE/pools" 2>/dev/null || launch_failed 125 "cannot create state dir $PISTATE/pools"
    while :; do

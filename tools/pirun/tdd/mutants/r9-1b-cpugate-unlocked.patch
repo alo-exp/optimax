@@ -1,0 +1,19 @@
+# killer: t_lock_cpu_gate_held_at_mv
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -930,6 +930,7 @@
+   [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
+   CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f" 2>/dev/null)
+   case $CPUAVG in ''|*[!0-9]*) CPUAVG=0;; esac
++  ulk "$PISTATE/cpu.lock"
+   return 0
+ }
+ cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate); 2 when cpu.lock cannot be taken; the gate read/decide/mv runs under cpu.lock (released just after the mv)
+@@ -938,7 +939,6 @@
+   g=$(cat "$PISTATE/cpu.gate" 2>/dev/null); [ -n "$g" ] || g=open
+   if [ "$CPUAVG" -ge "$PICPUHI" ]; then g=closed; elif [ "$CPUAVG" -lt "$PICPULO" ]; then g=open; fi
+   echo $g > "$PISTATE/cpu.gate.tmp.$$" && mv -f "$PISTATE/cpu.gate.tmp.$$" "$PISTATE/cpu.gate"
+-  ulk "$PISTATE/cpu.lock"
+   [ $g = open ]
+ }
+ start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start; 2 when starts.lock cannot be taken (PSF.lock released); 3 when a pool hold appeared during the waits (admission re-validation, before the stamp)

@@ -1,0 +1,12 @@
+# killer: t_lock_pool_clear_held_at_rm
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1258,7 +1258,7 @@
+ done
+ if [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ]; then  # a success clears the pool hold, under PSF.lock like pool_write (lk failure: rm anyway and log)
+   mkdir -p "$PISTATE/pools" 2>/dev/null
+-  if lk "$PSF.lock"; then rm -f "$POOLFILE" 2>/dev/null; ulk "$PSF.lock"; else echo "pool hold clear without lock $(now)" >> "$OUT.model"; rm -f "$POOLFILE" 2>/dev/null; fi
++  rm -f "$POOLFILE" 2>/dev/null
+ fi
+ case $rc in
+   0) finish 0 auto "";;

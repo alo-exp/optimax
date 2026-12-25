@@ -1,7 +1,7 @@
 # killer: t_admission_recheck_r4
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -946,9 +946,6 @@
+@@ -947,9 +947,6 @@
      if [ -n "$_pe" ] && [ "$_pe" -gt "$(date +%s)" ]; then ulk "$PISTATE/starts.lock"; return 3; fi
    fi
    [ "$(cat "$PISTATE/cpu.gate" 2>/dev/null)" = closed ] && { ulk "$PISTATE/starts.lock"; return 4; }

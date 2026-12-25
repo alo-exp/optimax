@@ -1,7 +1,7 @@
 # killer: t_admission_recheck_r2
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -945,7 +945,7 @@
+@@ -946,7 +946,7 @@
      _pe=$(cat "$POOLFILE" 2>/dev/null); case $_pe in ''|*[!0-9-]*) _pe=;; esac
      if [ -n "$_pe" ] && [ "$_pe" -gt "$(date +%s)" ]; then ulk "$PISTATE/starts.lock"; return 3; fi
    fi

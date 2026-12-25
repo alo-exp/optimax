@@ -1,0 +1,12 @@
+# killer: t_lock_pool_write_held_at_mv
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -1074,7 +1074,7 @@
+   mkdir -p "$PIHOLDS" 2>/dev/null || return 0
+   mkdir -p "$PISTATE/pools" 2>/dev/null
+   local locked=1 cur=0 tmp
+-  if lk "$PSF.lock"; then locked=1; else locked=0; echo "pool hold write without lock $(now)" >> "$OUT.model"; fi
++  locked=0
+   [ -f "$POOLFILE" ] && cur=$(cat "$POOLFILE" 2>/dev/null)
+   case $cur in ''|*[!0-9-]*) cur=0;; esac
+   if [ "$1" -gt "$cur" ]; then

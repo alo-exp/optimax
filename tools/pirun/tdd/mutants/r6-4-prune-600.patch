@@ -8,10 +8,10 @@
    if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
 -  [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
 +  [ -f "$f" ] && { awk -v t="$t" '$1 > t-600' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
-   CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f")
-   ulk "$PISTATE/cpu.lock"
- }
-@@ -951,7 +951,7 @@
+   CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f" 2>/dev/null)
+   case $CPUAVG in ''|*[!0-9]*) CPUAVG=0;; esac
+   return 0
+@@ -954,7 +954,7 @@
    if [ -n "${PIHARDCAP:-}" ] && [ "$_rtot" -ge "$PIHARDCAP" ]; then ulk "$PISTATE/starts.lock"; REASON_N=$_rn; REASON_TOT=$_rtot; return 6; fi
    t=$(date +%s); _sn=$(awk -v t="$t" -v s="$PICPUSTEP" '$1 > t-s {n++} END{print n+0}' "$f" 2>/dev/null); case $_sn in ''|*[!0-9]*) _sn=0;; esac
    if [ "$_sn" -ge "$PISTARTS" ]; then ulk "$PISTATE/starts.lock"; return 7; fi

@@ -1,0 +1,12 @@
+# killer: t_doc_locked_hold_gate
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -46,7 +46,7 @@
+ # --hold-on wins over --retry-on when both match. The Pi slot is free while holding.
+ # Holds are shared by every run in the same pool: PIHOLDS (default ~/.local/state/pirun/holds) holds one file
+ # per pool (see Admission) with the epoch the hold ends; writers only move it later, atomically
+-# (temp file + mv). The hold write runs under the pool lock. Before every try a run waits out its pool's hold, counting it against --max-hold. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
++# (temp file + mv). Before every try a run waits out its pool's hold, counting it against --max-hold. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
+ # A hold, and a wait for the pool's hold, are logged to PREFIX.model as
+ #   "try K ended on <code>; hold until <ISO> (quota|capacity) <now>"   (<code> is the leading 3 digits of the try's
+ #                                                                      final_error, or "a hold" if it has none)

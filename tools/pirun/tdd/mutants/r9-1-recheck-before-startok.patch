@@ -1,7 +1,7 @@
 # killer: t_admission_recheck_r1c
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -940,11 +940,11 @@
+@@ -941,11 +941,11 @@
  }
  start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start; 2 when starts.lock cannot be taken (PSF.lock released); 3 when a pool hold appeared during the waits (admission re-validation, before the stamp)
    local f=$PISTATE/starts t n _pe _rn _rtot _sn

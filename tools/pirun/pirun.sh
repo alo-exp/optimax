@@ -46,7 +46,7 @@
 # --hold-on wins over --retry-on when both match. The Pi slot is free while holding.
 # Holds are shared by every run in the same pool: PIHOLDS (default ~/.local/state/pirun/holds) holds one file
 # per pool (see Admission) with the epoch the hold ends; writers only move it later, atomically
-# (temp file + mv). Before every try a run waits out its pool's hold, counting it against --max-hold. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
+# (temp file + mv). The hold write runs under the pool lock. Before every try a run waits out its pool's hold, counting it against --max-hold. The hold and every admission gate are re-checked when the slot is taken, so a hold or gate that appears during the waits before the slot is taken is not missed.
 # A hold, and a wait for the pool's hold, are logged to PREFIX.model as
 #   "try K ended on <code>; hold until <ISO> (quota|capacity) <now>"   (<code> is the leading 3 digits of the try's
 #                                                                      final_error, or "a hold" if it has none)
@@ -74,7 +74,7 @@
 #   over PICPUWIN (default 180) s. PISTATE/cpu.samples and PISTATE/starts are kept for one env-independent
 #   retention of 86400 s by every run, whatever its own PICPUWIN/PICPUSTEP. New runs wait while the gate is closed: it closes at an average >= PICPUHI
 #   (default 80) and reopens below PICPULO (default 70). At most PISTARTS (default 2) runs start per PICPUSTEP s, so a
-#   burst ramps up while the samples catch up. Waits use no try. Every blocking reason logs one line to PREFIX.model
+#   burst ramps up while the samples catch up. Waits use no try. The CPU gate update runs under cpu.lock. Every blocking reason logs one line to PREFIX.model
 #   once per change of reason (cpu, pool, hardcap, starts): "cpu hold busy=<avg>% hi=<PICPUHI> lo=<PICPULO> <now>",
 #   "pool wait <pool> cap=<n> running=<n> <now>", "hardcap wait cap=<PIHARDCAP> running=<tot> <now>" and
 #   "starts wait max=<PISTARTS> per=<PICPUSTEP>s <now>"; a steady wait logs once. A running lane
@@ -922,20 +922,23 @@ a, ai = r(); time.sleep(1); b, bi = r()
 print("%.1f" % (100.0 * (1 - (bi - ai) / max(1, b - a))))' 2>/dev/null || echo 0;;
   esac
 }
-cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, set CPUAVG to the PICPUWIN average (runs in-process, no output); 1 when cpu.lock cannot be taken
+cpu_avg() {  # cpu_avg: refresh the shared samples when the newest is PICPUSTEP old, set CPUAVG to the PICPUWIN average (0 when the samples cannot be read; runs in-process, no output); 1 only when cpu.lock cannot be taken (nothing held), else 0 with cpu.lock held for cpu_open to release
   local f=$PISTATE/cpu.samples t last v
   mkdir -p "$PISTATE"; lk "$PISTATE/cpu.lock" || return 1; t=$(date +%s)
   last=$(tail -1 "$f" 2>/dev/null | cut -d' ' -f1); case $last in ''|*[!0-9]*) last=0;; esac
   if [ $((t-last)) -ge "$PICPUSTEP" ]; then v=$(cpu_sample); case $v in ''|*[!0-9.]*) v=0;; esac; echo "$t $v" >> "$f"; fi
   [ -f "$f" ] && { awk -v t="$t" -v r="$PIRETAIN" '$1 > t-r' "$f" > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" || rm -f "$f.tmp.$$"; }
-  CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f")
-  ulk "$PISTATE/cpu.lock"
+  CPUAVG=$(awk -v t="$t" -v w="$PICPUWIN" '$1 > t-w {s+=$2; n++} END{if(n) printf "%.0f\n", s/n; else print 0}' "$f" 2>/dev/null)
+  case $CPUAVG in ''|*[!0-9]*) CPUAVG=0;; esac
+  return 0
 }
-cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate); 2 when cpu.lock cannot be taken
-  local g; cpu_avg || return 2
+cpu_open() {  # cpu_open: 0 when new runs may start; closes at >= PICPUHI, reopens below PICPULO (state in PISTATE/cpu.gate); 2 when cpu.lock cannot be taken; the gate read/decide/mv runs under cpu.lock (released just after the mv)
+  local g
+  cpu_avg || return 2
   g=$(cat "$PISTATE/cpu.gate" 2>/dev/null); [ -n "$g" ] || g=open
   if [ "$CPUAVG" -ge "$PICPUHI" ]; then g=closed; elif [ "$CPUAVG" -lt "$PICPULO" ]; then g=open; fi
   echo $g > "$PISTATE/cpu.gate.tmp.$$" && mv -f "$PISTATE/cpu.gate.tmp.$$" "$PISTATE/cpu.gate"
+  ulk "$PISTATE/cpu.lock"
   [ $g = open ]
 }
 start_ok() {  # start_ok: at most PISTARTS new runs per PICPUSTEP seconds Mac-wide; records this start; 2 when starts.lock cannot be taken (PSF.lock released); 3 when a pool hold appeared during the waits (admission re-validation, before the stamp)
@@ -1068,15 +1071,19 @@ print(code)
 PIHOLDS=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
 [ -n "${PIHEAVYDIR:-}" ] && { PIHEAVYDIR=$(abs "$PIHEAVYDIR"); export PIHEAVYDIR; }
 POOLFILE=$PIHOLDS/$POOL
-pool_write() {  # pool_write EPOCH: move the pool hold to EPOCH if later, atomically; never earlier
+pool_write() {  # pool_write EPOCH: move the pool hold to EPOCH if later, atomically; never earlier; the read/compare/mv run under PSF.lock (lk failure: write anyway and log, never launch_failed)
   [ -n "$HOLDON" ] || return 0
   mkdir -p "$PIHOLDS" 2>/dev/null || return 0
-  local cur=0 tmp
+  mkdir -p "$PISTATE/pools" 2>/dev/null
+  local locked=1 cur=0 tmp
+  if lk "$PSF.lock"; then locked=1; else locked=0; echo "pool hold write without lock $(now)" >> "$OUT.model"; fi
   [ -f "$POOLFILE" ] && cur=$(cat "$POOLFILE" 2>/dev/null)
   case $cur in ''|*[!0-9-]*) cur=0;; esac
-  [ "$1" -gt "$cur" ] || return 0
-  tmp=$POOLFILE.tmp.$$
-  { printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$POOLFILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  if [ "$1" -gt "$cur" ]; then
+    tmp=$POOLFILE.tmp.$$
+    { printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$POOLFILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  fi
+  [ $locked = 1 ] && ulk "$PSF.lock"
   return 0
 }
 pool_wait() {  # pool_wait: before a try, wait out the pool hold, re-reading it every --hold s (a success clears it)
@@ -1251,7 +1258,10 @@ while :; do
   fi
   break
 done
-[ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ] && rm -f "$POOLFILE" 2>/dev/null   # a success clears the pool hold
+if [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ]; then  # a success clears the pool hold, under PSF.lock like pool_write (lk failure: rm anyway and log)
+  mkdir -p "$PISTATE/pools" 2>/dev/null
+  if lk "$PSF.lock"; then rm -f "$POOLFILE" 2>/dev/null; ulk "$PSF.lock"; else echo "pool hold clear without lock $(now)" >> "$OUT.model"; rm -f "$POOLFILE" 2>/dev/null; fi
+fi
 case $rc in
   0) finish 0 auto "";;
   124) if [ "$TIMEDOUT" = 1 ]; then finish 124 timeout ""; else finish 124 auto ""; fi;;
