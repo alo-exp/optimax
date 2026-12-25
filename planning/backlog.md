@@ -145,3 +145,48 @@ hardening gap with shipped behaviour correct today, and none blocks PR 65.
   correct today, and replacing the clamp with ':' still passed the pool
   cases, so only the clamp row is unpinned. Fix: seed cap 99 and assert
   the written cap is 12.
+
+## Round 9 deferred items (r9-6)
+
+- r9 elb/F-P1-1 (S4): test-mutants.sh (:320-324) waits only for
+  PIRUN_PARK_DIR/pid, which the fake writes (:94-96) before the python
+  execv renames the child, then calls alive_of pkchild (pgrep -f,
+  :16-22) once with no retry; replaying that timing missed 4/30 (5 ms
+  after spawn missed 20/20). Safe to defer: this is a flaky setup
+  check only, the gate checks (:332-335) are unaffected and a rerun
+  clears it (3 full suite runs passed 70/0). Fix: poll for alive_of
+  pkchild=1 before computing pk_up.
+- r9 emda/F-P1-3 (S4): a deferred SIGP (pirun.sh:143, carried
+  :874-882) is dropped when a trapped signal in the startup band plus
+  an invalid invocation fails validation before sig_replay (:1225):
+  usage() (:113) calls usage_failed (:769), which writes
+  2/launch-failed and exits, and the PISTATE exit (:906) likewise
+  exits without replaying it. Safe to defer: records still agree and
+  nothing runs, so S4 not S3. Fix: replay SIGP (or record killed)
+  before the exit in the usage_failed/launch exits.
+- r9 emdb/F-P1-5 (S4): test-fixes.sh (:5394-5400) skips "shim gone
+  after pirun died" with only an echo (no check, counts untouched)
+  when /bin/ps -o ppid= fails (psok=0, :5367). Safe to defer: CI runs
+  it and the depth<=2 check (:5388) still catches the cpu_avg orphan,
+  so this is a guard gap only on ps-denied hosts. Fix: report the
+  skip as unrun or add a pgrep-based gone check.
+- r9 exhb/F-P1-1 (S4): no case stages a lock-pid mismatch for the
+  documented pass-2 check (pirun.sh:30, check at :819); replacing :819
+  with ':' still passes t_startup_sig_r4_pass2_lock_read 4/0
+  (test-fixes.sh:10113-10122 takes the rc0 branch). Safe to defer: the
+  shipped check is correct and the mismatch is near-unreachable (execv
+  keeps the pid). Fix: stage it by rewriting $OUT.lock/pid during the
+  re-exec park and assert 125.
+- r9 emxa/F-P1-2 (S4): pool_write (pirun.sh:1142/:1148) writes or
+  clears the pool hold without PSF.lock when lk fails (lock dir cannot
+  be made, :936) and logs undocumented "pool hold write/clear without
+  lock" lines, against pirun.sh:49/README.md:148 "runs under the pool
+  lock". Safe to defer: this happens only when PISTATE/pools cannot be
+  created or written, and the hold is still applied and logged. Fix:
+  document the fallback as README:112 does for pool state.
+- r9 emxb/F-P1-1 (S4): test-fixes.sh (:9586-9594) fakepi9b.sh never
+  seeds $PIHOLDS/codex_m1 (only fakepi9.sh does, :9552), so the check
+  at :9601 "hold removed anyway" is vacuous; replaying the
+  pirun.sh:1142 fallback rm as ':' passed 14/0. Safe to defer: the
+  shipped code is correct, so this is a guard gap only. Fix: seed the
+  hold in fakepi9b.sh and assert it exists before the clear.
