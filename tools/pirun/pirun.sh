@@ -27,7 +27,7 @@
 # wrapper, timeout and sandbox-exec), so a 124 that pi itself returns within about 0.1 s before the bound can still be
 # called a timeout.
 # .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137. The spawned wrapper writes PREFIX.child before pi starts (atomically, tmp file plus move) and the wrapper refuses to start pi if pirun is gone (it exits without starting anything when its parent pirun pid is dead), so a kill just after the spawn never leaves pi running. The watcher stops the child by its process group, and falls back to signalling the pid itself before that group exists (until timeout has made the child a group leader), with the same TERM, wait up to 10 s, KILL sequence; the signal handler does the same.
-# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree. The lock and the watcher are taken before the re-exec, so the old record is cleared before the re-exec and a signal during the re-exec (the python step) is recorded by the watcher as 137, killed, KILL instead of leaving the previous run's .exit/.stop in place. Pass 2 of the re-exec takes no second lock and starts no second watcher: it checks the lock pid is still its own.
+# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree. The watcher parent ignores the trapped signals until it has cleared and forked; if it fails, the run ends 125 launch-failed. A .exit counts as this run's commit only when .stop is this run's ended record with the same exit. The lock and the watcher are taken before the re-exec, so the old record is cleared before the re-exec and a signal during the re-exec (the python step) is recorded by the watcher as 137, killed, KILL instead of leaving the previous run's .exit/.stop in place. Pass 2 of the re-exec takes no second lock and starts no second watcher: it checks the lock pid is still its own. Residual window: a signal before pirun's first line (before the startup trap is installed, and before the lock is taken) kills pirun with the default action and leaves the previous run's records in place; the old records then still belong to the run that wrote them.
 # One Python releaser (finalize) releases everything a run owns: every slot and lock dir whose pid file names the run,
 # every *.tmp.<pid> file, and PREFIX.child, then the report and .stop, then .exit and PREFIX.lock last. .exit is the commit point: a signal after it does not
 # change the exit code, and a second pass only releases. The watcher runs the
@@ -113,6 +113,34 @@
 usage() { [ -n "$1" ] && echo "pirun: $1" >&2; sed -n '4,6p' "$0" | sed 's/^# //' >&2; if [ "${QUEUED:-}" = 1 ] && [ -n "$1" ]; then usage_failed "$1"; fi; exit 2; }
 now() { date -u +%FT%TZ; }
 abs() { case $1 in /*|'') printf '%s' "$1";; *) printf '%s' "$PWD/$1";; esac; }
+abs_v() { case $2 in /*|'') printf -v "$1" '%s' "$2";; *) printf -v "$1" '%s' "$PWD/$2";; esac; }
+# Deferred-signal trap for the startup band: installed before arg parsing,
+# the env parses and the --out lock/watch sequence, so a signal there is
+# recorded (SIGP) and replayed instead of killing the shell inside a command
+# substitution. The handler body reads sig_num with no fork at install time;
+# sig_num itself forks only when a trapped signal actually arrives. A signal
+# before this line (before pirun first line) keeps the default action.
+SIGTAB_TERM="HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2"
+sig_num() { kill -l "$1" 2>/dev/null; }
+SIGP=
+# Pass 1 only: a shell started with INT and QUIT ignored (a background
+# job without job control ignores them at startup) ignores a later trap
+# for them, and `trap -` cannot undo an inherited SIG_IGN either -- only
+# an exec with SIG_DFL can. So pass 1 re-execs itself once here, before
+# anything else, resetting INT/QUIT (and PIPE/XFSZ, matching the pass-2
+# stub below) to SIG_DFL; the fresh shell then installs the deferred trap
+# below and takes the lock with INT/QUIT actually trappable. The guard
+# env var is stripped again right after this block (before _REEXEC_PASS
+# is read) so pi never sees it and pass 2 never re-execs here. A signal
+# before this line keeps the disposition pirun was started with.
+if [ "${PIRUN_REEXEC:-}" != 1 ] && [ -z "${PIRUN_INTQUITTED:-}" ]; then
+  PIRUN_INTQUITTED=1 exec python3 -I -B -c 'import os,signal,sys
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE, getattr(signal, "SIGXFSZ", None)):
+    if s is not None: signal.signal(s, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$0" "$@"
+fi
+unset PIRUN_INTQUITTED
+for _s in $SIGTAB_TERM; do trap "[ -n \"\$SIGP\" ] || SIGP=\"$_s \$(sig_num $_s)\"" "$_s"; done
 # Pass 1 (PIRUN_REEXEC unset or not 1) takes the lock and starts the watcher
 # before the re-exec below, so a death during the python step is recorded
 # by the watcher (137, killed, KILL) and the old record is already cleared.
@@ -502,10 +530,25 @@ def _ign():
     for _n in os.environ.get("PIRUN_IGNORE_SIGS", "").split():
         try: signal.signal(getattr(signal, "SIG" + _n), signal.SIG_IGN)
         except (AttributeError, OSError, ValueError): pass
-def _committed(p, pid):
-    # PREFIX.exit exists and belongs to this run (launch removes it under the lock):
-    # the commit mark is set, so a later pass only releases, never writes.
-    return os.path.exists(p + ".exit") and _still_owner(p, pid)
+def _committed(p, pid, started=None):
+    # The own commit only: the lock pid is still this run, .stop is
+    # the own ended record (same pid and started), and its exit equals
+    # the content of .exit. A surviving .exit of a previous run (stale
+    # .stop pid/started, or a mismatched exit) never counts, so the ending
+    # and commit passes below overwrite it instead of only releasing.
+    if not os.path.exists(p + ".exit"): return False
+    if not _still_owner(p, pid): return False
+    try:
+        with open(p + ".stop") as f: r = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(r, dict) or r.get("state") != "ended": return False
+    try:
+        if int(r.get("pid")) != int(pid): return False
+    except (TypeError, ValueError):
+        return False
+    if started is not None and r.get("started") != started: return False
+    return str(r.get("exit")) == _read_pid(p + ".exit")
 def _prior_report_error(p, pid):
     # The own ended record of this run before this pass overwrites .stop: only a
     # record naming this pid and carrying report_error carries anything,
@@ -531,7 +574,7 @@ def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guard
     # between the ending and commit stages), carry report_error from this
     # own earlier ended record into ended(), before _mark_ending
     # overwrites .stop; a pass with an extract uses its own result.
-    if _committed(p, pid):
+    if _committed(p, pid, started):
         release_scan(p, pid, guarded)
         _release_dir(p + ".lock", pid, guarded)
         return
@@ -546,9 +589,9 @@ def _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guard
         _rerr = _carry
     if _still_owner(p, pid):
         ended(p, pid, started, rc, reason, sig, tries, holds, held, _rerr)
-def _commit(p, pid, rc, guarded):
+def _commit(p, pid, rc, guarded, started=None):
     # Commit: write PREFIX.exit (the commit mark), then remove PREFIX.lock last.
-    if _committed(p, pid):
+    if _committed(p, pid, started):
         release_scan(p, pid, guarded)
     elif _still_owner(p, pid) and not _must_stand_down(p, pid):
         _write_exit(p, pid, rc)
@@ -560,7 +603,7 @@ def finalize(p, pid, started, rc, reason, sig, tries, holds, held, extract, guar
     # there was none), and its own writes are the single publisher.
     _MARK[0] = False
     _ending(p, pid, started, rc, reason, sig, tries, holds, held, extract, guarded, False)
-    _commit(p, pid, rc, guarded)
+    _commit(p, pid, rc, guarded, started)
 def alive(pid, n):
     try: os.kill(pid, 0)
     except ProcessLookupError: return False
@@ -587,12 +630,15 @@ elif cmd == "ending":   # ending PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS
 elif cmd == "finalize":   # finalize PREFIX PID STARTED RC REASON SIGNAL TRIES HOLDS HELD EXTRACT GUARDED: the commit (.exit, then PREFIX.lock)
     _ign()
     pid, started, rc, reason, sig, tries, holds, held, extract, guarded = sys.argv[3:13]
-    _commit(p, pid, rc, guarded == "1")
+    _commit(p, pid, rc, guarded == "1", started)
 elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record, detach, wait for pirun to go, finish its records if it was killed
     pid, started, extract = int(sys.argv[3]), sys.argv[4], sys.argv[5]
     _clear_run(p)
     if os.fork(): os._exit(0)
     os.setsid()
+    for _nm in os.environ.get("PIRUN_SIGTAB_ALL", "").split():
+        try: signal.signal(getattr(signal, _nm), signal.SIG_DFL)
+        except (AttributeError, OSError, ValueError): pass
     n = 1
     while alive(pid, n): time.sleep(1); n += 1
     try:
@@ -644,9 +690,11 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record,
         # The finalizer died without finishing (or its records disagree):
         # fall through and take over below. Its orphaned writes now stand
         # down on the lock-pid/stop checks in _still_owner.
-    if rec.get("state") == "ended":
-        # pirun finished its records but may have been killed before removing
-        # PREFIX.lock etc.: run the idempotent release without rewriting them.
+    if rec.get("state") == "ended" and rec.get("pid") == pid and os.path.exists(p + ".exit") and str(rec.get("exit")) == _read_pid(p + ".exit"):
+        # pirun finished its own records (the own ended record and .exit
+        # agree) but may have been killed before removing PREFIX.lock etc.:
+        # run the idempotent release without rewriting them. A foreign or
+        # stale ended record never takes this branch.
         if not os.path.exists(p + ".exit"): put(p + ".exit", "%s\n" % rec.get("exit"))
         release_scan(p, pid, True)
         _release_dir(p + ".lock", pid, True)
@@ -705,7 +753,9 @@ SIGTAB_DISCARD="URG CONT CHLD IO WINCH INFO"
 SIGTAB_ALL="$SIGTAB_TERM $SIGTAB_FAULT $SIGTAB_STOP $SIGTAB_DISCARD KILL STOP"
 export PIRUN_SIGTAB_ALL="$SIGTAB_ALL"
 sig_num() { kill -l "$1" 2>/dev/null; }
-STARTED=${_CARRIED_STARTED:-$(now)}; CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= SIGP= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+STARTED=${_CARRIED_STARTED:-}; CHILD= INGAP= SPAWNPREV= BG= SLOT= SIGQ= DONE= DONEFLAG= ONRUN= FINRC= REPORTRIED= k=1 USED=0 HOLDS=0 HELD=0 HSTART= HCAP=0
+if [ -z "$STARTED" ]; then STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ); fi
+# The deferred startup trap was installed above, before arg parsing.
 rec() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" "$1" "$OUT" $$ "$STARTED" "${@:2}"; }
 fin_ending() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" ending "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }
 fin_commit() { PIRUN_IGNORE_SIGS="$SIGTAB_TERM" python3 -I -B -c "$PY" finalize "$OUT" $$ "$STARTED" "$1" "$2" "$3" "$k" "$HOLDS" "$HELD" "${4-}" 0; }
@@ -717,8 +767,6 @@ fin() {  # fin RC REASON SIGNAL REPORT: FINSTAGE=ending or FINSTAGE=commit runs 
   esac
 }
 usage_failed() { echo "pirun: $1" > "$OUT.stderr"; DONE=1; DONEFLAG=1; fin 2 launch-failed "" "$REPORT"; trap - EXIT; exit 2; }
-for _s in $SIGTAB_TERM; do trap "[ -n \"\$SIGP\" ] || SIGP=\"$_s \$(sig_num $_s)\"" "$_s"; done
-
 # Stale-dir decisions (pid_gone/dir_old/reap) sit above the --out lock:
 # the lock takeover goes through reap, and reap reads the parsed
 # PISLOTGRACE, so the default-group parses come before the lock too.
@@ -760,41 +808,49 @@ reap() { # reap DIR: decide maybe-stale from DIR/pid, then under guard DIR/.reap
 # removes the lock; a usage failure with no --out stays on stderr only, and --help writes nothing.
 QUEUED=
 if [ -n "$OUT" ]; then
-  OUT=$(abs "$OUT")
+  abs_v OUT "$OUT"
   QUEUED=1
   if [ "$_REEXEC_PASS" = 2 ]; then
     # Pass 2: the lock and the watcher were taken in pass 1 before the
     # re-exec. Take neither again and clear nothing: only check the lock
     # pid file still names this pid (os.execv kept it). Touch nothing and
     # exit 125 when it does not.
-    _lp=$(cat "$OUT.lock/pid" 2>/dev/null)
+    _lp=; read -r _lp < "$OUT.lock/pid" 2>/dev/null || _lp=
     [ "$_lp" = "$$" ] || { echo "pirun: lock pid is not this pirun (pass 2)" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125; }
-  elif [ -d "$(dirname "$OUT")" ]; then
+  elif [ -d "${OUT%/*}" ] || [ -z "${OUT%/*}" ]; then
     : # pass 1 dir check and lock below
   else
-    echo "pirun: --out directory does not exist: $(dirname "$OUT")" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125
+    echo "pirun: --out directory does not exist: ${OUT%/*}" >&2; QUEUED=; DONEFLAG=1; trap - EXIT; exit 125
   fi
   if [ "$_REEXEC_PASS" = 1 ] && ! mkdir "$OUT.lock" 2>/dev/null; then
     reap "$OUT.lock"
     if ! mkdir "$OUT.lock" 2>/dev/null; then
-      _p=$(cat "$OUT.lock/pid" 2>/dev/null)
+      _p=; read -r _p < "$OUT.lock/pid" 2>/dev/null || _p=
       case $_p in ''|*[!0-9]*) echo "pirun: cannot lock $OUT.lock" >&2;; *) echo "pirun: another pirun (pid $_p) is using --out $OUT" >&2;; esac
       QUEUED=; DONEFLAG=1; trap - EXIT; exit 125
     fi
   fi
-  REPORT=$(abs "$REPORT")
+  abs_v REPORT "$REPORT"
   if [ "$_REEXEC_PASS" = 1 ]; then
   echo $$ > "$OUT.lock/pid"
   # SIGKILL watcher: started right after writing the lock pid, before anything
   # else. The watcher parent clears the previous run's records and only then
   # forks the detached watcher; this shell call waits for that parent to exit,
   # which is the handshake that the clear is done and the watcher is live, so
-  # a SIGKILL from here on is always covered and never leaves a stale .exit.
-  # The PIREPORTTO/PISLOTGRACE/PIMAXRESUME parse above moved before the
-  # lock so the watcher inherits the parsed values. It stands down when
-  # pirun ends
-  # normally (.stop already ended). No --out: no watcher.
-  python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" < /dev/null > /dev/null 2>&1
+  # a SIGKILL from the fork on is always covered. A SIGKILL before the fork
+  # (while the parent is still starting or clearing) can still leave the
+  # previous run's .exit/.stop in place; the _committed fence then stops
+  # them counting as this run's commit, and the detached watcher (default
+  # dispositions restored) still finishes the killed run once clear. The
+  # parent ignores the trapped signals until it has cleared and forked, so
+  # a group signal in that window reaches pirun alone (deferred above) and
+  # is replayed after the clear; no fork between the trap install and this
+  # call can empty a value here. The PIREPORTTO/PISLOTGRACE/PIMAXRESUME
+  # parse above moved before the lock so the watcher inherits the parsed
+  # values. It stands down when pirun ends normally (.stop already ended).
+  # No --out: no watcher.
+  ( trap '' $SIGTAB_TERM; exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) < /dev/null > /dev/null 2>&1
+  if [ $? -ne 0 ]; then echo "pirun: watcher failed to start for $OUT" > "$OUT.stderr"; rm -f "$OUT.report.md" "$OUT.events.jsonl" 2>/dev/null; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; fi
   _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
   { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
   unset _paths_slots _paths_state _paths_holds
