@@ -27,7 +27,7 @@
 # wrapper, timeout and sandbox-exec), so a 124 that pi itself returns within about 0.1 s before the bound can still be
 # called a timeout.
 # .exit and .stop are written on every ending: HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2 are trapped (pi is stopped, then killed after 10 s). INT and QUIT are handled even when pirun started with them ignored (bash ignores them for jobs started with &): pirun re-execs once with INT and QUIT reset to default, and PIPE and XFSZ are reset to default in the same re-exec. Any other signal that was ignored when pirun started stays ignored (for example HUP under nohup, or TERM). The fault signals ILL TRAP EMT FPE BUS SEGV SYS are not trapped: they take the default action, and the watcher records a pirun killed by one as 137, killed, KILL, and stops pi. The stop signals TSTP TTIN TTOU and the discard signals URG CONT CHLD IO WINCH INFO also take the default action: the run stops or carries on and is not ended. A detached watcher also writes them (exit 137, killed, KILL) and stops pi (TERM, then kill after 10 seconds) if pirun itself is killed with SIGKILL or a fault signal; such a pirun has no exit code of its own and the watcher writes 137. The spawned wrapper writes PREFIX.child before pi starts (atomically, tmp file plus move) and the wrapper refuses to start pi if pirun is gone (it exits without starting anything when its parent pirun pid is dead), so a kill just after the spawn never leaves pi running. The watcher stops the child by its process group, and falls back to signalling the pid itself before that group exists (until timeout has made the child a group leader), with the same TERM, wait up to 10 s, KILL sequence; the signal handler does the same.
-# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree. The watcher parent ignores the trapped signals until it has cleared and forked; if it fails, the run ends 125 launch-failed. A .exit counts as this run's commit only when .stop is this run's ended record with the same exit. The lock and the watcher are taken before the re-exec, so the old record is cleared before the re-exec and a signal during the re-exec (the python step) is recorded by the watcher as 137, killed, KILL instead of leaving the previous run's .exit/.stop in place. Pass 2 of the re-exec takes no second lock and starts no second watcher: it checks the lock pid is still its own. Residual window: a signal before pirun's first line (before the startup trap is installed, and before the lock is taken) kills pirun with the default action and leaves the previous run's records in place; the old records then still belong to the run that wrote them.
+# The watcher clears the old record before the run starts (the shell waits for the watcher parent to clear and fork), ownership is lock pid first, .stop second, and the finalizer marks ending with its pid and the watcher waits for it, so .exit and .stop always agree. The watcher parent runs in its own process group until it has cleared and forked; if it fails, the run ends 125 launch-failed. A .exit counts as this run's commit only when .stop is this run's ended record with the same exit. The lock and the watcher are taken before the re-exec, so the old record is cleared before the re-exec and a signal during the re-exec (the python step) is recorded by the watcher as 137, killed, KILL instead of leaving the previous run's .exit/.stop in place. Pass 2 of the re-exec takes no second lock and starts no second watcher: it checks the lock pid is still its own. Residual window: a signal before pirun's first line (before the startup trap is installed, and before the lock is taken) kills pirun with the default action and leaves the previous run's records in place; the old records then still belong to the run that wrote them.
 # One Python releaser (finalize) releases everything a run owns: every slot and lock dir whose pid file names the run,
 # every *.tmp.<pid> file, and PREFIX.child, then the report and .stop, then .exit and PREFIX.lock last. .exit is the commit point: a signal after it does not
 # change the exit code, and a second pass only releases. The watcher runs the
@@ -637,7 +637,7 @@ elif cmd == "watch":   # watch PREFIX PID STARTED EXTRACT: clear the old record,
     if os.fork(): os._exit(0)
     os.setsid()
     for _nm in os.environ.get("PIRUN_SIGTAB_ALL", "").split():
-        try: signal.signal(getattr(signal, _nm), signal.SIG_DFL)
+        try: signal.signal(getattr(signal, "SIG" + _nm), signal.SIG_DFL)
         except (AttributeError, OSError, ValueError): pass
     n = 1
     while alive(pid, n): time.sleep(1); n += 1
@@ -837,20 +837,28 @@ if [ -n "$OUT" ]; then
   # else. The watcher parent clears the previous run's records and only then
   # forks the detached watcher; this shell call waits for that parent to exit,
   # which is the handshake that the clear is done and the watcher is live, so
-  # a SIGKILL from the fork on is always covered. A SIGKILL before the fork
+  # a SIGKILL from the fork on is always covered. The wait comes first and the
+  # loop repeats only while the parent lives (a trapped signal interrupts wait
+  # with a status above 128), so a parent already gone and reaped still yields
+  # its real status (a failed or killed parent is 125 launch-failed). Once the
+  # parent is gone one more wait reads its saved status: the wait that ended
+  # the loop may have been cut short by a trapped signal whose handler ran
+  # while the parent exited, and that 128+n is not the parent's status. A SIGKILL before the fork
   # (while the parent is still starting or clearing) can still leave the
   # previous run's .exit/.stop in place; the _committed fence then stops
   # them counting as this run's commit, and the detached watcher (default
   # dispositions restored) still finishes the killed run once clear. The
-  # parent ignores the trapped signals until it has cleared and forked, so
-  # a group signal in that window reaches pirun alone (deferred above) and
-  # is replayed after the clear; no fork between the trap install and this
-  # call can empty a value here. The PIREPORTTO/PISLOTGRACE/PIMAXRESUME
-  # parse above moved before the lock so the watcher inherits the parsed
-  # values. It stands down when pirun ends normally (.stop already ended).
+  # parent runs in its own process group until it has cleared and forked, so
+  # a group signal in that window misses it and reaches pirun alone
+  # (deferred above) and is replayed after the clear; no fork between the
+  # trap install and this call can empty a value here. The
+  # PIREPORTTO/PISLOTGRACE/PIMAXRESUME parse above moved before the lock so
+  # the watcher inherits the parsed values. It stands down when pirun ends
+  # normally (.stop already ended).
   # No --out: no watcher.
-  ( trap '' $SIGTAB_TERM; exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) < /dev/null > /dev/null 2>&1
-  if [ $? -ne 0 ]; then echo "pirun: watcher failed to start for $OUT" > "$OUT.stderr"; rm -f "$OUT.report.md" "$OUT.events.jsonl" 2>/dev/null; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; fi
+  set -m; ( exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) </dev/null >/dev/null 2>&1 & _w=$!; set +m
+  _wrc=0; while :; do wait "$_w" 2>/dev/null; _wrc=$?; kill -0 "$_w" 2>/dev/null || break; done; wait "$_w" 2>/dev/null; _wrc=$?
+  if [ "$_wrc" -ne 0 ]; then echo "pirun: watcher failed to start for $OUT" > "$OUT.stderr"; rm -f "$OUT.report.md" "$OUT.events.jsonl" 2>/dev/null; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; fi
   _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
   { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true
   unset _paths_slots _paths_state _paths_holds
