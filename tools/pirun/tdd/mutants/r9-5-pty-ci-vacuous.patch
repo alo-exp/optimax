@@ -1,0 +1,13 @@
+# killer: t_startup_watch_pgroup_tty_verdict
+# r9-5b: the pty gate passes vacuously under CI when no pty can be opened
+--- a/tools/pirun/test-fixes.sh
++++ b/tools/pirun/test-fixes.sh
+@@ -9804,7 +9804,7 @@
+   # Verdict of the pty gate when no pty can be opened: status 1 under CI
+   # (GITHUB_ACTIONS=true or CI=true: the gate must run for real there, never
+   # pass vacuously), status 0 with an "unrun" note elsewhere. Prints the note.
+-  if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true ]; then
++  if false; then
+     echo "FAIL: no pty can be opened under CI (CI/GITHUB_ACTIONS is true); the pty gate must run for real here"
+     return 1
+   fi

@@ -1,12 +1,13 @@
 # killer: t_startup_sig_r2_grp_int
+# r9-5: watch parent in own group but no wait loop (a trapped group signal interrupts its only wait)
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -849,7 +849,7 @@
-   # parse above moved before the lock so the watcher inherits the parsed
-   # values. It stands down when pirun ends normally (.stop already ended).
+@@ -857,7 +857,7 @@
+   # normally (.stop already ended).
    # No --out: no watcher.
--  ( trap '' $SIGTAB_TERM; exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) < /dev/null > /dev/null 2>&1
-+  ( trap '' TERM; exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) < /dev/null > /dev/null 2>&1
-   if [ $? -ne 0 ]; then echo "pirun: watcher failed to start for $OUT" > "$OUT.stderr"; rm -f "$OUT.report.md" "$OUT.events.jsonl" 2>/dev/null; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; fi
+   set -m; ( exec python3 -I -B -c "$PY" watch "$OUT" $$ "$STARTED" "$REPORT" ) </dev/null >/dev/null 2>&1 & _w=$!; set +m
+-  _wrc=0; while :; do wait "$_w" 2>/dev/null; _wrc=$?; kill -0 "$_w" 2>/dev/null || break; done; wait "$_w" 2>/dev/null; _wrc=$?
++  _wrc=0; wait "$_w" 2>/dev/null; _wrc=$?
+   if [ "$_wrc" -ne 0 ]; then echo "pirun: watcher failed to start for $OUT" > "$OUT.stderr"; rm -f "$OUT.report.md" "$OUT.events.jsonl" 2>/dev/null; DONEFLAG=1; fin 125 launch-failed "" "$REPORT"; trap - EXIT; exit 125; fi
    _paths_slots=$(abs "${PISLOTS:-$HOME/.local/state/pirun/slots}"); _paths_state=$(abs "${PISTATE:-$HOME/.local/state/pirun}"); _paths_holds=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
    { echo "PISLOTS=$_paths_slots"; echo "PISTATE=$_paths_state"; echo "PIHOLDS=$_paths_holds"; } > "$OUT.paths" 2>/dev/null || true

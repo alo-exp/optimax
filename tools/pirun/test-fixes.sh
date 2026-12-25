@@ -6705,6 +6705,68 @@ EOSEOF
   set +m
 }
 
+t_sigtab_watcher_dispositions() {
+  # r9-5 cycle 1: the detached watcher (after setsid) must reset every
+  # SIGTAB_TERM signal to SIG_DFL, so nothing it starts inherits SIG_IGN
+  # (or a leftover handler) from the launch. A python3 shim wraps
+  # time.sleep in the watch program: the detached child's first sleep is
+  # after the reset loop, so it dumps getsignal for the whole TERM table.
+  local rc realpy="" _pc_path=$PATH ppid="" cpid="" sig
+  mkdir -p "${C:?}/shimbin"
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(/usr/bin/python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null);; esac
+  cat > "${C:?}/shimbin/python3" <<EOSHIM
+#!${realpy:?}
+import os, signal, sys, time
+_args = sys.argv[1:]
+_watch = []
+_ci = -1
+if "-c" in _args:
+    _ci = _args.index("-c")
+    if _ci + 2 < len(_args): _watch = _args[_ci + 2:]
+if _watch and _watch[0] == "watch":
+    try: open("$C/watchparent.pid", "w").write(str(os.getpid()) + "\n")
+    except OSError: pass
+    _orig_sleep = time.sleep
+    _dumped = []
+    def _sleep(secs):
+        if not _dumped:
+            _dumped.append(1)
+            _lines = []
+            for _nm in "HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2".split():
+                try:
+                    _ds = signal.getsignal(getattr(signal, "SIG" + _nm))
+                    _st = "default" if _ds == signal.SIG_DFL else ("ignored" if _ds == signal.SIG_IGN else "handler")
+                except Exception:
+                    _st = "unknown"
+                _lines.append(_nm + "=" + _st)
+            try: open("$C/watchdisp.txt", "w").write("\n".join(_lines) + "\n")
+            except OSError: pass
+            try: open("$C/watchdisp.pid", "w").write(str(os.getpid()) + "\n")
+            except OSError: pass
+        return _orig_sleep(secs)
+    time.sleep = _sleep
+    sys.argv = ["-c"] + _watch
+    exec(compile(_args[_ci + 1], "<watch>", "exec"), {"__name__": "__main__"})
+    sys.exit(0)
+os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
+EOSHIM
+  chmod +x "${C:?}/shimbin/python3"
+  _pc_path="$C/shimbin:$PATH"
+  _sandbox_ok || _pc_path="$_libdir/testbin:$_pc_path"
+  PATH="$_pc_path" runp --out "$C/owdisp" --prompt slowfinish >"$C/run.log" 2>&1; rc=$?
+  cpid=$(cat "$C/watchdisp.pid" 2>/dev/null); bg_record "$cpid"
+  ppid=$(cat "$C/watchparent.pid" 2>/dev/null); bg_record "$ppid"
+  echo "     watcher disp: rc=$rc parent=$ppid detached=$cpid dump=[$(tr '\n' ';' < "$C/watchdisp.txt" 2>/dev/null)]"
+  check "watcher disp: run finished 0" '[ "$rc" = 0 ] && [ "$(field $C/owdisp reason)" = finished ]' "$C/owdisp"
+  check "watcher disp: detached watcher dumped dispositions" '[ -s "$C/watchdisp.txt" ]' "$C/owdisp"
+  for sig in HUP INT QUIT ABRT PIPE ALRM TERM XCPU XFSZ VTALRM PROF USR1 USR2; do
+    check "watcher disp: detached $sig is default" '[ "$(grep -c "^'${sig}'=default$" "$C/watchdisp.txt" 2>/dev/null)" = 1 ]' "$C/owdisp"
+  done
+  return 0
+}
+
 t_sigtab_second_term_during_shutdown() {
   local bg ppid childpid rc i
   set -m
@@ -7446,6 +7508,62 @@ t_harness_cleanup_skips_reused_stop_pid() {
   check "cleanup reused pid: sleeper not named by this case is still alive after cleanup" '[ "$alive" = 1 ]' ""
   kill -KILL "$sl" 2>/dev/null; wait "$sl" 2>/dev/null
   echo "     cleanup reused pid: killed own sleeper $sl after the assertion"
+}
+
+t_harness_cleanup_own_pgroup_watcher() {
+  # r9-5 fix 3: cleanup() must still find the watch parent now that it runs
+  # in its own process group (option 3). The parent is found through the
+  # argv regex in testlib.sh cleanup (watch PREFIX PID STARTED), which is
+  # group-independent, and _pids_children then reaches its descendants
+  # even though the detached watcher re-parents to pid 1 after setsid.
+  # The watch parent here is a real own-pgroup watch invocation (set -m
+  # bg + wait loop, exactly pirun's launch shape) whose forked child is
+  # this case's own parked sleeper; cleanup must kill parent and child.
+  local wp="" wc="" i=0 alive=0 calive=0
+  cat > "$C/ownpg-watch.py" <<'PYEOF'
+import os, sys, time
+prefix, pirunpid, started = sys.argv[1:4]
+wd = os.path.dirname(prefix)
+open(prefix + ".stop", "w").write('{"state": "running", "pid": %s, "started": "%s"}\n' % (pirunpid, started))
+if os.fork() == 0:
+    open(wd + "/ownpg-child.pid", "w").write(str(os.getpid()) + "\n")
+    open(wd + "/ownpg-child.hit", "w").close()
+    while not os.path.exists(wd + "/ownpg-child.go"):
+        time.sleep(0.05)
+    os._exit(0)
+open(wd + "/ownpg-parent.pid", "w").write(str(os.getpid()) + "\n")
+open(wd + "/ownpg-parent.hit", "w").close()
+while not os.path.exists(wd + "/ownpg-parent.go"):
+    time.sleep(0.05)
+PYEOF
+  python3 -I -B -c 'import os,sys; os.execv("/bin/sleep", [sys.argv[1], "60"])' "$C/fake-pirun" </dev/null >/dev/null 2>&1 &
+  wp=$!
+  i=0; while [ "$i" -lt 50 ] && ! /usr/bin/pgrep -f "^$C/fake-pirun 60\$" 2>/dev/null | grep -qx "$wp"; do sleep 0.1; i=$((i+1)); done
+  ( set -m; ( exec python3 -I -B "$C/ownpg-watch.py" "$C/out" "$wp" "2026-12-23T00:00:00Z" ) </dev/null >/dev/null 2>&1 & _w=$!; set +m; _wrc=0; while kill -0 "$_w" 2>/dev/null; do wait "$_w" 2>/dev/null; _wrc=$?; done ) &
+  local launcher=$!
+  bg_record "$launcher"
+  i=0; while [ "$i" -lt 100 ]; do [ -e "$C/ownpg-parent.hit" ] && [ -e "$C/ownpg-child.hit" ] && break; sleep 0.1; i=$((i+1)); done
+  local parentpid="" childpid=""
+  parentpid=$(cat "$C/ownpg-parent.pid" 2>/dev/null); childpid=$(cat "$C/ownpg-child.pid" 2>/dev/null)
+  case $parentpid in ''|*[!0-9]*) parentpid="";; esac
+  case $childpid in ''|*[!0-9]*) childpid="";; esac
+  local wpg="" ppg=""
+  [ -n "$parentpid" ] && wpg=$(python3 -I -B -c 'import os,sys; print(os.getpgid(int(sys.argv[1])))' "$parentpid" 2>/dev/null)
+  [ -n "$wp" ] && ppg=$(python3 -I -B -c 'import os,sys; print(os.getpgid(int(sys.argv[1])))' "$wp" 2>/dev/null)
+  echo "     ownpg watcher: launcher=$launcher parent=$parentpid child=$childpid wpgid=$wpg fake_pgid=$ppg"
+  check "ownpg watcher setup: parent and child seen, own pgroup" '[ -n "$parentpid" ] && [ -n "$childpid" ] && [ -n "$wpg" ] && [ -n "$ppg" ] && [ "$wpg" != "$ppg" ]' ""
+  check "ownpg watcher setup: both alive before cleanup" '[ -n "$parentpid" ] && kill -0 "$parentpid" 2>/dev/null && kill -0 "$childpid" 2>/dev/null' ""
+  cleanup
+  [ -n "$parentpid" ] && kill -0 "$parentpid" 2>/dev/null && alive=1
+  [ -n "$childpid" ] && kill -0 "$childpid" 2>/dev/null && calive=1
+  [ -n "$parentpid" ] && kill -KILL "$parentpid" 2>/dev/null
+  [ -n "$childpid" ] && kill -KILL "$childpid" 2>/dev/null
+  [ -n "$launcher" ] && kill -KILL "$launcher" 2>/dev/null
+  [ -n "$wp" ] && kill -KILL "$wp" 2>/dev/null
+  wait "$launcher" 2>/dev/null; wait "$wp" 2>/dev/null
+  check "ownpg watcher: own-pgroup watch parent killed by cleanup" '[ "$alive" = 0 ]' ""
+  check "ownpg watcher: its forked child killed by cleanup" '[ "$calive" = 0 ]' ""
+  echo "     ownpg watcher: killed own parent=$parentpid child=$childpid after the assertions"
 }
 
 t_harness_cleanup_watch_needs_real_started() {
@@ -9575,16 +9693,25 @@ if len(sys.argv) > 5 and sys.argv[5] == "watch":
     for _nm, _sg in (("term", signal.SIGTERM), ("int", signal.SIGINT)):
         try: _st = "ignored" if signal.getsignal(_sg) == signal.SIG_IGN else "other"
         except Exception: _st = "other"
+import os, signal, sys, time
+if len(sys.argv) > 5 and sys.argv[5] == "watch":
+    for _nm, _sg in (("term", signal.SIGTERM), ("int", signal.SIGINT), ("hup", signal.SIGHUP)):
+        try: _st = "ignored" if signal.getsignal(_sg) == signal.SIG_IGN else "default"
+        except Exception: _st = "other"
         open("$C/watchpark." + _nm, "w").write(_st + "\n")
-    for _sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        try: signal.signal(_sg, signal.SIG_IGN)
-        except Exception: pass
+    try: open("$C/watchpark.pgid", "w").write(str(os.getpgid(0)) + "\n")
+    except OSError: pass
+    try: open("$C/watchpark.ppgid", "w").write(str(os.getpgid(int(sys.argv[3]))) + "\n")
+    except Exception: pass
+    try: open("$C/watchpark.ppgid2", "w").write(str(os.getpgid(os.getppid())) + "\n")
+    except Exception: pass
     open("$C/watchpark.pid", "w").write(str(os.getpid()) + "\n")
     open("$C/watchpark.hit", "w").close()
     _n = 0
     while not os.path.exists("$C/watchpark.go") and _n < 600:
         time.sleep(0.05); _n += 1
     os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
+os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
 os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
 EOSHIM
     chmod +x "${C:?}/shimbin/python3"
@@ -9649,12 +9776,15 @@ EOSHIM
     ppid=$(cat "$o.lock/pid" 2>/dev/null)
     bg_record "$ppid"
     _disp=$(cat "$C/watchpark.term" 2>/dev/null)
-    echo "     startup $_mode: hit=$hit ppid=$ppid termdisp=$_disp intdisp=$(cat $C/watchpark.int 2>/dev/null)"
+    _wpgid=$(cat "$C/watchpark.pgid" 2>/dev/null); bg_record "$_wpgid"
+    _ppgid=$(cat "$C/watchpark.ppgid" 2>/dev/null); [ -n "$_ppgid" ] || _ppgid=$(cat "$C/watchpark.ppgid2" 2>/dev/null)
+    case $_ppgid in ''|*[!0-9]*) _ppgid=$(ps -o pgid= -p "$ppid" 2>/dev/null | tr -d ' \t\n');; esac
+    echo "     startup $_mode: hit=$hit ppid=$ppid termdisp=$_disp intdisp=$(cat $C/watchpark.int 2>/dev/null) hupdisp=$(cat $C/watchpark.hup 2>/dev/null) wpgid=$_wpgid ppgid=$_ppgid"
     check "startup $_mode: parked at the watch call with the lock pid" '[ "$hit" = 1 ] && [ -n "$ppid" ]' "$o"
-    case $_mode in
-      TERM) check "startup TERM: watch parent inherits TERM ignored" '[ "$(cat $C/watchpark.term 2>/dev/null)" = ignored ]' "$o";;
-      INT) check "startup INT: watch parent inherits INT ignored" '[ "$(cat $C/watchpark.int 2>/dev/null)" = ignored ]' "$o";;
-    esac
+    check "startup $_mode: watch parent TERM disposition is default" '[ "$(cat $C/watchpark.term 2>/dev/null)" = default ]' "$o"
+    check "startup $_mode: watch parent INT disposition is default" '[ "$(cat $C/watchpark.int 2>/dev/null)" = default ]' "$o"
+    check "startup $_mode: watch parent HUP disposition is default" '[ "$(cat $C/watchpark.hup 2>/dev/null)" = default ]' "$o"
+    check "startup $_mode: watch parent is not in pirun process group" '[ -n "$_wpgid" ] && [ -n "$_ppgid" ] && [ "$_wpgid" != "$_ppgid" ]' "$o"
     [ -n "$ppid" ] && kill -"$_mode" -- -"$ppid" 2>/dev/null
     : > "$C/watchpark.go"
   fi
@@ -9670,6 +9800,295 @@ EOSHIM
   echo "     startup $_mode: rc=$_ss_rc exit=$_ss_exit reason=$_ss_reason signal=$_ss_signal pid=$_ss_pid lock=$_ss_lock old=$_ss_old stop=$(cat $o.stop 2>/dev/null)"
   return 0
 }
+_pty_unavailable_verdict() {
+  # Verdict of the pty gate when no pty can be opened: status 1 under CI
+  # (GITHUB_ACTIONS=true or CI=true: the gate must run for real there, never
+  # pass vacuously), status 0 with an "unrun" note elsewhere. Prints the note.
+  if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true ]; then
+    echo "FAIL: no pty can be opened under CI (CI/GITHUB_ACTIONS is true); the pty gate must run for real here"
+    return 1
+  fi
+  echo "unrun: no pty can be opened here (not under CI); the Orchestrator or CI must run the pty gate"
+  return 0
+}
+t_startup_watch_pgroup_tty() {
+  # r9-5 GATE (permanent pin): pirun under a pty, with the watch parent
+  # started in its own process group (set -m, no trap-ignore): pirun's own
+  # pgid and the tty foreground pgrp must not move, pirun must never stop
+  # (no SIGTTOU/SIGTTIN), no job-control notices may reach stderr, and the
+  # run must finish 0. Pins advisor option 3 against the pty hazards a
+  # non-tty replay cannot see. The inner probe (ptyinner.py, run by
+  # script(1) as the session leader's child) samples pgid/fg/stat while
+  # pirun runs and records everything to $C/opty.rec; park_capped bounds
+  # it (alarm + group KILL) and only its own recorded pids are touched.
+  # Where a pty cannot be opened at all (a sandbox: "openpty: Operation
+  # not permitted"), _pty_unavailable_verdict decides: under CI it FAILS
+  # (no vacuous pass where the gate must run); elsewhere it records
+  # "unrun" and passes. The probe runs /bin/sh (/bin/true is absent on macOS).
+  local rc=0 scriptok=0 realpy="" _pc_path=$PATH _ppid="" _rec="" i=0
+  mkdir -p "${C:?}/shimbin"
+  for _cand in /opt/homebrew/bin/python3 /usr/bin/python3; do [ -x "$_cand" ] && { realpy=$_cand; break; }; done
+  [ -n "$realpy" ] || realpy=$(type -P python3 2>/dev/null)
+  case $realpy in */shim/*) realpy=$(/usr/bin/python3 -I -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$realpy" 2>/dev/null);; esac
+  cat > "${C:?}/shimbin/python3" <<EOSHIM
+#!${realpy:?}
+import os, sys, time
+_args = sys.argv[1:]
+_watch = []
+_ci = -1
+if "-c" in _args:
+    _ci = _args.index("-c")
+    if _ci + 2 < len(_args): _watch = _args[_ci + 2:]
+if _watch and _watch[0] == "watch":
+    try: open("$C/watchtty.pgid", "w").write(str(os.getpgid(0)) + "\n")
+    except OSError: pass
+    try: open("$C/watchtty.pid", "w").write(str(os.getpid()) + "\n")
+    except OSError: pass
+    _orig_sleep = time.sleep
+    _parked = []
+    def _sleep(secs):
+        if not _parked:
+            _parked.append(1)
+            open("$C/watchtty.hit", "w").close()
+            _n = 0
+            while not os.path.exists("$C/watchtty.go") and _n < 600:
+                _orig_sleep(0.05); _n += 1
+        return _orig_sleep(secs)
+    time.sleep = _sleep
+    sys.argv = ["-c"] + _watch
+    exec(compile(_args[_ci + 1], "<watch>", "exec"), {"__name__": "__main__"})
+    sys.exit(0)
+os.execv("${realpy:?}", ["${realpy:?}"] + sys.argv[1:])
+EOSHIM
+  chmod +x "${C:?}/shimbin/python3"
+  _pc_path="$C/shimbin:$PATH"
+  _sandbox_ok || _pc_path="$_libdir/testbin:$_pc_path"
+  cat > "${C:?}/ptyinner.py" <<'PYEOF'
+import os, subprocess, sys, time
+pirun, outp, casesub, harnesspath = sys.argv[1:5]
+recp = outp + ".rec"
+def rec(**kw):
+    try:
+        with open(recp, "a") as f:
+            for k, v in sorted(kw.items()): f.write("%s=%s\n" % (k, v))
+    except OSError: pass
+def fg():
+    try: return os.tcgetpgrp(0)
+    except OSError: return -1
+def pg(pid):
+    try: return os.getpgid(pid)
+    except OSError: return -1
+try:
+    os.tcgetpgrp(0)
+    rec(ttyok=1)
+except OSError:
+    rec(ttyok=0); rec(done=1); sys.exit(0)
+env = dict(os.environ); env["PATH"] = harnesspath
+before_pgid = pg(0); before_fg = fg()
+rec(before_pgid=before_pgid, before_fg=before_fg, inner_pid=os.getpid())
+so = open(outp + ".stdout", "w"); se = open(outp + ".stderr", "w")
+p = subprocess.Popen([pirun, "--out", outp, "--timeout", "30", "--sandbox", casesub + "/all.sb", "--cwd", casesub + "/wd", "--pi", casesub + "/fakepi.sh", "--agent-dir", casesub + "/agent", "--model", "omniroute/codex/m1", "--thinking", "high", "--prompt", "finish"], stdin=subprocess.DEVNULL, stdout=so, stderr=se, env=env, close_fds=True)
+rec(pirun_pid=p.pid, pirun_pgid0=pg(p.pid))
+pgids = set(); fgs = set(); stopped = 0; sampled_watch = 0
+t0 = time.time()
+while time.time() - t0 < 100:
+    pp = pg(p.pid); ff = fg()
+    if pp >= 0: pgids.add(pp)
+    fgs.add(ff)
+    if pp >= 0:
+        try:
+            st = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(p.pid)], capture_output=True, text=True, timeout=5).stdout
+        except Exception:
+            st = ""
+        if "T" in st: stopped += 1
+    hitp = casesub + "/watchtty.pgid"
+    if not sampled_watch and os.path.exists(casesub + "/watchtty.hit") and os.path.exists(hitp):
+        rec(watch_pgid=open(hitp).read().strip(), pid_pgid_now=pp, fg_now=ff)
+        sampled_watch = 1
+        try: open(casesub + "/watchtty.go", "w").close()
+        except OSError: pass
+    if p.poll() is not None: break
+    time.sleep(0.1)
+try: open(casesub + "/watchtty.go", "w").close()
+except OSError: pass
+try: rc = p.wait(timeout=30)
+except Exception:
+    try: p.kill()
+    except OSError: pass
+    rc = -9
+for f in (so, se):
+    try: f.close()
+    except OSError: pass
+def slurp(path):
+    try: return open(path).read()
+    except OSError: return ""
+errtxt = slurp(outp + ".stderr"); outtxt = slurp(outp + ".stdout")
+notices = 0
+for w in ("[1]", "Done", "Hangup", "Stopped", "Continued", "job control", "cannot set terminal"):
+    if w in errtxt or w in outtxt: notices += 1
+rec(rc=rc, pgids=",".join(str(x) for x in sorted(pgids)), fgs=",".join(str(x) for x in sorted(fgs)), after_pgid=pg(0), after_fg=fg(), stopped=stopped, notices=notices, stderr_len=len(errtxt), stdout_len=len(outtxt), done=1)
+sys.exit(0)
+PYEOF
+  if command -v script >/dev/null 2>&1; then
+    script -q /dev/null /bin/sh -c : </dev/null >/dev/null 2>&1 && scriptok=1 #PTYPROBE
+  fi
+  if [ "$scriptok" = 0 ]; then
+    echo "     pty gate: script present=$(command -v script 2>/dev/null) but no pty can be opened here"
+    _pv_out=$(_pty_unavailable_verdict); _pv=$? #PTYVERDICT
+    echo "     pty gate: $_pv_out"
+    check "pty gate: no pty is a failure under CI, unrun (flagged) elsewhere" '[ "$_pv" = 0 ]' ""
+    return 0
+  fi
+  ( PATH="$_pc_path" park_capped 120 200 script -q /dev/null "$realpy" -I -B "$C/ptyinner.py" "$PIRUN" "$C/opty" "$C" "$_pc_path" >"$C/pty.log" 2>&1 ) &
+  _ppid=$!
+  bg_record "$_ppid"
+  i=0
+  while [ $i -lt 600 ]; do
+    grep -q '^done=1' "$C/opty.rec" 2>/dev/null && break
+    kill -0 "$_ppid" 2>/dev/null || break
+    sleep 0.2; i=$((i+1))
+  done
+  _wait_bg "$_ppid" 50; wait "$_ppid" 2>/dev/null; rc=$?
+  [ -s "$C/opty.exit" ] && : > "$C/watchtty.go" 2>/dev/null
+  bg_record "$(cat $C/watchtty.pid 2>/dev/null)"
+  bg_record "$(cat "$C/opty.lock/pid" 2>/dev/null)"
+  _rec=$(cat "$C/opty.rec" 2>/dev/null | tr '\n' ';')
+  echo "     pty gate: rc=$rc rec=[${_rec}] exit=$(cat $C/opty.exit 2>/dev/null) reason=$(field $C/opty reason 2>/dev/null) stderr=[$(cat $C/opty.stderr 2>/dev/null | tr '\n' ';' | head -c 300)]"
+  check "pty gate: inner probe finished inside its cap" '[ "$rc" = 0 ] && grep -q "^done=1" "$C/opty.rec" 2>/dev/null' ""
+  check "pty gate: tty present for the inner probe" '[ "$(grep "^ttyok=" $C/opty.rec 2>/dev/null | cut -d= -f2)" = 1 ]' ""
+  check "pty gate: pirun finished 0 under the pty" '[ "$(cat $C/opty.exit 2>/dev/null)" = 0 ] && [ "$(field $C/opty reason)" = finished ]' "$C/opty"
+  check "pty gate: pirun pgid never moved" '[ "$(grep "^pgids=" $C/opty.rec 2>/dev/null | cut -d= -f2)" = "$(grep "^before_pgid=" $C/opty.rec 2>/dev/null | cut -d= -f2)" ]' "$C/opty"
+  check "pty gate: tty foreground pgrp never moved" '[ "$(grep "^fgs=" $C/opty.rec 2>/dev/null | cut -d= -f2)" = "$(grep "^before_fg=" $C/opty.rec 2>/dev/null | cut -d= -f2)" ] && [ "$(grep "^after_fg=" $C/opty.rec 2>/dev/null | cut -d= -f2)" = "$(grep "^before_fg=" $C/opty.rec 2>/dev/null | cut -d= -f2)" ]' "$C/opty"
+  check "pty gate: pirun never stopped (no SIGTTOU/SIGTTIN)" '[ "$(grep "^stopped=" $C/opty.rec 2>/dev/null | cut -d= -f2)" = 0 ]' "$C/opty"
+  check "pty gate: no job-control notices on stderr/stdout" '[ "$(grep "^notices=" $C/opty.rec 2>/dev/null | cut -d= -f2)" = 0 ] && [ ! -s "$C/opty.stderr" ]' "$C/opty"
+  check "pty gate: watch parent ran in its own pgroup, not pirun" '[ -n "$(grep "^watch_pgid=" $C/opty.rec 2>/dev/null | cut -d= -f2)" ] && [ "$(grep "^watch_pgid=" $C/opty.rec 2>/dev/null | cut -d= -f2)" != "$(grep "^pirun_pgid0=" $C/opty.rec 2>/dev/null | cut -d= -f2)" ]' "$C/opty"
+  return 0
+}
+
+t_startup_watch_wait_status() {
+  # r9-5b defect 1: the watch parent's status must come from wait, also when
+  # the parent is already gone (and reaped by bash) before the loop looks.
+  # The launch lines are extracted from pirun.sh by marker, so this follows
+  # the real code. Deterministic: the harness sources the launch line, then
+  # polls until kill -0 says the child is gone (bash has reaped it, so the
+  # "already exited" state is certain, not a race), and only then sources the
+  # loop lines. A failing or signal-killed parent must leave _wrc non-zero;
+  # a live parent that outlives a trapped signal (wait returns >128) must
+  # still be waited for to its real status.
+  # r9-5c defect 3: a trapped signal interrupts wait (128+n) and its handler
+  # runs before the loop looks again; when the parent exits while that
+  # handler runs (a slow handler or a scheduler delay), the status must still
+  # be the parent's own (0 is success, 3 is a failure), never 128+n. The
+  # slowtrap rows make that window certain: the stand-in parent stays alive
+  # until the USR1 handler creates its go file, and the handler then polls
+  # kill -0 (deadline 10 s) until the parent has exited and been reaped. A
+  # row whose USR1 arrived before the loop started (hloop not 1) is re-run,
+  # at most 3 tries, so the window is the one inside the wait loop.
+  local launch="$C/wlaunch.sh" loop="$C/wloop.sh" mode rc
+  mkdir -p "${C:?}/wbin"
+  awk '/\( exec python3 -I -B -c "\$PY" watch "\$OUT"/ {print; exit}' "$HERE/pirun.sh" > "$launch"
+  awk '/\( exec python3 -I -B -c "\$PY" watch "\$OUT"/ {on=1; next} /^  if \[ "\$_wrc" -ne 0 \]/ {on=0} on {print}' "$HERE/pirun.sh" > "$loop"
+  check "watch wait: launch line and wait lines extracted from pirun.sh" '[ -s "$launch" ] && [ -s "$loop" ] && grep -q "_wrc" "$loop" && grep -q "wait" "$loop"' ""
+  cat > "${C:?}/wbin/python3" <<'EOSHIM'
+#!/bin/bash
+case ${WMODE:-} in
+  exit3) exit 3;;
+  killed) kill -KILL $$; sleep 5;;
+  slow) sleep 1; exit 4;;
+  slowtrap0|slowtrap3) _i=0; while [ ! -e "$WGO" ] && [ $_i -lt 200 ]; do sleep 0.05; _i=$((_i+1)); done; exit ${WMODE#slowtrap};;
+esac
+exit 0
+EOSHIM
+  chmod +x "${C:?}/wbin/python3"
+  cat > "${C:?}/wharness.sh" <<'EOHARN'
+set -u
+PY=x; OUT=$2; STARTED=x; REPORT=x
+PATH=$1/wbin:$PATH; export PATH
+WMODE=$3; export WMODE
+WGO=$1/wgo.$3; rm -f "${WGO:?}"; export WGO
+. "$1/wlaunch.sh"
+_inloop=0; _hloop=; _hlive=
+case $WMODE in
+  slow|slowtrap*)
+    if [ "$WMODE" = slow ]; then
+      trap ':' USR1
+    else
+      trap '_hloop=$_inloop; kill -0 "$_w" 2>/dev/null && _hlive=1; : > "$WGO"; _j=0; while kill -0 "$_w" 2>/dev/null && [ $_j -lt 100 ]; do sleep 0.1; _j=$((_j+1)); done' USR1
+    fi
+    ( sleep 0.3; kill -USR1 $$ ) </dev/null >/dev/null 2>&1 &
+    _sender=$!;;
+  *)
+    _i=0; while kill -0 "$_w" 2>/dev/null && [ $_i -lt 100 ]; do sleep 0.1; _i=$((_i+1)); done
+    if kill -0 "$_w" 2>/dev/null; then echo "child-still-alive"; fi;;
+esac
+_inloop=1
+. "$1/wloop.sh"
+echo "wrc=$_wrc"
+[ -n "$_hloop" ] && echo "hloop=$_hloop"
+[ -n "$_hlive" ] && echo "hlive=$_hlive"
+[ -n "${_sender:-}" ] && wait "$_sender" 2>/dev/null
+exit 0
+EOHARN
+  for mode in exit3 killed slow slowtrap0 slowtrap3; do
+    _try=0
+    while [ $_try -lt 3 ]; do
+      _try=$((_try+1))
+      park_capped 30 100 /bin/bash "$C/wharness.sh" "$C" "$C/wout" "$mode" </dev/null >"$C/wh.$mode" 2>&1; rc=$?
+      case $mode in slowtrap*) grep -qx "hloop=1" "$C/wh.$mode" || continue;; esac
+      break
+    done
+    echo "     watch wait $mode: rc=$rc try=$_try $(tr '\n' ' ' < "$C/wh.$mode")"
+  done
+  check "watch wait: parent that failed before the loop is a failure (exit 3)" 'grep -qx "wrc=3" "$C/wh.exit3"' ""
+  check "watch wait: parent killed by a signal before the loop is a failure" 'grep -qE "^wrc=(137|9)$" "$C/wh.killed"' ""
+  check "watch wait: live parent is waited for through a trapped signal (exit 4)" 'grep -qx "wrc=4" "$C/wh.slow"' ""
+  check "watch wait: slow USR1 handler ran inside the wait loop with the parent live (rows exit 0, exit 3)" 'grep -qx "hloop=1" "$C/wh.slowtrap0" && grep -qx "hlive=1" "$C/wh.slowtrap0" && grep -qx "hloop=1" "$C/wh.slowtrap3" && grep -qx "hlive=1" "$C/wh.slowtrap3"' ""
+  check "watch wait: parent exits 0 while a slow trap handler runs is success (wrc=0, not 128+USR1)" 'grep -qx "wrc=0" "$C/wh.slowtrap0"' ""
+  check "watch wait: parent exits 3 while a slow trap handler runs keeps its own status (wrc=3)" 'grep -qx "wrc=3" "$C/wh.slowtrap3"' ""
+  return 0
+}
+
+t_startup_watch_pgroup_tty_probe() {
+  # r9-5b defect 2a: the pty gate's availability probe must name a program
+  # that exists on this host (macOS has no /bin/true, so the old probe always
+  # reported "no pty" and the gate never ran). The case's own probe line is
+  # extracted by its #PTYPROBE marker, so the pin follows the real code. It
+  # must be a script(1) call whose program is /bin/sh or /usr/bin/true (both
+  # exist on macOS and Linux) and that program must be executable here.
+  local line prog
+  line=$(grep -E ' #PTYPROBE$' "$HERE/test-fixes.sh" 2>/dev/null | head -1)
+  prog=$(printf '%s\n' "$line" | sed -n 's|.*script -q /dev/null \(/[^ ]*\).*|\1|p')
+  echo "     pty probe line: [$(printf '%s' "$line" | sed 's/^ *//')] prog=[$prog]"
+  check "pty probe: one marked probe line using script -q /dev/null PROG" '[ -n "$line" ] && [ -n "$prog" ]' ""
+  check "pty probe: program exists and is executable on this host" '[ -n "$prog" ] && [ -x "$prog" ]' ""
+  check "pty probe: program is one that exists on macOS and Linux" 'case $prog in /bin/sh|/usr/bin/true) true;; *) false;; esac' ""
+  return 0
+}
+
+t_startup_watch_pgroup_tty_verdict() {
+  # r9-5b defect 2b: when the pty gate cannot open a pty, the verdict comes
+  # from _pty_unavailable_verdict (defined before the gate): under CI
+  # (GITHUB_ACTIONS=true or CI=true) it must FAIL, so the gate cannot pass
+  # vacuously where it is meant to run; outside CI it may record "unrun" and
+  # pass. The function is called here with CI set and unset, no pty needed;
+  # the gate's unavailable branch must use it (marker #PTYVERDICT).
+  local o1 o2 o3 o4 r1 r2 r3 r4 fn
+  fn=$(sed -n '/^_pty_unavailable_verdict() {/,/^}/p' "$HERE/test-fixes.sh")
+  check "pty verdict: _pty_unavailable_verdict is defined in test-fixes.sh" '[ -n "$fn" ]' ""
+  o1=$(env -u CI GITHUB_ACTIONS=true bash -c "$fn"$'\n'"_pty_unavailable_verdict" 2>&1); r1=$?
+  o2=$(env -u GITHUB_ACTIONS CI=true bash -c "$fn"$'\n'"_pty_unavailable_verdict" 2>&1); r2=$?
+  o3=$(env -u GITHUB_ACTIONS -u CI bash -c "$fn"$'\n'"_pty_unavailable_verdict" 2>&1); r3=$?
+  o4=$(env CI=false GITHUB_ACTIONS=false bash -c "$fn"$'\n'"_pty_unavailable_verdict" 2>&1); r4=$?
+  echo "     verdict: gha=$r1 ci=$r2 none=$r3 false=$r4 [$o1|$o2|$o3]"
+  check "pty verdict: GITHUB_ACTIONS=true and no pty fails (status 1)" '[ "$r1" = 1 ]' ""
+  check "pty verdict: CI=true and no pty fails (status 1)" '[ "$r2" = 1 ]' ""
+  check "pty verdict: outside CI records unrun and passes" '[ "$r3" = 0 ] && printf "%s" "$o3" | grep -qi unrun' ""
+  check "pty verdict: CI=false and GITHUB_ACTIONS=false are not CI" '[ "$r4" = 0 ]' ""
+  check "pty verdict: failure message names the missing pty and CI" '[ "$r1" = 1 ] && printf "%s" "$o1" | grep -qi "no pty" && printf "%s" "$o1" | grep -q "CI"' ""
+  check "pty verdict: the gate unavailable branch calls the verdict" 'grep -Eq "_pty_unavailable_verdict.* #PTYVERDICT$" "$HERE/test-fixes.sh"' ""
+  return 0
+}
+
 t_startup_sig_r1_grp_term() { # grp TERM at the parked watch parent: rc/.exit/.stop agree 143 killed TERM, old record gone, lock pid is the run pid
   _startup_sig_row TERM
   check "startup r1: rc 143" '[ "$_ss_rc" = 143 ]' "$C/out"
@@ -9766,12 +10185,12 @@ t_doc_startup_sig_fence() { # docs: watcher-parent immunity, parent failure 125,
   local hdr rtext
   hdr=$(sed -n '1,120p' "$HERE/pirun.sh" | sed 's/^# //' | tr '\n' ' ')
   rtext=$(cat "$HERE/README.md")
-  check "doc startup fence: header watcher parent ignores trapped signals until cleared and forked" 'printf "%s" "$hdr" | grep -qiE "watcher parent[^.]*ignores[^.]*trapped signals|ignores the trapped signals[^.]*cleared and forked"' ""
+  check "doc startup fence: header watcher parent runs in own process group until cleared and forked" 'printf "%s" "$hdr" | grep -qiE "watcher parent[^.]*own process group[^.]*cleared and forked|runs in its own process group until it has cleared and forked"' ""
   check "doc startup fence: header watcher parent failure ends 125 launch-failed" 'printf "%s" "$hdr" | grep -qiE "if it fails[^.]*125 launch-failed|watch[^.]*fails[^.]*125|parent fails[^.]*launch-failed"' ""
   check "doc startup fence: header .exit commit fence" 'printf "%s" "$hdr" | grep -qiE "\.exit counts[^.]*only when[^.]*ended|counts as this run.s commit only when"' ""
   check "doc startup fence: header .stop ended record with the same exit" 'printf "%s" "$hdr" | grep -qiE "ended record with the same exit|same exit[^.]*\.stop|\.stop[^.]*same exit"' ""
   check "doc startup fence: header residual before pirun first line" 'printf "%s" "$hdr" | grep -qiE "before pirun.s first line|before the startup trap|before the trap is installed"' ""
-  check "doc startup fence: README watcher parent ignores trapped signals until cleared and forked" 'printf "%s" "$rtext" | grep -qiE "watcher parent[^.]*ignores[^.]*trapped signals|ignores the trapped signals[^.]*cleared and forked"' ""
+  check "doc startup fence: README watcher parent runs in own process group until cleared and forked" 'printf "%s" "$rtext" | grep -qiE "watcher parent[^.]*own process group[^.]*cleared and forked|runs in its own process group until it has cleared and forked"' ""
   check "doc startup fence: README watcher parent failure ends 125 launch-failed" 'printf "%s" "$rtext" | grep -qiE "if it fails[^.]*125 launch-failed|watch[^.]*fails[^.]*125|parent fails[^.]*launch-failed"' ""
   check "doc startup fence: README .exit commit fence" 'printf "%s" "$rtext" | grep -qiE "\.exit counts[^.]*only when[^.]*ended|counts as this run.s commit only when"' ""
   check "doc startup fence: README .stop ended record with the same exit" 'printf "%s" "$rtext" | grep -qiE "ended record with the same exit|same exit[^.]*\.stop|\.stop[^.]*same exit"' ""

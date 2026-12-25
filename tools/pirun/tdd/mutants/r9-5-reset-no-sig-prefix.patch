@@ -1,0 +1,13 @@
+# killer: t_sigtab_watcher_dispositions
+# r9-5: detached-watcher reset with bare signal names (AttributeError swallowed)
+--- a/tools/pirun/pirun.sh
++++ b/tools/pirun/pirun.sh
+@@ -637,7 +637,7 @@
+     if os.fork(): os._exit(0)
+     os.setsid()
+     for _nm in os.environ.get("PIRUN_SIGTAB_ALL", "").split():
+-        try: signal.signal(getattr(signal, "SIG" + _nm), signal.SIG_DFL)
++        try: signal.signal(getattr(signal, _nm), signal.SIG_DFL)
+         except (AttributeError, OSError, ValueError): pass
+     n = 1
+     while alive(pid, n): time.sleep(1); n += 1
