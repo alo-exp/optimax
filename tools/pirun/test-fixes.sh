@@ -8532,8 +8532,18 @@ print("good")
 PYEOF
   pyt=$(_py_text)
   check "carry rows: embedded program extracted" '[ -n "$pyt" ]' ""
-  sleep 30 & ours=$!
-  bg_record "$ours"
+  # r9-flk: the stand-in pirun pid must look alive to ended() for every
+  # row: _must_stand_down stands ended() down on its own ending mark
+  # when alive(pid, 10) calls pid dead or zombie (a pirun orphaned by
+  # SIGKILL must not publish over the watcher's takeover). A spawned
+  # sleeper here was termed mid-case in CI run 51687338549 (bash:
+  # "76502 Terminated: 15 sleep 30"), leaving every row at the ending
+  # mark and losing the carried report_error. $$ (the harness shell)
+  # is alive and non-zombie for the whole case by construction, unlike
+  # a sleeper that can be termed, exit, or be reaped between rows.
+  # It is never recorded or killed: the case must not kill its shell.
+  ours=$$
+  check "carry rows: stand-in pid alive" '[ -n "$ours" ] && kill -0 "$ours" 2>/dev/null' ""
   sleep 30 & other=$!
   bg_record "$other"
   sleep 30 & dead=$!
@@ -8558,7 +8568,7 @@ PYEOF
   _carry_row "own-clean-noextract" "$_seed_own_clean" "" ""
   _carry_row "other-err-noextract" "$_seed_other_err" "" ""
   _carry_row "own-err-withextract" "$_seed_own_err" "$ex" ""
-  kill "$ours" 2>/dev/null; wait "$ours" 2>/dev/null; kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; :
+  kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; :
   return 0
 }
 
