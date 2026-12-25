@@ -120,3 +120,28 @@ hardening gap with shipped behaviour correct today, and none blocks PR 65.
 - r9 (S4): in pirun.sh start_ok, _rc (:952) is not in the function's local
   list (:945), so it leaks into the caller's scope. Safe to defer: no caller
   reads it today. Fix: add _rc to the local list.
+- r8 exha/F-P1-2 (S4): the spawn wrapper in pirun.sh (:1260) names its tmp
+  PREFIX.child.tmp.<wrapper pid>, but release_scan (:490-496) removes only
+  .tmp.<pirun pid> and finpid-suffixed tmps, and _clear_run (:416) omits it,
+  so a wrapper killed between printf and mv leaves the tmp behind for good,
+  against the release contract (:31-32). Safe to defer: it is a stray file
+  only, and the shipped .child write is unaffected. Fix: name the tmp after
+  the pirun pid or list it in the cleanup, alongside ehia/F-P1-3.
+- r8 exhb/F-P1-1 (S4): test-workflow.sh (:146-147 and :264) recognises a
+  step only by "      - name:", so a nameless step such as
+  "      - uses: evil/action@abc123" inserted in the pirun job folds into
+  the previous block. Safe to defer: the shipped workflow is correct and
+  the replay still passed clean (41/0); this is a guard gap only. Fix:
+  split steps on "      - " and pin the count.
+- r8 emxa/F-P1-3 (S4): test-workflow.sh check_jobs (:248-308) never lists
+  the top-level keys of pirun.yml, so a top-level env: (PIRUN_WORKFLOW) or
+  defaults.run.shell block inserted before jobs: still passes (replayed
+  41/0). Safe to defer: the shipped workflow is correct; this is a guard
+  gap only. Fix: pin the exact top-level key set.
+- r8 emxb/F-P1-4 (S4): test-pirun.sh (:269-272) seeds poolG cap =
+  PIPOOLMAX = 12, so only the growth guard in pirun.sh (:1038) is checked;
+  the clamp at pirun.sh (:1041) for a stored cap above PIPOOLMAX (operator
+  lowered PIPOOLMAX) has no check. Safe to defer: shipped behaviour is
+  correct today, and replacing the clamp with ':' still passed the pool
+  cases, so only the clamp row is unpinned. Fix: seed cap 99 and assert
+  the written cap is 12.
