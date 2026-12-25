@@ -1071,8 +1071,13 @@ print(code)
 PIHOLDS=$(abs "${PIHOLDS:-$HOME/.local/state/pirun/holds}")
 [ -n "${PIHEAVYDIR:-}" ] && { PIHEAVYDIR=$(abs "$PIHEAVYDIR"); export PIHEAVYDIR; }
 POOLFILE=$PIHOLDS/$POOL
-pool_write() {  # pool_write EPOCH: move the pool hold to EPOCH if later, atomically; never earlier; the read/compare/mv run under PSF.lock (lk failure: write anyway and log, never launch_failed)
+pool_write() {  # pool_write EPOCH|clear: move the pool hold to EPOCH if later, atomically; never earlier; clear removes the pool hold; the read/compare/mv (and the clear rm) run under PSF.lock (lk failure: write/clear anyway and log, never launch_failed)
   [ -n "$HOLDON" ] || return 0
+  if [ "$1" = clear ]; then  # success clear, exactly the old main-flow clear: under PSF.lock rm the hold; lk failure logs and rms anyway
+    mkdir -p "$PISTATE/pools" 2>/dev/null
+    if lk "$PSF.lock"; then rm -f "$POOLFILE" 2>/dev/null; ulk "$PSF.lock"; else echo "pool hold clear without lock $(now)" >> "$OUT.model"; rm -f "$POOLFILE" 2>/dev/null; fi
+    return 0
+  fi
   mkdir -p "$PIHOLDS" 2>/dev/null || return 0
   mkdir -p "$PISTATE/pools" 2>/dev/null
   local locked=1 cur=0 tmp
@@ -1258,9 +1263,8 @@ while :; do
   fi
   break
 done
-if [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ]; then  # a success clears the pool hold, under PSF.lock like pool_write (lk failure: rm anyway and log)
-  mkdir -p "$PISTATE/pools" 2>/dev/null
-  if lk "$PSF.lock"; then rm -f "$POOLFILE" 2>/dev/null; ulk "$PSF.lock"; else echo "pool hold clear without lock $(now)" >> "$OUT.model"; rm -f "$POOLFILE" 2>/dev/null; fi
+if [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ]; then  # a success clears the pool hold (the locked clear itself is in pool_write)
+  pool_write clear
 fi
 case $rc in
   0) finish 0 auto "";;

@@ -1,11 +1,11 @@
 # killer: t_resume_not_without_retry_or_hold
 --- a/tools/pirun/pirun.sh
 +++ b/tools/pirun/pirun.sh
-@@ -1254,6 +1254,7 @@
+@@ -1259,6 +1259,7 @@
      sleep "$WAIT" & BG=$!; wait $BG; BG=
      WAIT=$((WAIT*2)); k=$((k+1)); continue
    fi
 +  if [ "$NEXT" = resume ] && [ $k -lt 3 ]; then k=$((k+1)); UNUSED=$((USED)); USED=$((USED+1)); continue; fi
    break
  done
- if [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ]; then  # a success clears the pool hold, under PSF.lock like pool_write (lk failure: rm anyway and log)
+ if [ $rc = 0 ] && [ -z "$FL" ] && [ -n "$HOLDON" ]; then  # a success clears the pool hold (the locked clear itself is in pool_write)
